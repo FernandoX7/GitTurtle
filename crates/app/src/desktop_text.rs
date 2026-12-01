@@ -783,9 +783,15 @@ impl Observed {
 }
 
 /// Parses Hyprland's `j/getoption animations:enabled` JSON payload.
+///
+/// Hyprland 0.56+ serializes boolean options under `"bool"`; earlier releases
+/// serialized them as integer `0`/`1` under `"int"`.
 #[cfg(any(target_os = "linux", test))]
 pub(super) fn parse_hyprland_animations_json(bytes: &[u8]) -> Option<bool> {
     let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    if let Some(enabled) = value.get("bool").and_then(serde_json::Value::as_bool) {
+        return Some(enabled);
+    }
     let enabled = value.get("int")?.as_i64()?;
     Some(enabled != 0)
 }
@@ -3396,6 +3402,18 @@ mod tests {
     fn hyprland_animations_ipc_and_signature_validation() {
         assert_eq!(
             parse_hyprland_animations_json(
+                br#"{"option":"animations:enabled","bool":false,"set":true}"#
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            parse_hyprland_animations_json(
+                br#"{"option":"animations:enabled","bool":true,"set":true}"#
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            parse_hyprland_animations_json(
                 br#"{"option":"animations:enabled","int":0,"set":true}"#
             ),
             Some(false)
@@ -3405,6 +3423,16 @@ mod tests {
                 br#"{"option":"animations:enabled","int":1,"set":true}"#
             ),
             Some(true)
+        );
+        assert_eq!(
+            parse_hyprland_animations_json(
+                br#"{"option":"animations:enabled","bool":"false","set":true}"#
+            ),
+            None
+        );
+        assert_eq!(
+            parse_hyprland_animations_json(br#"{"option":"animations:enabled","set":true}"#),
+            None
         );
         assert_eq!(parse_hyprland_animations_json(b"not json"), None);
 
@@ -3435,22 +3463,26 @@ mod tests {
         use std::io::{Read as _, Write as _};
         use std::os::unix::net::UnixListener;
 
-        let dir = tempfile::tempdir().unwrap();
-        let sock = dir.path().join(".socket.sock");
-        let listener = UnixListener::bind(&sock).unwrap();
-        let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut req = Vec::new();
-            stream.read_to_end(&mut req).unwrap();
-            assert_eq!(req, b"j/getoption animations:enabled");
-            stream
-                .write_all(br#"{"option":"animations:enabled","int":0,"set":true}"#)
-                .unwrap();
-        });
-        assert_eq!(query_hyprland_animations_at(&sock), Some(false));
-        server.join().unwrap();
+        for payload in [
+            br#"{"option":"animations:enabled","bool":false,"set":true}"#.as_slice(),
+            br#"{"option":"animations:enabled","int":0,"set":true}"#.as_slice(),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let sock = dir.path().join(".socket.sock");
+            let listener = UnixListener::bind(&sock).unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut req = Vec::new();
+                stream.read_to_end(&mut req).unwrap();
+                assert_eq!(req, b"j/getoption animations:enabled");
+                stream.write_all(payload).unwrap();
+            });
+            assert_eq!(query_hyprland_animations_at(&sock), Some(false));
+            server.join().unwrap();
+        }
 
         // Refuses non-socket files cleanly.
+        let dir = tempfile::tempdir().unwrap();
         let reg = dir.path().join("regular");
         std::fs::write(&reg, b"{}").unwrap();
         assert_eq!(query_hyprland_animations_at(&reg), None);
