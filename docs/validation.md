@@ -71,6 +71,7 @@ The [CI workflow](../.github/workflows/quality.yml) runs locked workspace tests 
 
 Dated native, benchmark, and CI verification entries are rotated monthly so this matrix stays concise:
 
+- [December 2026](validation/2026-12.md) — Omarchy 4.5 native Wayland QA on `a4771859` & `046a6b0a` (PR `#258` Hyprland 0.56.2 reduced-motion fix, PR `#255` range compare & rebase drag-reorder, PR `#256` AT-SPI live audit & `zwp_text_input_v3` wire trace, confined PDF/AVIF/JP2 & 3D GLB previews, and `gitturtle.com` production deploy)
 - [November 2026](validation/2026-11.md) — Pre-1.0 Polish Wave (`07a1492d` binary diet, range compare, rebase drag-reorder, Linux IME/AT-SPI hardening, P-core benchmarks), clean `0cd37524` README/website screenshot refresh, Omarchy 4.5 x86-64 & AArch64 package checks, live GitHub sign-in & PR creation, Linux confined helpers, More contrast & Orca checks
 - [October 2026](validation/2026-10.md) — Omarchy/Asahi native checks, responsive half-tile layouts, focus rings, menus, Working Changes & partial staging, theme editor
 - [September 2026](validation/2026-09.md) — Initial macOS/Linux milestones, everyday Git workflows, review & recovery, themes, and launch preparation
