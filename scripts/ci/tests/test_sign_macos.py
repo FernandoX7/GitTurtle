@@ -14,6 +14,7 @@ from pathlib import Path
 import plistlib
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -37,7 +38,9 @@ class SimulatedAppleCommands:
     def __init__(self, report, *, failure=None, identity=None, architecture="arm64",
                  response=None, log_changes=None, signature_changes=None,
                  entitlements=None, cancel=None, nonzero_response=None, corrupt_copy=False,
-                 actual_cancel=False, imported_identity=None, submission_response=None):
+                 actual_cancel=False, imported_identity=None, submission_response=None,
+                 extra_zip_entries=None, override_zip_modes=None, stray_exec_stage=None,
+                 observer=None):
         self.report = report
         self.calls = []
         self.failure = failure
@@ -53,11 +56,17 @@ class SimulatedAppleCommands:
         self.actual_cancel = actual_cancel
         self.imported_identity = imported_identity
         self.submission_response = submission_response
+        self.extra_zip_entries = extra_zip_entries or {}
+        self.override_zip_modes = override_zip_modes or {}
+        self.stray_exec_stage = stray_exec_stage
+        self.observer = observer
         self.private = None
         self.submitted = None
 
     def __call__(self, label, argv, timeout=60):
         self.calls.append((label, argv, timeout))
+        if self.observer is not None:
+            self.observer(label, argv, self.private)
         event = {"step": label, "status": "passed"}
         self.report["commands"].append(event)
         if label in (self.failure or []):
@@ -93,8 +102,18 @@ class SimulatedAppleCommands:
                 return self.imported_identity, b""
             return f'1) {IDENTITY} "Developer ID Application: Fixture ({TEAM})"\n1 valid identities found\n'.encode(), b""
         elif label == "sign-app":
-            executable = Path(argv[-1]) / "Contents/MacOS/gitturtle"
+            app = Path(argv[-1])
+            executable = app / "Contents/MacOS/gitturtle"
             executable.write_bytes(executable.read_bytes() + b"SIMULATED-SIGNATURE")
+            sig_dir = app / "Contents/_CodeSignature"
+            sig_dir.mkdir(mode=0o700, exist_ok=True)
+            code_res = sig_dir / "CodeResources"
+            code_res.write_bytes(b"SIMULATED-CODE-RESOURCES")
+            code_res.chmod(0o600)
+            if self.stray_exec_stage == label:
+                stray = app / "Contents/Resources/stray"
+                stray.write_bytes(b"not-an-executable")
+                stray.chmod(0o755)
         elif label == "inspect-signature":
             fields = {"Identifier": "com.gitturtle.GitTurtle", "TeamIdentifier": TEAM,
                       "Authority": f"Developer ID Application: Fixture ({TEAM})",
@@ -106,10 +125,23 @@ class SimulatedAppleCommands:
             return plistlib.dumps(self.entitlements), b""
         elif label in {"archive-notarization-input", "archive-stapled-app"}:
             app, output = map(Path, argv[-2:])
+            overrides = self.override_zip_modes.get(label, {})
             with zipfile.ZipFile(output, "x") as archive:
-                for path in app.rglob("*"):
-                    if path.is_file():
-                        archive.write(path, Path("GitTurtle.app") / path.relative_to(app))
+                for path in (app, *sorted(app.rglob("*"))):
+                    rel = "GitTurtle.app" if path == app else (Path("GitTurtle.app") / path.relative_to(app)).as_posix()
+                    info = zipfile.ZipInfo.from_file(path, rel)
+                    info.create_system = 3
+                    if info.filename in overrides:
+                        info.external_attr = overrides[info.filename] << 16
+                    if path.is_dir():
+                        archive.writestr(info, b"")
+                    else:
+                        archive.writestr(info, path.read_bytes())
+                for name, raw_mode, data in self.extra_zip_entries.get(label, ()):
+                    info = zipfile.ZipInfo(name)
+                    info.create_system = 3
+                    info.external_attr = raw_mode << 16
+                    archive.writestr(info, data)
             if label == "archive-notarization-input":
                 self.submitted = output
         elif label == "submit-notarization":
@@ -130,7 +162,14 @@ class SimulatedAppleCommands:
             data.update(self.log_changes)
             Path(argv[-1]).write_text(json.dumps(data))
         elif label == "staple-ticket":
-            (Path(argv[-1]) / "Contents/CodeResources").write_bytes(b"SIMULATED-STAPLE")
+            app = Path(argv[-1])
+            ticket = app / "Contents/CodeResources"
+            ticket.write_bytes(b"SIMULATED-STAPLE")
+            ticket.chmod(0o600)
+            if self.stray_exec_stage == label:
+                stray = app / "Contents/Resources/stray"
+                stray.write_bytes(b"not-an-executable")
+                stray.chmod(0o755)
         return b"", b""
 
 
@@ -513,6 +552,111 @@ class SigningSimulationTests(unittest.TestCase):
             self.assertNotIn(secret, report_text)
         self.assertNotIn("SENSITIVE-LOCATION", report_text)
         self.assertEqual(self.report()["notarization"]["log"]["issue_counts"], {"warning": 1, "error": 0})
+
+    def test_modes_normalized_under_umask_077_with_private_staging_and_no_appledouble(self):
+        previous_umask = os.umask(0o077)
+        self.addCleanup(os.umask, previous_umask)
+        # Simulate a legacy umask-077 ad-hoc input bundle (0700 dirs, 0600 files).
+        executable = self.app / "Contents/MacOS/gitturtle"
+        self.app.chmod(0o700)
+        for path in self.app.rglob("*"):
+            if path.is_dir():
+                path.chmod(0o700)
+            elif path != executable:
+                path.chmod(0o600)
+        original_modes = {
+            path.relative_to(self.app).as_posix(): stat.S_IMODE(path.lstat().st_mode)
+            for path in self.app.rglob("*")
+        }
+        observed = {}
+
+        def observe(label, argv, private):
+            if label == "import-signing-identity":
+                observed["private"] = stat.S_IMODE(private.lstat().st_mode)
+                observed["output"] = stat.S_IMODE(self.args.output.lstat().st_mode)
+                observed["p12"] = stat.S_IMODE((private / "identity.p12").lstat().st_mode)
+                observed["p8"] = stat.S_IMODE((private / "AuthKey.p8").lstat().st_mode)
+                observed["entitlements"] = stat.S_IMODE((private / "empty-entitlements.plist").lstat().st_mode)
+                observed["keychain"] = stat.S_IMODE((private / "signing.keychain-db").lstat().st_mode)
+            elif label == "verify-strict-signature" and "sig_dir" not in observed:
+                app = Path(argv[-1])
+                observed["sig_dir"] = stat.S_IMODE((app / "Contents/_CodeSignature").lstat().st_mode)
+                observed["sig_file"] = stat.S_IMODE((app / "Contents/_CodeSignature/CodeResources").lstat().st_mode)
+            elif label == "validate-stapled-ticket":
+                app = Path(argv[-1])
+                observed["ticket"] = stat.S_IMODE((app / "Contents/CodeResources").lstat().st_mode)
+
+        self.behavior = {"observer": observe}
+        report = self.run_sign()
+
+        self.assertEqual(observed["private"], 0o700)
+        self.assertEqual(observed["output"], 0o700)
+        for key in ("p12", "p8", "entitlements", "keychain"):
+            self.assertEqual(observed[key], 0o600, key)
+        self.assertEqual(observed["sig_dir"], 0o755)
+        self.assertEqual(observed["sig_file"], 0o644)
+        self.assertEqual(observed["ticket"], 0o644)
+
+        for label in ("copy-trusted-app", "archive-notarization-input", "archive-stapled-app"):
+            argv = next(cmd for step, cmd, _ in self.commands.calls if step == label)
+            for flag in ("--norsrc", "--noextattr", "--noqtn", "--noacl"):
+                self.assertIn(flag, argv, label)
+            self.assertNotIn("--sequesterRsrc", argv, label)
+
+        # Input app stays completely unchanged on disk.
+        self.assertEqual(stat.S_IMODE(self.app.lstat().st_mode), 0o700)
+        self.assertEqual(
+            {path.relative_to(self.app).as_posix(): stat.S_IMODE(path.lstat().st_mode) for path in self.app.rglob("*")},
+            original_modes,
+        )
+
+        # Private signing output directory and outer files stay 0700/0600.
+        archive = self.args.output / report["final_archive"]["name"]
+        self.assertEqual(stat.S_IMODE(self.args.output.lstat().st_mode), 0o700)
+        for item in (archive, self.args.output / "SHA256SUMS", self.args.output / "signing-result.json"):
+            self.assertEqual(stat.S_IMODE(item.lstat().st_mode), 0o600, item.name)
+
+        # Every entry inside the shipped ZIP has normalized 0755/0644 modes and zero ._* sidecars.
+        with zipfile.ZipFile(archive) as shipped:
+            names = shipped.namelist()
+            self.assertIn("GitTurtle.app/Contents/_CodeSignature/CodeResources", names)
+            self.assertIn("GitTurtle.app/Contents/CodeResources", names)
+            for entry in shipped.infolist():
+                parts = entry.filename.rstrip("/").split("/")
+                self.assertEqual(parts[0], "GitTurtle.app")
+                self.assertFalse(any(part.startswith("._") for part in parts), entry.filename)
+                mode = stat.S_IMODE(entry.external_attr >> 16)
+                if entry.is_dir() or entry.filename == "GitTurtle.app/Contents/MacOS/gitturtle":
+                    self.assertEqual(mode, 0o755, entry.filename)
+                else:
+                    self.assertEqual(mode, 0o644, entry.filename)
+                    self.assertEqual(mode & 0o111, 0, entry.filename)
+
+    def test_archive_hygiene_rejects_appledouble_macosx_and_bad_modes(self):
+        for stage in ("archive-notarization-input", "archive-stapled-app"):
+            cases = (
+                ("macosx", {"extra_zip_entries": {stage: [("__MACOSX/._GitTurtle.app", stat.S_IFREG | 0o644, b"ad")]}}),
+                ("inline-appledouble", {"extra_zip_entries": {stage: [("GitTurtle.app/Contents/._Info.plist", stat.S_IFREG | 0o644, b"ad")]}}),
+                ("private-dir", {"override_zip_modes": {stage: {"GitTurtle.app/Contents/": stat.S_IFDIR | 0o700}}}),
+                ("private-file", {"override_zip_modes": {stage: {"GitTurtle.app/Contents/Info.plist": stat.S_IFREG | 0o600}}}),
+                ("exec-resource", {"override_zip_modes": {stage: {"GitTurtle.app/Contents/Info.plist": stat.S_IFREG | 0o755}}}),
+            )
+            for label, behavior in cases:
+                self.behavior = behavior
+                with self.subTest(stage=stage, case=label), self.assertRaises(signing.SigningError):
+                    self.run_sign()
+                self.assert_cleanup()
+                self.assert_failed_without_final()
+                shutil.rmtree(self.args.output)
+
+    def test_stray_executable_created_during_signing_or_stapling_is_refused(self):
+        for stage in ("sign-app", "staple-ticket"):
+            self.behavior = {"stray_exec_stage": stage}
+            with self.subTest(stage=stage), self.assertRaisesRegex(signing.SigningError, "Unexpected executable"):
+                self.run_sign()
+            self.assert_cleanup()
+            self.assert_failed_without_final()
+            shutil.rmtree(self.args.output)
 
 
 class LocalSubprocessTests(unittest.TestCase):

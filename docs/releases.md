@@ -213,10 +213,12 @@ hash and the other asset hashes are in the release manifest.
 Ad-hoc macOS output is labelled `ad-hoc`; it is not Developer ID signed or
 notarized. A selected notarized path never silently falls back. After the signing
 helper completes credential cleanup, the wrapper preserves its signed ZIP entries
-and app metadata, adds only detached package provenance, then computes the final
-archive digest. A bounded extraction establishes ordinary entries; `ditto`
-restores platform metadata into a second private tree. Actual app bytes and
-executable modes are compared before strict signature and staple validation.
+without AppleDouble sidecars, adds only detached package provenance
+(`build-info.json` at mode `0644`), then computes the final archive digest. A
+bounded extraction and ZIP hygiene check verify normalized `0755`/`0644` modes
+and zero `._*`/`__MACOSX` entries; `ditto` extracts into a second private tree
+for mode and Apple validation. Actual app bytes and executable modes are compared
+before strict signature and staple validation.
 
 The detached `macos-signing-result.json` preserves the helper's original
 `final_archive` as the stapled app ZIP **before** detached package provenance,
@@ -402,17 +404,24 @@ describe those constraints.
 
 The signing helper performs these state transitions:
 
-1. Verify the private copy and sign it; verify signature, timestamp, runtime,
+1. Verify the private copy, normalize inner `.app` modes to `0755`/`0644`
+   (keeping staging parents, keychains, credentials and private outputs
+   `0700`/`0600`, and refusing unexpected execute bits), sign it, re-normalize
+   `Contents/_CodeSignature`, and verify signature, timestamp, runtime,
    entitlements and unchanged compiled identity.
-2. Archive that signed app with `ditto`, hash the exact submission, submit once,
-   and persist the submission ID before waiting.
+2. Archive that signed app with `ditto --norsrc --noextattr --noqtn --noacl`
+   (omitting host AppleDouble `._*` sidecars), verify ZIP entry hygiene
+   (`0755`/`0644`, zero `._*`/`__MACOSX`), hash the exact submission, submit
+   once, and persist the submission ID before waiting.
 3. Wait for at most the configured 60–3600 seconds; require a matching terminal
    result and an accepted log bound to the submission ID and archive SHA-256.
    Retrieve a rejection log when the tool supplies a parsable terminal response,
    including on a nonzero wait exit. Never retry submission automatically.
-4. Staple the ticket onto the app, validate the staple and strict signature, then
-   recheck compiled identity and recreate the final ZIP. ZIP files themselves
-   cannot be stapled. This ordering follows Apple's
+4. Staple the ticket onto the app, normalize `Contents/CodeResources` to `0644`,
+   validate the staple and strict signature, then recheck compiled identity,
+   recreate the final ZIP with `ditto --norsrc --noextattr --noqtn --noacl`,
+   and verify ZIP entry hygiene. ZIP files themselves cannot be stapled. This
+   ordering follows Apple's
    [custom notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow).
 5. Compute the final archive digest after stapling/repacking; clean credentials
    and keychain state before exposing the final artifact filename.

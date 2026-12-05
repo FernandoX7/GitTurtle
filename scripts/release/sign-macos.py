@@ -28,10 +28,13 @@ import sys
 import tempfile
 import time
 import uuid
+import zipfile
 
 
 APP_ID = "com.gitturtle.GitTurtle"
 MAX_OUTPUT = 2 * 1024 * 1024
+MAX_BUNDLE_ENTRIES = 30000
+DITTO_NO_METADATA = ("--norsrc", "--noextattr", "--noqtn", "--noacl")
 TARGETS = {"aarch64-apple-darwin": "arm64"}
 MACHO = {b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf",
          b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca",
@@ -154,6 +157,104 @@ def validate_bundle(app: Path, args) -> Path:
     for resource in ("AppIcon.icns", "Assets.car"):
         regular_file(app / "Contents/Resources" / resource)
     return executable
+
+
+def _chmod_nofollow(path: Path, mode: int) -> None:
+    if os.chmod in os.supports_follow_symlinks:
+        os.chmod(path, mode, follow_symlinks=False)
+    else:
+        os.chmod(path, mode)
+
+
+def normalize_bundle_modes(app: Path) -> None:
+    """Normalize staged .app modes to 0755/0644 without masking unexpected execute bits."""
+    root_mode = app.lstat().st_mode
+    if not stat.S_ISDIR(root_mode):
+        raise SigningError("Expected a regular app directory")
+    executable = app / "Contents/MacOS/gitturtle"
+    count = 0
+    _chmod_nofollow(app, 0o755)
+    for directory, folders, files in os.walk(app, followlinks=False):
+        folders.sort()
+        for name in sorted(folders + files):
+            path = Path(directory) / name
+            mode = path.lstat().st_mode
+            count += 1
+            if count > MAX_BUNDLE_ENTRIES or not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+                raise SigningError("Unsupported bundle entry or excessive entry count")
+            if stat.S_ISDIR(mode):
+                _chmod_nofollow(path, 0o755)
+            elif path == executable:
+                if not (mode & 0o111):
+                    raise SigningError("Main executable is not executable")
+                _chmod_nofollow(path, 0o755)
+            else:
+                if mode & 0o111:
+                    raise SigningError("Unexpected executable bundle content")
+                _chmod_nofollow(path, 0o644)
+
+
+def verify_bundle_modes(app: Path) -> None:
+    """Require 0755 on bundle dirs and Contents/MacOS/gitturtle, 0644 on all other files."""
+    root_mode = app.lstat().st_mode
+    if not stat.S_ISDIR(root_mode) or stat.S_IMODE(root_mode) != 0o755:
+        raise SigningError("Bundle directory has unexpected mode")
+    executable = app / "Contents/MacOS/gitturtle"
+    count = 0
+    for directory, folders, files in os.walk(app, followlinks=False):
+        folders.sort()
+        for name in sorted(folders + files):
+            path = Path(directory) / name
+            raw_mode = path.lstat().st_mode
+            count += 1
+            if count > MAX_BUNDLE_ENTRIES or not (stat.S_ISREG(raw_mode) or stat.S_ISDIR(raw_mode)):
+                raise SigningError("Unsupported bundle entry or excessive entry count")
+            mode = stat.S_IMODE(raw_mode)
+            if stat.S_ISDIR(raw_mode):
+                if mode != 0o755:
+                    raise SigningError("Bundle directory has unexpected mode")
+            else:
+                expected = 0o755 if path == executable else 0o644
+                if mode != expected:
+                    raise SigningError("Bundle file has unexpected mode")
+
+
+def verify_archive_hygiene(archive: Path) -> None:
+    """Reject AppleDouble sidecars, unexpected roots, unsafe paths, and non-0755/0644 modes."""
+    try:
+        with zipfile.ZipFile(archive) as zipped:
+            entries = zipped.infolist()
+            if len(entries) > MAX_BUNDLE_ENTRIES:
+                raise SigningError("Archive exceeds entry limit")
+            names = set()
+            folded = set()
+            for entry in entries:
+                name = entry.filename
+                pieces = name.rstrip("/").split("/")
+                key = name.rstrip("/").casefold()
+                raw_mode = entry.external_attr >> 16
+                kind = stat.S_IFMT(raw_mode)
+                mode = stat.S_IMODE(raw_mode)
+                if (name in names or key in folded or name.startswith("/") or "\\" in name
+                        or any(part in ("", ".", "..") or part.startswith("._") for part in pieces)
+                        or pieces[0] != "GitTurtle.app"
+                        or stat.S_ISLNK(raw_mode) or entry.flag_bits & 1):
+                    raise SigningError("Archive contains unsafe or unexpected entry")
+                if entry.is_dir():
+                    if kind != stat.S_IFDIR or mode != 0o755:
+                        raise SigningError("Archive directory has unexpected mode")
+                else:
+                    expected = 0o755 if name == "GitTurtle.app/Contents/MacOS/gitturtle" else 0o644
+                    if kind != stat.S_IFREG or mode != expected:
+                        raise SigningError("Archive file has unexpected mode")
+                names.add(name)
+                folded.add(key)
+            if "GitTurtle.app/Contents/MacOS/gitturtle" not in names:
+                raise SigningError("Archive is missing main executable")
+            if zipped.testzip() is not None:
+                raise SigningError("Archive CRC verification failed")
+    except zipfile.BadZipFile:
+        raise SigningError("Archive is not a valid ZIP") from None
 
 
 def content_snapshot(app: Path) -> dict:
@@ -419,18 +520,20 @@ def sign(args, command_factory=Commands, environ=None, platform=None) -> dict:
         with tempfile.TemporaryDirectory(prefix="gitturtle-sign-") as temporary:
             private = Path(temporary)
             app = private / "GitTurtle.app"
-            command("copy-trusted-app", ["/usr/bin/ditto", str(args.app), str(app)])
+            command("copy-trusted-app", ["/usr/bin/ditto", *DITTO_NO_METADATA, str(args.app), str(app)])
             staged_executable = validate_bundle(app, args)
             if digest(staged_executable) != args.executable_sha256:
                 raise SigningError("Copied pre-sign executable digest mismatch")
             if content_snapshot(app) != source_contents or content_snapshot(args.app) != source_contents:
                 raise SigningError("Input app or copied content changed during preparation")
+            normalize_bundle_modes(app)
             report["compiled_identity"] = verify_identity(command, staged_executable, args)
             key = private / "AuthKey.p8"
             key.write_bytes(credentials[CREDENTIALS[2]])
             key.chmod(0o600)
             entitlements = private / "empty-entitlements.plist"
             entitlements.write_bytes(plistlib.dumps({}, fmt=plistlib.FMT_XML))
+            entitlements.chmod(0o600)
             with signing_keychain(command, private, credentials, report) as keychain:
                 identities, _ = command("verify-imported-identity", ["/usr/bin/security", "find-identity", "-v", "-p", "codesigning", str(keychain)])
                 matches = re.findall(r'\b([0-9A-Fa-f]{40}) "([^"\r\n]+)"', identities.decode("utf-8", errors="replace"))
@@ -443,12 +546,15 @@ def sign(args, command_factory=Commands, environ=None, platform=None) -> dict:
                 command("sign-app", ["/usr/bin/codesign", "--force", "--sign", args.identity,
                         "--keychain", str(keychain), "--timestamp", "--options", "runtime",
                         "--entitlements", str(entitlements), str(app)], 180)
+                normalize_bundle_modes(app)
                 report["signature"] = verify_signature(command, app, args)
                 if verify_identity(command, staged_executable, args) != report["compiled_identity"]:
                     raise SigningError("Signed executable identity changed")
                 report["signed_executable_sha256"] = digest(staged_executable)
-                command("archive-notarization-input", ["/usr/bin/ditto", "-c", "-k", "--keepParent", str(app), str(submitted)], 300)
+                verify_bundle_modes(app)
+                command("archive-notarization-input", ["/usr/bin/ditto", "-c", "-k", *DITTO_NO_METADATA, "--keepParent", str(app), str(submitted)], 300)
                 regular_file(submitted)
+                verify_archive_hygiene(submitted)
                 report["submitted_archive_sha256"] = digest(submitted)
                 authentication = ["--key", str(key), "--key-id", credentials[CREDENTIALS[3]], "--issuer", credentials[CREDENTIALS[4]]]
                 try:
@@ -488,14 +594,17 @@ def sign(args, command_factory=Commands, environ=None, platform=None) -> dict:
                 if wait_error is not None:
                     raise SigningError("Notarization wait failed despite its reported status; release output withheld")
                 command("staple-ticket", ["/usr/bin/xcrun", "stapler", "staple", str(app)], 300)
+                normalize_bundle_modes(app)
                 command("validate-stapled-ticket", ["/usr/bin/xcrun", "stapler", "validate", str(app)], 120)
                 verify_signature(command, app, args)
                 validate_bundle(app, args)
+                verify_bundle_modes(app)
                 verify_identity(command, staged_executable, args)
                 report["post_staple_executable_sha256"] = digest(staged_executable)
                 report["staple_validation"] = "passed"
-                command("archive-stapled-app", ["/usr/bin/ditto", "-c", "-k", "--keepParent", str(app), str(partial)], 300)
+                command("archive-stapled-app", ["/usr/bin/ditto", "-c", "-k", *DITTO_NO_METADATA, "--keepParent", str(app), str(partial)], 300)
                 regular_file(partial)
+                verify_archive_hygiene(partial)
                 report["final_archive"] = {"name": final_name, "sha256": digest(partial), "bytes": partial.stat().st_size}
         report["credential_workspace_cleanup"] = "passed"
         # Only completed cleanup can expose the final artifact name.

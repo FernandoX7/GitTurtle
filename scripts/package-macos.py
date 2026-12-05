@@ -29,6 +29,78 @@ TARGET = "aarch64-apple-darwin"
 MAX_TREE = 2 * 1024**3
 MAX_FILES = 30000
 MAX_TOOL_OUTPUT = 8 * 1024**2
+DITTO_NO_METADATA = ("--norsrc", "--noextattr", "--noqtn", "--noacl")
+
+
+def _chmod_nofollow(path, mode):
+    if os.chmod in os.supports_follow_symlinks:
+        os.chmod(path, mode, follow_symlinks=False)
+    else:
+        os.chmod(path, mode)
+
+
+def normalize_bundle_modes(bundle):
+    """Set 0755/0644 multi-user modes inside .app without masking stray execute bits."""
+    root_info = bundle.lstat()
+    if not stat.S_ISDIR(root_info.st_mode):
+        raise PackageError(f"Expected a real directory: {bundle}")
+    executable = bundle / "Contents/MacOS/gitturtle"
+    count = 0
+    _chmod_nofollow(bundle, 0o755)
+    for directory, directories, files in os.walk(bundle, followlinks=False):
+        directories.sort()
+        for name in sorted(directories + files):
+            path = Path(directory) / name
+            info = path.lstat()
+            count += 1
+            if count > MAX_FILES:
+                raise PackageError("Package tree has too many entries")
+            if stat.S_ISDIR(info.st_mode):
+                _chmod_nofollow(path, 0o755)
+            elif stat.S_ISREG(info.st_mode):
+                if path == executable:
+                    if not (info.st_mode & 0o111):
+                        raise PackageError("Packaged executable is not executable")
+                    _chmod_nofollow(path, 0o755)
+                else:
+                    if info.st_mode & 0o111:
+                        raise PackageError(
+                            f"Unexpected executable bundle file: {path.relative_to(bundle).as_posix()}"
+                        )
+                    _chmod_nofollow(path, 0o644)
+            else:
+                raise PackageError(f"Package contains a link or special file: {path}")
+
+
+def verify_bundle_modes(bundle):
+    """Require 0755 on bundle dirs and Contents/MacOS/gitturtle, 0644 on all other files."""
+    root_info = bundle.lstat()
+    if not stat.S_ISDIR(root_info.st_mode) or stat.S_IMODE(root_info.st_mode) != 0o755:
+        raise PackageError("Bundle root directory does not have mode 0755")
+    executable = bundle / "Contents/MacOS/gitturtle"
+    count = 0
+    for directory, directories, files in os.walk(bundle, followlinks=False):
+        directories.sort()
+        for name in sorted(directories + files):
+            path = Path(directory) / name
+            info = path.lstat()
+            count += 1
+            if count > MAX_FILES:
+                raise PackageError("Package tree has too many entries")
+            mode = stat.S_IMODE(info.st_mode)
+            if stat.S_ISDIR(info.st_mode):
+                if mode != 0o755:
+                    raise PackageError(
+                        f"Bundle directory has unexpected mode {oct(mode)}: {path.relative_to(bundle).as_posix()}"
+                    )
+            elif stat.S_ISREG(info.st_mode):
+                expected = 0o755 if path == executable else 0o644
+                if mode != expected:
+                    raise PackageError(
+                        f"Bundle file has unexpected mode {oct(mode)}: {path.relative_to(bundle).as_posix()}"
+                    )
+            else:
+                raise PackageError(f"Package contains a link or special file: {path}")
 
 
 def diagnostic_excerpt(text):
@@ -196,6 +268,7 @@ def archive_name(version, revision, profile):
 def inspect_zip(path):
     total = 0
     names = set()
+    folded = set()
     with zipfile.ZipFile(path) as archive:
         entries = archive.infolist()
         if len(entries) > MAX_FILES:
@@ -203,11 +276,25 @@ def inspect_zip(path):
         for entry in entries:
             name = entry.filename
             pieces = name.rstrip("/").split("/")
-            if (name in names or name.startswith("/") or "\\" in name or any(part in ("", ".", "..") for part in pieces)
-                    or pieces[0] not in ("GitTurtle.app", "build-info.json", "__MACOSX")
-                    or stat.S_ISLNK(entry.external_attr >> 16)):
+            key = name.rstrip("/").casefold()
+            raw_mode = entry.external_attr >> 16
+            kind = stat.S_IFMT(raw_mode)
+            mode = stat.S_IMODE(raw_mode)
+            if (name in names or key in folded or name.startswith("/") or "\\" in name
+                    or any(part in ("", ".", "..") or part.startswith("._") for part in pieces)
+                    or pieces[0] not in ("GitTurtle.app", "build-info.json")
+                    or (pieces[0] == "build-info.json" and (len(pieces) != 1 or entry.is_dir()))
+                    or stat.S_ISLNK(raw_mode) or entry.flag_bits & 1):
                 raise PackageError("Unsafe or unexpected ZIP entry")
+            if entry.is_dir():
+                if kind != stat.S_IFDIR or mode != 0o755:
+                    raise PackageError(f"ZIP directory has unexpected mode {oct(mode)}: {name}")
+            else:
+                expected_mode = 0o755 if name == "GitTurtle.app/Contents/MacOS/gitturtle" else 0o644
+                if kind != stat.S_IFREG or mode != expected_mode:
+                    raise PackageError(f"ZIP file has unexpected mode {oct(mode)}: {name}")
             names.add(name)
+            folded.add(key)
             total += entry.file_size
             if total > MAX_TREE:
                 raise PackageError("Expanded archive exceeds the size limit")
@@ -389,7 +476,7 @@ def package(args, root):
         tree_digest(icon_source)
         identity.regular(icon_source / "icon.json", identity.MAX_JSON)
         icon_dir = stage / "icon"
-        icon_dir.mkdir()
+        icon_dir.mkdir(mode=0o700)
         run(["xcrun", "actool", icon_source, "--compile", icon_dir, "--platform", "macosx",
              "--minimum-deployment-target", "11.0", "--app-icon", "AppIcon",
              "--output-partial-info-plist", icon_dir / "icon-info.plist",
@@ -438,15 +525,19 @@ def package(args, root):
             **generated,
         )
         (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
+        normalize_bundle_modes(app)
         verify_bundle(app, version)
+        verify_bundle_modes(app)
         run(["plutil", "-lint", app / "Contents/Info.plist"])
         # This bundle has one executable and no nested code; seal resources once.
         run(["codesign", "--force", "--sign", "-", app])
+        normalize_bundle_modes(app)
         run(["codesign", "--verify", "--deep", "--strict", app])
         signature = run(["codesign", "--display", "--verbose=4", app])
         if not re.search(r"^Signature=adhoc$", signature, re.MULTILINE):
             raise PackageError("Final bundle does not report an ad-hoc signature")
         verify_bundle(app, version)
+        verify_bundle_modes(app)
         manifest = identity.create_manifest(binary=final_binary, licenses=resources / "licenses", root=root,
                                             target=TARGET, profile=profile, revision=revision, version=version,
                                             input_sha256=input_hash, distribution=args.distribution,
@@ -463,16 +554,23 @@ def package(args, root):
         if archive_dir is not None:
             archive_stage = Path(tempfile.mkdtemp(prefix=".gitturtle-archive-", dir=archive_dir))
             archive_root = archive_stage / "payload"
-            archive_root.mkdir()
-            run(["ditto", app, archive_root / "GitTurtle.app"])
-            shutil.copyfile(package_info, archive_root / "build-info.json")
+            archive_root.mkdir(mode=0o700)
+            run(["ditto", *DITTO_NO_METADATA, app, archive_root / "GitTurtle.app"])
+            verify_bundle_modes(archive_root / "GitTurtle.app")
+            archived_info = archive_root / "build-info.json"
+            shutil.copyfile(package_info, archived_info)
+            _chmod_nofollow(archived_info, 0o644)
             zipped = archive_stage / archive_paths[0].name
-            run(["ditto", "-c", "-k", "--sequesterRsrc", archive_root, zipped])
+            run(["ditto", "-c", "-k", *DITTO_NO_METADATA, archive_root, zipped])
             inspect_zip(zipped)
             extracted = archive_stage / "extracted"
+            extracted.mkdir(mode=0o700)
             run(["ditto", "-x", "-k", zipped, extracted])
             extracted_app = extracted / "GitTurtle.app"
             verify_bundle(extracted_app, version)
+            verify_bundle_modes(extracted_app)
+            if stat.S_IMODE((extracted / "build-info.json").lstat().st_mode) != 0o644:
+                raise PackageError("Extracted build-info.json does not have mode 0644")
             if tree_digest(extracted_app) != tree_digest(app) or identity.digest(extracted / "build-info.json") != identity.digest(package_info):
                 raise PackageError("Extracted archive differs from the verified bundle")
             identity.validate_manifest(identity.read_json(extracted / "build-info.json"),

@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import sys
 import tarfile
 import tempfile
@@ -180,10 +181,17 @@ class Fixture(unittest.TestCase):
             with tarfile.open(archive, "w:gz") as stream:
                 stream.add(root, arcname=root.name)
         else:
+            for path in (root, *sorted(root.rglob("*"))):
+                path.chmod(0o755 if (path.is_dir() or path == binary) else 0o644)
+            info.chmod(0o644)
             with zipfile.ZipFile(archive, "w") as stream:
-                for path in tree.rglob("*"):
-                    if path.is_file():
-                        stream.write(path, path.relative_to(tree))
+                for path in sorted(tree.rglob("*")):
+                    entry = zipfile.ZipInfo.from_file(path, path.relative_to(tree).as_posix())
+                    entry.create_system = 3
+                    if path.is_dir():
+                        stream.writestr(entry, b"")
+                    else:
+                        stream.writestr(entry, path.read_bytes())
         release.write_json(Path(str(archive) + ".manifest.json"), release.package_id.archive_manifest(archive, info))
         Path(str(archive) + ".sha256").write_text(f"{release.package_id.digest(archive)}  {name}\n")
         return archive, package, binary
@@ -418,6 +426,49 @@ class Packages(Fixture):
                 with self.assertRaises(github.Error):
                     release.signing_report(changed, ctx, package)
 
+    def _write_helper_zip(self, app, archive, *, binary, extra_entries=(), mode_overrides=None):
+        overrides = mode_overrides or {}
+        app.chmod(0o755)
+        for path in sorted(app.rglob("*")):
+            path.chmod(0o755 if (path.is_dir() or path == binary) else 0o644)
+        with zipfile.ZipFile(archive, "w") as stream:
+            for path in (app, *sorted(app.rglob("*"))):
+                rel = "GitTurtle.app" if path == app else (Path("GitTurtle.app") / path.relative_to(app)).as_posix()
+                entry = zipfile.ZipInfo.from_file(path, rel)
+                entry.create_system = 3
+                if entry.filename in overrides:
+                    entry.external_attr = overrides[entry.filename] << 16
+                if path.is_dir():
+                    stream.writestr(entry, b"")
+                else:
+                    stream.writestr(entry, path.read_bytes())
+            for name, raw_mode, data in extra_entries:
+                entry = zipfile.ZipInfo(name)
+                entry.create_system = 3
+                entry.external_attr = raw_mode << 16
+                stream.writestr(entry, data)
+
+    @staticmethod
+    def _simulate_ditto_native(calls):
+        def native(command, **kwargs):
+            calls.append([str(item) for item in command])
+            if str(command[0]) == "/usr/bin/ditto":
+                # Explicitly simulated native extraction for an already bounded
+                # fabricated fixture; actual Apple signature/staple tests remain C4.
+                root = Path(command[4])
+                with zipfile.ZipFile(command[3]) as stream:
+                    for item in stream.infolist():
+                        path = root / item.filename
+                        if item.is_dir():
+                            path.mkdir(parents=True, exist_ok=True)
+                        else:
+                            path.parent.mkdir(parents=True, exist_ok=True)
+                            path.write_bytes(stream.read(item))
+                    for item in stream.infolist():
+                        (root / item.filename).chmod(stat.S_IMODE(item.external_attr >> 16))
+            return 0, "simulated"
+        return native
+
     def test_finish_signing_preserves_signed_entries_and_hashes_the_repacked_archive(self):
         self.ctx = context((MAC,), signed=True)
         directory, original, binary = self.package(MAC, ctx=self.ctx)
@@ -426,36 +477,19 @@ class Packages(Fixture):
         app = binary.parents[2]
         signed_binary = binary.read_bytes() + b"simulated signature"
         binary.write_bytes(signed_binary)
+        (app / "Contents/CodeResources").write_bytes(b"simulated stapled ticket")
         signed_package = {**original, "binary_sha256": release.package_id.digest(binary)}
         report = self.signing_report(self.ctx, signed_package)
         report["pre_sign_executable_sha256"] = original["binary_sha256"]
         archive = helper / "GitTurtle-0.1.0-aarch64-apple-darwin-aaaaaaaaaaaa-notarized.zip"
-        with zipfile.ZipFile(archive, "w") as stream:
-            for path in app.rglob("*"):
-                if path.is_file():
-                    stream.write(path, Path("GitTurtle.app") / path.relative_to(app))
-            stream.writestr("__MACOSX/._GitTurtle.app", b"simulated AppleDouble metadata")
+        self._write_helper_zip(app, archive, binary=binary)
         report["final_archive"] = github.file_record(archive)
         release.write_json(helper / "signing-result.json", report)
         calls = []
-
-        def native(command, **kwargs):
-            calls.append([str(item) for item in command])
-            if str(command[0]) == "/usr/bin/ditto":
-                # Explicitly simulated native extraction for an already bounded
-                # fabricated fixture; actual Apple signature/staple tests remain C4.
-                with zipfile.ZipFile(command[3]) as stream:
-                    for item in stream.infolist():
-                        path = Path(command[4]) / item.filename
-                        path.parent.mkdir(parents=True, exist_ok=True)
-                        if not item.is_dir():
-                            path.write_bytes(stream.read(item))
-                            path.chmod(0o755 if (item.external_attr >> 16) & 0o111 else 0o644)
-            return 0, "simulated"
-
         output = self.root / "signed-upload"
         args = types.SimpleNamespace(directory=directory, signing=helper, output=output)
-        with patch.object(release, "local_identity"), patch.object(release.packages, "run", side_effect=native), \
+        with patch.object(release, "local_identity"), \
+                patch.object(release.packages, "run", side_effect=self._simulate_ditto_native(calls)), \
                 patch.object(release.package_id, "probe", return_value=original["compiled_identity"]):
             release.finish_signing(args, self.ctx)
         final = output / archive.name
@@ -465,11 +499,88 @@ class Packages(Fixture):
         self.assertEqual(final_report["final_archive"], report["final_archive"])
         with zipfile.ZipFile(final) as stream:
             self.assertEqual(stream.read("GitTurtle.app/Contents/MacOS/gitturtle"), signed_binary)
-            self.assertEqual(stream.read("__MACOSX/._GitTurtle.app"), b"simulated AppleDouble metadata")
+            self.assertEqual(stream.read("GitTurtle.app/Contents/CodeResources"), b"simulated stapled ticket")
             self.assertEqual(json.loads(stream.read("build-info.json"))["signing"], "developer-id-notarized")
+            self.assertEqual(stat.S_IMODE(stream.getinfo("build-info.json").external_attr >> 16), 0o644)
         self.assertEqual(calls[-2][0], "codesign")
         self.assertEqual(calls[-1][:3], ["xcrun", "stapler", "validate"])
         self.assertEqual(json.loads((helper / "signing-result.json").read_bytes()), report)
+
+    def test_finish_signing_normalizes_build_info_under_umask_077_and_rejects_appledouble(self):
+        previous_umask = os.umask(0o077)
+        self.addCleanup(os.umask, previous_umask)
+        self.ctx = context((MAC,), signed=True)
+        directory, original, binary = self.package(MAC, ctx=self.ctx)
+        app = binary.parents[2]
+        signed_binary = binary.read_bytes() + b"simulated signature"
+        binary.write_bytes(signed_binary)
+        (app / "Contents/CodeResources").write_bytes(b"simulated stapled ticket")
+        signed_package = {**original, "binary_sha256": release.package_id.digest(binary)}
+        base_report = self.signing_report(self.ctx, signed_package)
+        base_report["pre_sign_executable_sha256"] = original["binary_sha256"]
+
+        # Clean path keeps private staging/outputs 0700/0600 and ZIP entries 0755/0644.
+        helper = self.root / "signing-clean"
+        helper.mkdir(mode=0o700)
+        archive = helper / "GitTurtle-0.1.0-aarch64-apple-darwin-aaaaaaaaaaaa-notarized.zip"
+        self._write_helper_zip(app, archive, binary=binary)
+        report = {**base_report, "final_archive": github.file_record(archive)}
+        release.write_json(helper / "signing-result.json", report)
+        output = self.root / "signed-clean-upload"
+        calls = []
+        args = types.SimpleNamespace(directory=directory, signing=helper, output=output)
+        with patch.object(release, "local_identity"), \
+                patch.object(release.packages, "run", side_effect=self._simulate_ditto_native(calls)), \
+                patch.object(release.package_id, "probe", return_value=original["compiled_identity"]):
+            release.finish_signing(args, self.ctx)
+        for private_dir in (output, helper / "verified", helper / "restored-final"):
+            self.assertEqual(stat.S_IMODE(private_dir.lstat().st_mode), 0o700, private_dir.name)
+        final = output / archive.name
+        for private_file in (
+            helper / "verified/build-info.json",
+            final,
+            Path(str(final) + ".sha256"),
+            Path(str(final) + ".manifest.json"),
+            output / "signing-result.json",
+            output / "receipt.json",
+        ):
+            self.assertEqual(stat.S_IMODE(private_file.lstat().st_mode), 0o600, private_file.name)
+        with zipfile.ZipFile(final) as stream:
+            for item in stream.infolist():
+                parts = item.filename.rstrip("/").split("/")
+                self.assertNotEqual(parts[0], "__MACOSX")
+                self.assertFalse(any(part.startswith("._") for part in parts), item.filename)
+                mode = stat.S_IMODE(item.external_attr >> 16)
+                if item.is_dir() or item.filename == "GitTurtle.app/Contents/MacOS/gitturtle":
+                    self.assertEqual(mode, 0o755, item.filename)
+                else:
+                    self.assertEqual(mode, 0o644, item.filename)
+                    self.assertEqual(mode & 0o111, 0, item.filename)
+
+        # Reject AppleDouble sidecars, __MACOSX roots, and bad modes in helper archives.
+        bad_cases = (
+            ("macosx", {"extra_entries": [("__MACOSX/._GitTurtle.app", stat.S_IFREG | 0o644, b"ad")]}),
+            ("inline-appledouble", {"extra_entries": [("GitTurtle.app/Contents/._CodeResources", stat.S_IFREG | 0o644, b"ad")]}),
+            ("private-dir", {"mode_overrides": {"GitTurtle.app/Contents/": stat.S_IFDIR | 0o700}}),
+            ("private-file", {"mode_overrides": {"GitTurtle.app/Contents/CodeResources": stat.S_IFREG | 0o600}}),
+            ("exec-resource", {"mode_overrides": {"GitTurtle.app/Contents/Resources/licenses/LICENSE": stat.S_IFREG | 0o755}}),
+        )
+        for label, kwargs in bad_cases:
+            with self.subTest(case=label):
+                bad_helper = self.root / f"signing-bad-{label}"
+                bad_helper.mkdir(mode=0o700)
+                bad_archive = bad_helper / archive.name
+                self._write_helper_zip(app, bad_archive, binary=binary, **kwargs)
+                bad_report = {**base_report, "final_archive": github.file_record(bad_archive)}
+                release.write_json(bad_helper / "signing-result.json", bad_report)
+                bad_output = self.root / f"signed-bad-{label}"
+                bad_args = types.SimpleNamespace(directory=directory, signing=bad_helper, output=bad_output)
+                with patch.object(release, "local_identity"), \
+                        patch.object(release.packages, "run", side_effect=self._simulate_ditto_native([])), \
+                        patch.object(release.package_id, "probe", return_value=original["compiled_identity"]), \
+                        self.assertRaises((github.Error, release.package_id.PackageError)):
+                    release.finish_signing(bad_args, self.ctx)
+                self.assertFalse(bad_output.exists())
 
 
 class Preparation(Fixture):
