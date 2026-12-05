@@ -1,6 +1,6 @@
 ---
 name: gitturtle-security
-description: GitTurtle security invariants — passive vs write Git policy, framed progress redaction, seccomp decoders, secret lifecycle, untrusted repo/log handling, deleted-guard audits, and pre-registered auto-update invariants. Use when editing git-core, credentials, decoders, filesystem code, dependencies, or CI/release workflows.
+description: GitTurtle security invariants — passive vs write Git policy, framed progress redaction, seccomp decoders, secret lifecycle, untrusted repo/log handling, deleted-guard audits, and Phase 5 auto-update invariants. Use when editing git-core, credentials, decoders, filesystem code, dependencies, or CI/release workflows.
 ---
 
 # GitTurtle security invariants
@@ -16,11 +16,11 @@ Read [docs/development/security-review.md](../../../docs/development/security-re
 5. **Deleted-guard audit:** Whenever refactoring a guard or policy check, enumerate every security property of the removed lines (e.g., X11 held-key wait, cross-page withholding, canonicalization, lock flags) to confirm zero regressions.
 6. **CI & supply chain:** Pin third-party GitHub Actions to full 40-char commit SHAs, verify downloaded CI binaries by SHA-256, run `cargo deny --locked check`, and keep PR artifacts separated from trusted `main` release builds.
 
-## Pre-registered auto-update security invariants (Phase 5 prerequisite)
+## Auto-update security invariants (Phase 5 design accepted; implementation pending)
 
-Do NOT implement automatic updating without an explicit owner amendment to `AGENTS.md`'s passive-network rule. When authorized, any auto-update design MUST satisfy all five invariants recorded in [security-review.md](../../../docs/development/security-review.md#auto-update-security-invariants):
-1. Explicit opt-in / owner-amended network consent rule.
-2. Offline-key cryptographic signature verification (Sparkle EdDSA on macOS; compiled-in Ed25519/minisign public key on Linux — never TLS + `SHA256SUMS` alone).
-3. Monotonic anti-rollback version/build check, HTTPS-only, bounded manifest/payload size, and architecture/revision binding.
-4. Drain `SerialExecutor` Git writes before atomic swap, with rollback safety and `O_NOFOLLOW` staging.
-5. Linux package-manager deference (detect AUR/system `/usr/bin/gitturtle`, `.deb`, Flatpak and notify rather than self-modifying).
+The repository owner authorized a narrow passive-network amendment in `AGENTS.md` on 2026-12-05 permitting **only** explicitly consented in-app update-feed checks (`gitturtle.com/updates/`) and optional default-OFF silent install-on-quit payload downloads from allowlisted GitHub Releases hosts. Git passive reads, watchers, focus refresh, GitHub collaboration, and all other network actions remain strictly explicit. All Phase 5 updater code must follow [docs/updater.md](../../../docs/updater.md), [ADR 0005](../../../docs/decisions/0005-in-app-auto-updater.md), and all five invariants in [security-review.md](../../../docs/development/security-review.md#auto-update-security-invariants):
+1. Explicit user consent before any background check (24 h interval once consented; silent install-on-quit optional, default OFF; `SUEnableSystemProfiling = false`; further widening requires owner authorization).
+2. Separate offline-backed signing keys in separate protected GitHub environments (never co-located with Apple Developer ID `.p12`): `Sparkle 2.10.1` EdDSA (`SUVerifyUpdateBeforeExtraction = true`, `SURequireSignedFeed = true`, release-notes `<meta>` CSP) on macOS; `minisign-verify 0.3.0` (`allow_legacy = false`, exact canonical trusted-comment byte equality, same `keynum`) on Linux — never TLS + `SHA256SUMS` alone.
+3. Strictly monotonic integer `CFBundleVersion` / `build` + strict SemVer + post-startup `highest_seen_build` floor in fail-closed `updater-state.json`, HTTPS-only TLS 1.2+ (strict default ATS on macOS; `env_clear()` fixed-arg `curl` + per-request-kind redirect allowlist `<= 3` hops on Linux), byte/timeout caps, and explicit architecture/channel/build/revision binding.
+4. Process-wide `UpdateShutdownGate` unconditionally latched to `Draining` (write executors + Linux helper spawns only; `shared_preferences_writer` stays open) + non-destructive flush of debounced/`REFUSED_SAVE_RETRY` saves + tracked `vendor/gpui-pre-macos` `applicationShouldTerminate:` hook; on Linux `flock`, ancestor `O_NOFOLLOW` walk, `/proc/self/exe` inode check, `0700` same-FS staging, ELF + `--build-info` check, stop `pdf_helper`/`image_helper`/`mesh_helper`, `ListenerGuard::shutdown()` before relaunch, and transactional rollback; on macOS strip `XPCServices/`, enforce closed nested-bundle and disk/ZIP symlink payload allowlist, and sign inside-out without `--deep`.
+5. Linux package-manager deference (Flatpak, Snap, Nix, hardened `env_clear()` `pacman`/`dpkg-query` probes matching any owning package, `/usr/*`, `/opt/*`, non-owner/setuid/root; notify with update command rather than self-modifying or elevating).
