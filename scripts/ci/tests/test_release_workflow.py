@@ -580,6 +580,7 @@ class Packages(Fixture):
                         patch.object(release.package_id, "probe", return_value=original["compiled_identity"]), \
                         self.assertRaises((github.Error, release.package_id.PackageError)):
                     release.finish_signing(bad_args, self.ctx)
+                self.assertFalse((bad_helper / "verified").exists())
                 self.assertFalse(bad_output.exists())
 
 

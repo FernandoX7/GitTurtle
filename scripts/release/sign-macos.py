@@ -29,11 +29,14 @@ import tempfile
 import time
 import uuid
 import zipfile
+import zlib
 
 
 APP_ID = "com.gitturtle.GitTurtle"
 MAX_OUTPUT = 2 * 1024 * 1024
 MAX_BUNDLE_ENTRIES = 30000
+MAX_ARCHIVE_BYTES = 1024**3
+MAX_EXPANDED_BYTES = 2 * 1024**3
 DITTO_NO_METADATA = ("--norsrc", "--noextattr", "--noqtn", "--noacl")
 TARGETS = {"aarch64-apple-darwin": "arm64"}
 MACHO = {b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf",
@@ -184,6 +187,8 @@ def normalize_bundle_modes(app: Path) -> None:
                 raise SigningError("Unsupported bundle entry or excessive entry count")
             if stat.S_ISDIR(mode):
                 _chmod_nofollow(path, 0o755)
+            elif mode & 0o7000:
+                raise SigningError("Unexpected special mode bits on bundle file")
             elif path == executable:
                 if not (mode & 0o111):
                     raise SigningError("Main executable is not executable")
@@ -221,6 +226,9 @@ def verify_bundle_modes(app: Path) -> None:
 
 def verify_archive_hygiene(archive: Path) -> None:
     """Reject AppleDouble sidecars, unexpected roots, unsafe paths, and non-0755/0644 modes."""
+    regular_file(archive)
+    if archive.lstat().st_size > MAX_ARCHIVE_BYTES:
+        raise SigningError("Archive exceeds size limit")
     try:
         with zipfile.ZipFile(archive) as zipped:
             entries = zipped.infolist()
@@ -228,6 +236,7 @@ def verify_archive_hygiene(archive: Path) -> None:
                 raise SigningError("Archive exceeds entry limit")
             names = set()
             folded = set()
+            total = 0
             for entry in entries:
                 name = entry.filename
                 pieces = name.rstrip("/").split("/")
@@ -240,6 +249,8 @@ def verify_archive_hygiene(archive: Path) -> None:
                         or pieces[0] != "GitTurtle.app"
                         or stat.S_ISLNK(raw_mode) or entry.flag_bits & 1):
                     raise SigningError("Archive contains unsafe or unexpected entry")
+                if entry.create_system != 3:
+                    raise SigningError("Archive entry lacks Unix mode metadata")
                 if entry.is_dir():
                     if kind != stat.S_IFDIR or mode != 0o755:
                         raise SigningError("Archive directory has unexpected mode")
@@ -247,13 +258,16 @@ def verify_archive_hygiene(archive: Path) -> None:
                     expected = 0o755 if name == "GitTurtle.app/Contents/MacOS/gitturtle" else 0o644
                     if kind != stat.S_IFREG or mode != expected:
                         raise SigningError("Archive file has unexpected mode")
+                total += entry.file_size
+                if entry.file_size < 0 or total > MAX_EXPANDED_BYTES:
+                    raise SigningError("Expanded archive exceeds size limit")
                 names.add(name)
                 folded.add(key)
             if "GitTurtle.app/Contents/MacOS/gitturtle" not in names:
                 raise SigningError("Archive is missing main executable")
             if zipped.testzip() is not None:
                 raise SigningError("Archive CRC verification failed")
-    except zipfile.BadZipFile:
+    except (zipfile.BadZipFile, zlib.error, RuntimeError, EOFError):
         raise SigningError("Archive is not a valid ZIP") from None
 
 

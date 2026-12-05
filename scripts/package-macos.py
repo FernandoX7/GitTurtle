@@ -58,6 +58,10 @@ def normalize_bundle_modes(bundle):
             if stat.S_ISDIR(info.st_mode):
                 _chmod_nofollow(path, 0o755)
             elif stat.S_ISREG(info.st_mode):
+                if info.st_mode & 0o7000:
+                    raise PackageError(
+                        f"Unexpected special mode bits on bundle file: {path.relative_to(bundle).as_posix()}"
+                    )
                 if path == executable:
                     if not (info.st_mode & 0o111):
                         raise PackageError("Packaged executable is not executable")
@@ -286,6 +290,8 @@ def inspect_zip(path):
                     or (pieces[0] == "build-info.json" and (len(pieces) != 1 or entry.is_dir()))
                     or stat.S_ISLNK(raw_mode) or entry.flag_bits & 1):
                 raise PackageError("Unsafe or unexpected ZIP entry")
+            if entry.create_system != 3:
+                raise PackageError(f"ZIP entry lacks Unix mode metadata: {name}")
             if entry.is_dir():
                 if kind != stat.S_IFDIR or mode != 0o755:
                     raise PackageError(f"ZIP directory has unexpected mode {oct(mode)}: {name}")

@@ -228,6 +228,15 @@ class ArchiveTests(unittest.TestCase):
         ):
             with self.subTest(case=label), self.assertRaises(packages.Error):
                 packages.verify_macos_zip(make(items))
+        dos_zip = self.root / "macos-dos.zip"
+        with zipfile.ZipFile(dos_zip, "w") as out:
+            for name, raw_mode, data in base:
+                info = zipfile.ZipInfo(name)
+                info.create_system = 0
+                info.external_attr = raw_mode << 16
+                out.writestr(info, data)
+        with self.assertRaisesRegex(packages.Error, "Unix mode metadata"):
+            packages.verify_macos_zip(dos_zip)
 
 
 class NoticeTests(unittest.TestCase):
@@ -351,7 +360,8 @@ class PayloadTests(PayloadFixture, unittest.TestCase):
                            ("input_binary_sha256", "c" * 64), ("cargo_lock_sha256", "c" * 64)]:
             with self.subTest(key=key), self.assertRaises((packages.Error, OSError)):
                 packages.verify_payload(self.root, {**self.expected, key: value}, complete=True, probe=False)
-            shutil.rmtree(self.root / "extracted")
+            if (self.root / "extracted").exists():
+                shutil.rmtree(self.root / "extracted")
 
     def test_incomplete_notices_cannot_be_promoted(self):
         self.package["distribution"] = "development"

@@ -326,6 +326,8 @@ def verify_macos_zip(archive, *, roots=("GitTurtle.app", "build-info.json")):
             mode = stat.S_IMODE(raw_mode)
             if member.flag_bits & 1:
                 raise Error("Archive links/special/encrypted entries are forbidden")
+            if member.create_system != 3:
+                raise Error("macOS archive entry lacks Unix mode metadata")
             if member.is_dir():
                 if kind != stat.S_IFDIR or mode != 0o755:
                     raise Error(f"macOS archive directory has unexpected mode {oct(mode)}")
@@ -371,9 +373,11 @@ def verify_payload(directory, expected, *, complete, probe=True, manifest_valida
     identity.regular(checksum, 2048)
     if checksum.read_text() != f"{expected['archive_sha256']}  {archive.name}\n":
         raise Error("Detached checksum does not match the archive")
+    target = expected["target"]
+    if platform_of(target) == "macos":
+        verify_macos_zip(archive, roots=("GitTurtle.app", "build-info.json"))
     unpacked = directory / "extracted"
     extract(archive, unpacked)
-    target = expected["target"]
     if platform_of(target) == "linux":
         payload = unpacked / archive.name.removesuffix(".tar.gz")
         if set(p.name for p in unpacked.iterdir()) != {payload.name}:
@@ -381,7 +385,6 @@ def verify_payload(directory, expected, *, complete, probe=True, manifest_valida
         info = payload / "build-info.json"
         binary, licenses = payload / "bin/gitturtle", payload / "licenses"
     else:
-        verify_macos_zip(archive, roots=("GitTurtle.app", "build-info.json"))
         if set(p.name for p in unpacked.iterdir()) != {"GitTurtle.app", "build-info.json"}:
             raise Error("Unexpected macOS archive root")
         payload = unpacked / "GitTurtle.app"

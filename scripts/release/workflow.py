@@ -387,8 +387,8 @@ def finish_signing(args, context):
                                     "bytes": report["final_archive"].get("bytes")}:
         raise Error("Signing helper archive bytes have changed")
     stage = args.signing / "verified"
-    packages.extract(archive, stage)
     packages.verify_macos_zip(archive, roots=("GitTurtle.app",))
+    packages.extract(archive, stage)
     if set(p.name for p in stage.iterdir()) != {"GitTurtle.app"} or not (stage / "GitTurtle.app").is_dir():
         raise Error("Unexpected signed archive root")
     app = stage / "GitTurtle.app"

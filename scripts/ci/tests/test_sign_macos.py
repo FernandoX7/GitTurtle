@@ -657,6 +657,23 @@ class SigningSimulationTests(unittest.TestCase):
             self.assert_cleanup()
             self.assert_failed_without_final()
             shutil.rmtree(self.args.output)
+        special_file = self.app / "Contents/Resources/special"
+        special_file.write_bytes(b"data")
+        special_file.chmod(0o2644)
+        with self.assertRaisesRegex(signing.SigningError, "special mode bits"):
+            signing.normalize_bundle_modes(self.app)
+        special_file.unlink()
+        dos_zip = self.root / "dos.zip"
+        with zipfile.ZipFile(dos_zip, "w") as archive:
+            info = zipfile.ZipInfo("GitTurtle.app/Contents/MacOS/gitturtle")
+            info.create_system = 0
+            info.external_attr = (stat.S_IFREG | 0o755) << 16
+            archive.writestr(info, b"bin")
+        with self.assertRaisesRegex(signing.SigningError, "Unix mode metadata"):
+            signing.verify_archive_hygiene(dos_zip)
+        with patch.object(signing, "MAX_ARCHIVE_BYTES", 1):
+            with self.assertRaisesRegex(signing.SigningError, "size limit"):
+                signing.verify_archive_hygiene(dos_zip)
 
 
 class LocalSubprocessTests(unittest.TestCase):

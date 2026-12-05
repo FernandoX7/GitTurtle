@@ -687,6 +687,22 @@ class PackageFixtures(unittest.TestCase):
         for label, items in bad_cases:
             with self.subTest(case=label), self.assertRaises(package.PackageError):
                 package.inspect_zip(write_zip(items))
+        dos_path = self.root / "hygiene-dos.zip"
+        with zipfile.ZipFile(dos_path, "w") as archive:
+            for name, raw_mode, data in base:
+                info = zipfile.ZipInfo(name)
+                info.create_system = 0
+                info.external_attr = raw_mode << 16
+                archive.writestr(info, data)
+        with self.assertRaisesRegex(package.PackageError, "Unix mode metadata"):
+            package.inspect_zip(dos_path)
+        setuid_app = self.root / "Setuid.app"
+        (setuid_app / "Contents/MacOS").mkdir(parents=True)
+        exe = setuid_app / "Contents/MacOS/gitturtle"
+        exe.write_bytes(b"bin")
+        exe.chmod(0o4755)
+        with self.assertRaisesRegex(package.PackageError, "special mode bits"):
+            package.normalize_bundle_modes(setuid_app)
 
 
 class CatalogCommandTests(unittest.TestCase):
