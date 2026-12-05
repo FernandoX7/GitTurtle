@@ -109,7 +109,9 @@ def collect(args):
                 or not source.resolve().is_relative_to((supplements_root / "assets").resolve())
                 or hashlib.sha256(source.read_bytes()).hexdigest() != notice["sha256"]):
             raise ValueError("Asset notice checksum or path changed")
-    shutil.copytree(supplements_root / "assets", destination / "assets")
+    # Copy plain file bytes without preserving source execute bits; macOS
+    # signing (`scripts/release/sign-macos.py`) rejects any non-main +x file.
+    shutil.copytree(supplements_root / "assets", destination / "assets", copy_function=shutil.copyfile)
     inventory = []
     missing = []
     for identity in sorted(selected, key=lambda value: (packages[value]["name"], packages[value]["version"])):
