@@ -1,0 +1,397 @@
+# In-App Auto-Updater Specification (Phase 5)
+
+- **Status:** Design accepted ([ADR 0005](decisions/0005-in-app-auto-updater.md)); **implementation not started** (no Rust updater code or signing keys shipped yet). Public `v0.1.0` publication is held until Phase 5 passes verification.
+- **Primary-source research:** [2026-12-05-in-app-auto-updater-research.md](development/2026-12-05-in-app-auto-updater-research.md)
+- **Security authority:** [security-review.md](development/security-review.md#auto-update-security-invariants)
+
+## 1. Scope and Platform Split
+
+GitTurtle ships **one** coherent user experience across two platform-native backends:
+
+| Platform / Target | Backend | Payload format | Self-update eligibility |
+| --- | --- | --- | --- |
+| macOS Apple Silicon (`aarch64-apple-darwin`, macOS `12.0+`) | **Sparkle `2.10.1`** (`Sparkle.framework`, bridged via `objc2 = "=0.6.4"`) | EdDSA-signed notarized `.zip` (`.delta` binary diffs from `v0.1.1+`; `.dmg` reserved for manual install & emergency key rotation) | Writable `.app` bundles and `/Applications` (via Sparkle launchd authorization). Read-only / translocated volumes fall back to clear guidance. |
+| Linux (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`) | Pure-Rust **`crates/updater`** (`#![forbid(unsafe_code)]`, `#![cfg_attr(not(test), deny(clippy::unwrap_used))]`) + **`minisign-verify 0.3.0`** | Minisign Ed25519-signed `.tar.gz` | Writable user-local installs (`~/.local/bin/gitturtle`). Package-managed installs (AUR/pacman, `.deb`/dpkg, Flatpak, Snap, Nix, system read-only paths) **notify only**. |
+
+Intel macOS (`x86_64-apple-darwin`) and Windows are out of scope.
+
+## 2. Policy Boundary, Consent, and UX Contract
+
+### Passive-network amendment scope
+Under the narrow amendment in `AGENTS.md` (owner-authorized 2026-12-05), **only** explicitly consented in-app update-feed checks against `https://gitturtle.com/updates/` — plus, **only** when the user separately enables the optional default-OFF silent install-on-quit setting, background downloads of signed update payloads from allowlisted GitHub Releases hosts (`github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`) and signed macOS release notes under `gitturtle.com/updates/macos/notes/` — may initiate background network requests. Repository passive reads (`GIT_NO_LAZY_FETCH=1`, `GIT_OPTIONAL_LOCKS=0`), local filesystem/focus refresh, previews, GitHub collaboration, and all other network actions remain strictly explicit. Any further widening requires explicit owner authorization.
+
+### Consent and default UX state machine
+1. **Before consent (fresh install):** Zero background network requests occur. Automatic checks remain disabled until the user explicitly chooses **Check Automatically** in the consent prompt or enables the setting.
+   - **macOS:** Leave `SUEnableAutomaticChecks` **unset** in `Info.plist` and `SUPromptUserOnFirstLaunch = false` (Sparkle prompts once on second launch so first launch is uninterrupted; manual checks work immediately).
+   - **Linux:** Mirror the same second-launch non-blocking prompt backed by a dedicated `updater-state.json` store in `crates/prefs` (Section 2.1).
+2. **Consented automatic checks:** Poll at most once every **24 hours** (`86400` s; minimum enforced clamp `3600` s). Never poll on window focus, repository open, or filesystem watcher events.
+3. **Default update action (notify):** Show the available version, signed release notes/summary, and one-click **Install & Restart** (plus Skip / Remind Later). On package-managed Linux installs, show **Update Available** with the exact package-manager command and copy button instead of an install button.
+4. **Optional silent install-on-quit:** Controlled by an explicit Settings toggle, **default OFF** (`SUAutomaticallyUpdate = false` on macOS; `auto_install_on_quit = false` on Linux). When enabled alongside automatic checks, eligible installs download and cryptographically verify in the background and install cleanly on the next normal quit (with `SUScheduledImpatientCheckInterval = 604800` s / 7 days on macOS if the app stays open continuously).
+5. **Manual check & menu ordering:**
+   - macOS `GitTurtle` application menu (`crates/app/src/platform_polish.rs:617-629`): insert `Check for Updates…` **immediately after** `About GitTurtle`. `About GitTurtle` **must remain item index `0`** to preserve `platform_polish::tests::show_about_action_opens_about_dialog_and_macos_menu_exposes_it` (`platform_polish.rs:2905-2932`).
+   - Settings (`Updates` section) on both macOS and Linux: **Check for Updates…** button, last-checked status, **Check for updates automatically (every 24 h)** toggle, **Download and install updates automatically on quit** toggle (hidden or disabled with explanation on package-managed Linux installs), and channel badge (`Stable`).
+   - Command palette: register `Check for Updates…`.
+   - Zero telemetry: `SUEnableSystemProfiling = false` (macOS), `sendsSystemProfile = NO` enforced in code, empty `feedParametersForUpdater:sendingSystemProfile:`, and a static generic `User-Agent` (`GitTurtle/<version>`) with **zero** hardware model, CPU, RAM, OS serial, locale, repository, or user identifiers in URLs, query strings, or headers.
+
+### 2.1 Persisted updater state (`updater-state.json` in `crates/prefs`)
+Store durable updater state in a **dedicated** `updater-state.json` file in the app data directory (following `recovery-drafts.json` at `crates/prefs/src/recovery_drafts.rs:92-94`), separate from `settings.json` (`STORE_VERSION = 6`, `crates/prefs/src/preferences.rs:40`), serialized through `shared_preferences_writer` (`crates/app/src/lib.rs:5173-5184`). Keeping it separate ensures:
+- Stale `save_settings_at` snapshots (`preferences.rs:1300-1307`) cannot overwrite or lower `highest_seen_build`.
+- Unrelated malformed user-authored sections (`project_names`, `project_library`, `custom_themes`) cannot block recording consent or advancing `highest_seen_build`.
+- A missing file on first launch preserves read-only `Preferences::load_at_launch()` (`preferences.rs:1008-1035`). After the first interactive window settles, record `first_launch_recorded = true` via `shared_preferences_writer` so Linux reliably detects the **second launch** before showing the consent prompt.
+- **Fail-closed recovery on malformed store:** Unlike `settings.json` default fallback, an unreadable or malformed `updater-state.json` is **preserved intact on disk** for user inspection/recovery and **never** silently resets `highest_seen_build` to `0`. Automatic background checks and self-updates are refused with a clear Settings notice until the user repairs or resets the file.
+
+Fields (`schema_version: 1`, unknown fields rejected on read, atomic temp-file + `fsync` + `rename` write):
+- `first_launch_recorded: bool` (Linux second-launch detection; default `false`)
+- `update_consent: "unasked" | "declined" | "allowed"` (Linux; default `"unasked"`)
+- `auto_check_updates: bool` (Linux; default `false`)
+- `auto_install_on_quit: bool` (Linux; default `false`)
+- `highest_seen_build: u64` (**both platforms**; write-merged strictly with `max(stored, incoming)` and advanced **only** on clean startup of a newly running binary — Section 5)
+- `last_checked_unix: Option<i64>` (Linux UI last-checked label)
+- `skipped_build: Option<u64>` (Linux Skip action; cleared or bypassed on manual check)
+
+On **macOS**, Sparkle's `NSUserDefaults` owns `SUEnableAutomaticChecks`, `SUAutomaticallyUpdate`, `SULastCheckTime`, and skipped version, while `updater-state.json` owns the monotonic `highest_seen_build` anti-rollback floor.
+
+### Release channels
+- `v0.1.0` ships **`stable` only**.
+- On macOS, omit `<sparkle:channel>` on stable items (Sparkle's default channel); delegate `allowedChannelsForUpdater:` returns an empty `NSSet`. Reserve `<sparkle:channel>beta</sparkle:channel>` for a future opt-in channel.
+- On Linux, `linux.json` carries `"channel": "stable"`; clients reject unknown or non-matching channels until opt-in `beta` is implemented.
+
+## 3. Feed URLs, Hosting, and Schemas
+
+Static feeds live under `website/public/updates/` and deploy to **Cloudflare Pages** (`gitturtle.com`, TLS 1.2+, Always Use HTTPS, HSTS `max-age=15552000`, Web Analytics disabled — see [website/OPERATIONS.md](../website/OPERATIONS.md)). Add matching `/updates/*` `Cache-Control` rules to `website/public/_headers` in Slice 4. Payload archives stay on **GitHub Releases** (`https://github.com/FernandoX7/GitTurtle/releases/download/v<VERSION>/...`).
+
+| Resource | Canonical HTTPS URL | Cache header (`website/public/_headers`) |
+| --- | --- | --- |
+| macOS signed appcast | `https://gitturtle.com/updates/macos/appcast.xml` | `Cache-Control: public, max-age=300, must-revalidate` |
+| macOS signed release notes | `https://gitturtle.com/updates/macos/notes/<VERSION>.html` | `Cache-Control: public, max-age=3600, must-revalidate` |
+| Linux manifest | `https://gitturtle.com/updates/linux.json` | `Cache-Control: public, max-age=300, must-revalidate` |
+| Linux manifest signature | `https://gitturtle.com/updates/linux.json.minisig` | `Cache-Control: public, max-age=300, must-revalidate` |
+| Release payloads & `.minisig` | `https://github.com/FernandoX7/GitTurtle/releases/download/v<VERSION>/<ASSET>` | Immutable per tagged release |
+
+### 3.1 macOS Signed Appcast (`appcast.xml`)
+Sparkle `2.10.1` (`SPUExtractSignedFeed.m`) signs `appcast.xml` via `sign_update --ed-key-file -` by appending a trailing XML comment covering all preceding bytes verbatim. External HTML release notes are signed independently with `sparkle:edSignature` and `sparkle:length`. Because Sparkle renders verified release-notes HTML locally inside `WKWebView` (where Cloudflare HTTP headers may not apply), every notes HTML document **must** embed `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">` and pass a release validator rejecting `<script>`, `<iframe>`, `<form>`, `<meta http-equiv="refresh">`, and remote subresource URLs (`src=` / `url()`). This layout is directly compatible with Homebrew Cask `livecheck { strategy :sparkle }`.
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>GitTurtle Updates</title>
+    <link>https://gitturtle.com</link>
+    <description>Signed release feed for GitTurtle on Apple Silicon macOS.</description>
+    <language>en</language>
+    <!-- Reserved for Sparkle 2.11 stable SURequireFeedBundleIdentifier:
+         <sparkle:bundleIdentifier>com.gitturtle.GitTurtle</sparkle:bundleIdentifier> -->
+    <item>
+      <title>GitTurtle 0.1.1</title>
+      <pubDate>Tue, 15 Dec 2026 18:00:00 +0000</pubDate>
+      <sparkle:version>2</sparkle:version>
+      <sparkle:shortVersionString>0.1.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+      <sparkle:releaseNotesLink
+        sparkle:edSignature="<base64-ed25519>"
+        sparkle:length="1842">https://gitturtle.com/updates/macos/notes/0.1.1.html</sparkle:releaseNotesLink>
+      <enclosure
+        url="https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.1/GitTurtle-0.1.1-aarch64-apple-darwin-<SOURCE12>-notarized.zip"
+        length="26429804"
+        type="application/octet-stream"
+        sparkle:edSignature="<base64-ed25519>" />
+      <sparkle:deltas>
+        <enclosure
+          url="https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.1/GitTurtle-0.1.1-from-0.1.0-aarch64-apple-darwin.delta"
+          sparkle:deltaFrom="1"
+          sparkle:deltaFromSparkleExecutableSize="<bytes>"
+          sparkle:deltaFromSparkleLocales="en,..."
+          length="3145728"
+          type="application/octet-stream"
+          sparkle:edSignature="<base64-ed25519>" />
+      </sparkle:deltas>
+    </item>
+  </channel>
+</rss>
+<!-- sparkle-signatures:
+edSignature: <base64-ed25519>
+length: <exact-byte-count-before-comment>
+-->
+```
+
+**Post-append signing rule:** `scripts/release/workflow.py:557-563` currently appends a top-level `build-info.json` to the notarized `.zip` *after* `sign-macos.py` finishes. Sparkle's `sign_update` **must** run on the final published `.zip` *after* that step (and Slice 5 must verify Sparkle `2.10.1` + `generate_appcast` handle a sibling `build-info.json` cleanly, or emit an app-only Sparkle `.zip` if Sparkle warns on translocation/top-level entries).
+
+**Delta policy:** Generate `.delta` patches starting with **`v0.1.1+`** against up to the **3 most recent** prior stable releases using Sparkle's `BinaryDelta` / `generate_appcast` (including `sparkle:deltaFromSparkleExecutableSize` and `sparkle:deltaFromSparkleLocales`). Keep the full notarized `.zip` as the top-level `<enclosure>` fallback. Any `.app` slice thinning (Section 6.2) must remain identical between the `.app` shipped to users and the `.app` inputs fed to `BinaryDelta`.
+
+### 3.2 Linux Signed Manifest (`linux.json` + `linux.json.minisig`)
+Strict JSON (`schema_version == 1`, `deny_unknown_fields` on all objects). Because `serde_json` permits duplicate object keys (last-wins) by default, `crates/updater` **must** use a recursive custom `serde::de::Visitor` (`MapAccess`) rejecting duplicate keys across the root object, `targets`, and each target entry. Signed offline as a **prehashed BLAKE2b minisign signature** (`minisign -S -H`, header prefix `ED`; reject legacy non-prehashed `Ed` signatures with `allow_legacy = false`).
+
+```json
+{
+  "schema_version": 1,
+  "application": "com.gitturtle.GitTurtle",
+  "channel": "stable",
+  "published_at": "2026-12-15T18:00:00Z",
+  "version": "0.1.1",
+  "build": 2,
+  "source_revision": "<40-lowercase-hex-git-commit>",
+  "release_notes_url": "https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.1",
+  "summary": "Short plain-text release summary (<= 1024 bytes).",
+  "targets": {
+    "x86_64-unknown-linux-gnu": {
+      "url": "https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.1/GitTurtle-0.1.1-<SOURCE12>-linux-x86_64-release.tar.gz",
+      "signature_url": "https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.1/GitTurtle-0.1.1-<SOURCE12>-linux-x86_64-release.tar.gz.minisig",
+      "size": 24117248,
+      "sha256": "<64-lowercase-hex>"
+    },
+    "aarch64-unknown-linux-gnu": {
+      "url": "https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.1/GitTurtle-0.1.1-<SOURCE12>-linux-aarch64-release.tar.gz",
+      "signature_url": "https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.1/GitTurtle-0.1.1-<SOURCE12>-linux-aarch64-release.tar.gz.minisig",
+      "size": 23592960,
+      "sha256": "<64-lowercase-hex>"
+    }
+  }
+}
+```
+
+*(Note: release archives built by `scripts/release/workflow.py:200-205,230` use `GitTurtle-<version>-<commit[:12]>-linux-<arch>-release.tar.gz`, whereas standalone local `scripts/package-linux.sh:38` defaults to `dist/gitturtle-linux-<arch>.tar.gz`.)*
+
+**Text & field sanitization:**
+- `summary`: UTF-8 `<= 1,024` bytes; reject C0 controls (`U+0000..=U+001F`), DEL (`U+007F`), C1 controls (`U+0080..=U+009F`), and Unicode bidirectional override/isolate/mark characters (`U+202A..=U+202E`, `U+2066..=U+2069`, `U+200E`, `U+200F`, `U+061C`).
+- `release_notes_url`: must equal the exact canonical string `https://github.com/FernandoX7/GitTurtle/releases/tag/v<version>` (never opened in a browser without passing this check).
+
+**Canonical trusted comment binding (verified strictly *after* Ed25519 verification succeeds):**
+- Always ignore `Signature::untrusted_comment()` (never parsed, logged, or displayed).
+- Construct the exact expected single-space-delimited ASCII comment string from validated fields and require **exact byte equality** (`sig.trusted_comment().as_bytes() == expected.as_bytes()`), eliminating duplicate-key, extra-key, Unicode-whitespace, and control-character parser differentials:
+  - `linux.json.minisig`: `app=com.gitturtle.GitTurtle kind=manifest channel=stable version=<X.Y.Z> build=<N> rev=<40-hex>`
+  - `<archive>.tar.gz.minisig`: `app=com.gitturtle.GitTurtle kind=archive channel=stable target=<TRIPLE> version=<X.Y.Z> build=<N> rev=<40-hex> sha256=<64-hex> size=<BYTES>`
+- Require `linux.json.minisig` and `<archive>.tar.gz.minisig` to verify under the **same `keynum`** within a single update attempt, and enforce distinct `keynum` values across `TRUSTED_PUBLIC_KEYS`.
+
+## 4. Transport, Byte Caps, and Timeouts
+
+| Artifact / Parameter | Cap / Limit | Enforced where |
+| --- | --- | --- |
+| Feed manifest (`appcast.xml` / `linux.json`) | `256 KiB` (`262,144` B) | Linux streaming transport reader (hard stop at cap + 1); macOS release validator (Sparkle parses `appcast.xml` inside `SPUDownloaderSession` before delegate callbacks) |
+| Detached `.minisig` signature file | `4 KiB` (`4,096` B) | Linux streaming transport reader |
+| HTTP response header dump (`-D`) | `32 KiB` (`32,768` B) | Linux transport reader |
+| macOS external release notes HTML | `128 KiB` (`131,072` B) | Release validator (`sparkle:length`) |
+| Delta patch (`.delta`) | `64 MiB` (`67,108,864` B) | macOS `shouldProceedWithUpdate:` (checked on **every** `item.deltaUpdates` entry) + release validator |
+| Full update archive (`.zip` / `.tar.gz`) | `128 MiB` (`134,217,728` B) | Linux streaming downloader (exact match to signed `size <= 128 MiB`); macOS `shouldProceedWithUpdate:` checks `item.contentLength <= 128 MiB` |
+| Expanded Linux archive total bytes | `512 MiB` (`536,870,912` B) | Linux streaming extractor |
+| Expanded Linux archive entry count | `4,000` entries | Linux streaming extractor |
+| Connect timeout | `15 s` | Linux `curl` `--connect-timeout 15`; macOS `NSURLRequest` |
+| Manifest request total timeout | `30 s` | Linux `curl` `--max-time 30` |
+| Payload download total timeout | `300 s` | Linux `curl` `--max-time 300`; macOS `willDownloadUpdate:withRequest:` sets `timeoutInterval = 300.0` |
+| Maximum HTTP redirects | `3` hops | Linux Rust redirect loop (no `-L`); macOS handled internally by Sparkle `SPUDownloaderSession` under strict ATS |
+| Maximum URL length | `4,096` bytes | Linux URL validator & redirect loop |
+| Minimum TLS version | TLS `1.2` | ATS (macOS); `--tlsv1.2` (Linux); Cloudflare Pages (`1.2+`) |
+
+### HTTPS-only and per-request-kind URL allowlists
+Common URL rules (enforced across Linux feeds, payloads, redirects, and macOS initial URLs in `shouldProceedWithUpdate:`):
+- Exact `https://` scheme only; total length `<= 4,096` bytes.
+- Lowercase ASCII hostname only, no trailing dot, no IP literals, default port `443` only (reject non-443, empty `:`, or leading-zero `:0443` ports), **no** `userinfo@` in authority.
+- Reject `#fragment`, backslash `\`, NUL/control bytes, `.` or `..` path segments, and case-insensitive percent-encoded `%2e`, `%2f`, `%5c`.
+
+Separate allowlists by request kind (a feed request may never redirect to a payload host):
+- **Feeds:** exact `https://gitturtle.com/updates/macos/appcast.xml`, `https://gitturtle.com/updates/linux.json`, or `https://gitturtle.com/updates/linux.json.minisig`; **zero** query parameters, **zero** cross-host redirects.
+- **macOS release notes:** `https://gitturtle.com/updates/macos/notes/<X.Y.Z>.html`; zero query parameters.
+- **Initial payload & `.minisig` URLs:** `https://github.com/FernandoX7/GitTurtle/releases/download/v<X.Y.Z>/<ASSET>` (single safe filename segment matching `^[A-Za-z0-9._-]+$`); zero query parameters.
+- **Linux payload redirect targets (hops 1–3 only):** exact host `objects.githubusercontent.com` or `release-assets.githubusercontent.com` (absolute `https://` `Location` only; reject relative and scheme-relative `//` `Location` values; signed query tokens permitted solely on GitHub Releases CDN redirect targets).
+- **Browser release-notes link (`release_notes_url`):** exact `https://github.com/FernandoX7/GitTurtle/releases/tag/v<X.Y.Z>`.
+
+### Linux fixed-arg `curl` contract
+Unlike `crates/github/src/transport.rs:642-652` (which uses `std::fs::metadata` and skips owner/mode checks for system paths), `crates/updater` checks `/usr/bin/curl` with `lstat` verifying a regular file (or on NixOS / symlinked `/usr/bin`, rejecting world/group-writable targets) owned by `uid == 0` with `mode & 0o022 == 0` (inside Flatpak user namespaces where root maps to `65534`, read-only `/usr/bin/curl` under a root/nobody non-writable dir is allowed solely for notify-only checks). Note: consider listing `curl` under `optdepends` (`packaging/aur/gitturtle-bin/PKGBUILD`) and `Recommends` (`scripts/package-deb.sh`).
+
+Spawn with:
+- **`env_clear()` + strict allowlist only:** `LC_ALL=C`, `TZ=UTC`, plus at most one normalized, validated `HTTPS_PROXY`/`https_proxy` (`https://` or `http://` scheme, no control/whitespace bytes, never logged or passed via CLI arguments) and validated `NO_PROXY`/`no_proxy`. Everything else (`LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT`, `OPENSSL_*`, `SSLKEYLOGFILE`, `CURL_*`, `XDG_CONFIG_HOME`, `HOME`, `HOSTALIASES`, `HTTP_PROXY`, `ALL_PROXY`, `GITHUB_TOKEN`, `GH_TOKEN`, `NETRC`, `SSH_AUTH_SOCK`, etc.) is dropped.
+- `stdin(Stdio::null())`, safe read-only `current_dir("/")` (or private staging dir), `CommandExt::process_group(0)` with full process-group kill on timeout/cancel.
+- Exact argument list starting with `-q` (**must** be first arg to disable `~/.curlrc`): `-q`, `-g` (`--globoff`), `--proto`, `=https`, `--proto-redir`, `=https`, `--proto-default`, `https`, `--tlsv1.2`, `--no-netrc`, `--max-redirs`, `0`, `--path-as-is`, `--suppress-connect-headers`, `--silent`, `--show-error`, `--connect-timeout`, `15`, `--max-time`, `<30|300>`, `--user-agent`, `GitTurtle/<VERSION>`, `-D`, `<private-0600-header-path>`, optional `--proxy-tlsv1.2` (when `HTTPS_PROXY` is `https://`), `--`, `<URL>`. **Never** pass `-L`/`--location` or `--compressed` (stream bytes must match signed `size` verbatim).
+- Parse the dumped header file (`<= 32 KiB`, skipping any `1xx` interim blocks). On `301`/`302`/`303`/`307`/`308`, reject duplicate `Location` headers, validate the single `Location` against the per-request-kind allowlist, and retry up to 3 hops. On terminal response, require exact HTTP `200` and read body bytes through a hard-capped reader (`cap + 1`) so an untruthful `Content-Length` cannot exceed the cap.
+- If `/usr/bin/curl` is unavailable on a minimal system, fail closed with a clear message linking to `https://gitturtle.com` (`ureq 3.6.0`, `MIT OR Apache-2.0`, remains the documented fallback if zero external tools becomes necessary).
+
+### macOS transport contract
+- Strict default **App Transport Security (ATS)** — zero `NSAllowsArbitraryLoads` or domain HTTP exceptions, so every `NSURLSession` hop inside Sparkle requires HTTPS + TLS 1.2+.
+- In `updater:shouldProceedWithUpdate:updateCheck:error:`, validate initial URLs (`item.fileURL`, every entry in `item.deltaUpdates`, `item.releaseNotesURL`, `item.infoURL`, and `item.fullReleaseNotesURL`) against the per-request-kind allowlists above, plus payload metadata caps (`<= 128 MiB` full, `<= 64 MiB` per delta). Return `NO` with populated `NSError` on any mismatch.
+- In `updater:willDownloadUpdate:withRequest:` (returns `void`, cannot reject), set `timeoutInterval = 300.0` and static `User-Agent: GitTurtle/<VERSION>`. Note honestly: Sparkle's internal `SPUDownloaderSession` does not forward HTTP redirects to `SPUUpdaterDelegate`, so macOS relies on ATS + EdDSA verification across redirects rather than per-hop delegate filtering.
+- Keep `SUEnableJavaScript = false` and default `SUAllowedURLSchemes` (`https` only).
+
+## 5. Versioning and Anti-Rollback Rules
+
+- **Display version (`CFBundleShortVersionString` / `linux.json` `version`):** Three-component SemVer `MAJOR.MINOR.PATCH` (`0.1.0`, `0.1.1`, …) matching `Cargo.toml` `workspace.package.version`.
+- **Machine build number (`CFBundleVersion` / `sparkle:version` / `linux.json` `build`):** Strictly monotonic positive decimal integer (`1` for `0.1.0`, `2` for `0.1.1`, `3` for `0.2.0`, …), sourced from a single checked-in release metadata constant compiled into `build_info::BUILD_NUMBER` and emitted as an integer `"build"` field in `--build-info` JSON (`crates/app/src/build_info.rs:19-30`; update field count test at `build_info.rs:229` and `scripts/package-identity.py:161-181`). Decoupling `CFBundleVersion` from SemVer allows future hotfix or prerelease builds without custom Sparkle comparators (deprecated in Sparkle `2.7+`).
+- **Required packaging update (Phase 5):** Update `scripts/package-macos.py` (plist write at lines `530-531` and assertion at lines `227-229`) and `scripts/release/sign-macos.py:219` to require `CFBundleShortVersionString == args.version` and `CFBundleVersion == str(args.build_number)` (`^[1-9][0-9]*$`). Also note `scripts/release/identity.py:360-361` forbids `-`/`+` version suffixes when `aarch64-apple-darwin` is promised, so macOS rehearsal builds use three-component numeric versions (e.g., `0.1.0` build `1` -> `0.1.1` build `2`) with disposable test keys.
+- **Anti-rollback checks:**
+  - **Candidate acceptance rule (unconditional on `stable`):** Accept an update **only if** `candidate.build > max(installed.build, highest_seen_build)` **and** `semver(candidate.version) > semver(installed.version)`.
+  - **Post-startup `highest_seen_build` advancement (prevents lockout):** **Never** persist `candidate.build` prior to swap or inside `updaterWillRelaunchApplication:` / pre-exec Linux swap (a failed stage-2 swap or canceled `/Applications` admin prompt would otherwise lock the old binary out of retrying that build). Instead, advance `highest_seen_build = max(stored, installed.build)` **once on clean startup of the newly running binary** (and prune Linux `.gitturtle-prev-*` backups at that exact verified-startup boundary).
+  - **Freshness / freeze-attack visibility:** On Linux, parse `build_unix_seconds` (`crates/app/src/build_info.rs:28`, emitted as a JSON **string**) and surface an informational staleness note in manual check details if `published_at` predates `build_unix_seconds`. Because neither static `appcast.xml` nor `linux.json` carries a short-lived expiry timestamp, a compromised CDN freezing the *current* version's signed manifest indefinitely is an explicit residual risk documented in Section 9 (mitigated only by manual release check or future short-lived re-signed timestamp metadata).
+  - **Target and revision binding:** Linux requires exact match of `application == "com.gitturtle.GitTurtle"`, `channel == "stable"`, `target == installed.target`, and post-extraction `<staged-binary> --build-info` matching signed `version`, `build`, `source_revision` (40 lowercase hex), `target`, `source_tree == "clean"`, and `profile == "release"`.
+
+## 6. macOS Sparkle `2.10.1` Integration Contract
+
+### 6.1 Pinned dependency & notices
+- Archive: `Sparkle-2.10.1.tar.xz` (`16,346,336` B, GitHub tag `2.10.1`, commit `ab7d71291238df6e0492143b120c9b696a35f603`).
+- SHA-256: `1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27`.
+- Add full upstream notices from `Sparkle/LICENSE` (MIT core, BSD-2-Clause `bsdiff 4.3` and `SUSignatureVerifier.m`, MIT Yuta Mori induced-sorting suffix-array helper `2010/08/07`, Zlib `orlp/ed25519`) to `THIRD_PARTY_NOTICES.md` and `website/public/legal/notices/third-party-notices.txt`.
+- Link `Sparkle.framework` with `LC_RPATH = @executable_path/../Frameworks` (via `crates/app/build.rs` on `cfg(target_os = "macos")` for app-bundle builds; headless `cargo test` builds must keep running without launching Sparkle network timers).
+
+### 6.2 Non-sandboxed Hardened Runtime layout & `XPCServices/` removal
+GitTurtle ships with empty entitlements (`{}`) and Hardened Runtime (`-o runtime`, preserving Library Validation), **without** App Sandbox.
+1. Do **not** set `SUEnableInstallerLauncherService` or `SUEnableDownloaderService` in `Info.plist`. Enabling `SUEnableInstallerLauncherService` without sandbox Mach-lookup entitlements causes `SPUInstallerDriver.m:386-424` to fail with `SUSparkleErrorDomain` code `4005` (`SUInstallationError`).
+2. Strip unused XPC services when copying `Sparkle.framework` into `GitTurtle.app/Contents/Frameworks/Sparkle.framework` (officially supported upstream and eliminates historical `Installer.xpc`/`Downloader.xpc` vulnerability surface):
+   - Remove `Sparkle.framework/Versions/B/XPCServices`
+   - Remove `Sparkle.framework/XPCServices`
+   - `sign-macos.py` must **reject** any bundle where `XPCServices` is present.
+3. **Architecture slice handling:** Prebuilt `Sparkle-2.10.1.tar.xz` contains universal (`arm64` + `x86_64`) binaries (`ARCHS = $(ARCHS_STANDARD)`). During Slice 1 packaging, decide whether to thin `Sparkle`, `Autoupdate`, and `Updater` with `lipo -thin arm64` (reducing bundle size) or ship universal slices; record exact byte sizes and enforce `lipo -archs` identically across `sign-macos.py` and `BinaryDelta` inputs so `sparkle:deltaFromSparkleExecutableSize` matches installed bundles.
+
+### 6.3 Required `Info.plist` keys
+| Key | Type | Value | Rationale |
+| --- | --- | --- | --- |
+| `LSMinimumSystemVersion` | String | `12.0` | Required by Sparkle `2.10.1` / Xcode 27 (bumped from `11.0`; also update `minimum_deployment_target="12.0"` at `scripts/package-macos.py:574`). |
+| `CFBundleShortVersionString` | String | `<X.Y.Z>` | Human-readable SemVer version. |
+| `CFBundleVersion` | String | `<N>` | Strictly monotonic positive integer build number. |
+| `SUFeedURL` | String | `https://gitturtle.com/updates/macos/appcast.xml` | Static Cloudflare Pages feed. |
+| `SUPublicEDKey` | String | `<base64-32-byte-ed25519-pub>` | Compiled into signed bundle `Info.plist`. |
+| `SUEnableAutomaticChecks` | *(omitted)* | *(unset)* | Keeps auto-checks OFF until user approves Sparkle's consent prompt. |
+| `SUPromptUserOnFirstLaunch` | Boolean | `false` | Prompts on second launch (uninterrupted first run). |
+| `SUScheduledCheckInterval` | Integer | `86400` | Check at most once every 24 hours. |
+| `SUAutomaticallyUpdate` | Boolean | `false` | Silent download & install-on-quit defaults OFF. |
+| `SUAllowsAutomaticUpdates` | Boolean | `true` | Exposes optional silent install-on-quit checkbox/toggle. |
+| `SUScheduledImpatientCheckInterval` | Integer | `604800` | 7-day reminder if a downloaded install-on-quit waits too long. |
+| `SUEnableSystemProfiling` | Boolean | `false` | Explicit zero telemetry; no hardware/OS query parameters. |
+| `SUVerifyUpdateBeforeExtraction` | Boolean | `true` | Verify EdDSA before extracting `.zip`/`.delta` (Sparkle `2.7.3+`). |
+| `SURequireSignedFeed` | Boolean | `true` | Verify EdDSA on `appcast.xml` and release notes (Sparkle `2.9+`). |
+| `SUSignedFeedFailureExpirationInterval` | Integer | `1728000` | 20-day failsafe allowing emergency Developer ID `.dmg` rotation. |
+| `SUShowReleaseNotes` | Boolean | `true` | Display signed static HTML release notes. |
+| `SUEnableJavaScript` | Boolean | `false` | Disable JavaScript in release-notes WKWebView. |
+
+### 6.4 Exact nested bundle, symlink allowlist, affected scripts, and inside-out `codesign` order
+All five packaging/signing/CI scripts currently reject nested bundles, extra `0755` executables, and symlinks; Phase 5 replaces those blanket rejections with one shared **closed, exact allowlist** across:
+- `scripts/package-macos.py`: `_chmod_nofollow` (`35-39`, explicitly skip symlinks), `normalize_bundle_modes` (`42-76`), `verify_bundle_modes` (`79-107`), `tree_digest` (`169-194`), `verify_bundle` (`205-237`; add `"Frameworks"` to `allowed`, update `CFBundleVersion` assertion at `227-229`), `inspect_zip` (`287-325`), plist keys (`530-531,551`), ad-hoc `codesign` (`560`), `minimum_deployment_target` (`574`).
+- `scripts/release/sign-macos.py`: `validate_bundle` (`190-224`), `_chmod_nofollow` (`227-231`, skip symlinks), `normalize_bundle_modes` / `verify_bundle_modes` (`234-286`), `verify_archive_hygiene` (`289-333`), **`content_snapshot` (`336-340` — fix latent symlink-following bug by switching from `rglob`/`stat`/`is_file`/`digest` to `os.walk(..., followlinks=False)` + `lstat()` + `("symlink", os.readlink(path))`)**, and inside-out `codesign` (`841`).
+- `scripts/release/build-dmg.py`: `app_snapshot` (`272-297`), `normalize_app_modes` (`300-327`), `verify_app_modes` (`330-354`).
+- `scripts/ci/packages.py`: `extract` (`290-305`) and `verify_macos_zip` (`306-338`).
+- `scripts/release/workflow.py`: `receipt` (`260-277`), `app_snapshot` (`375-389`), `verify_restored_modes` (`392-420`), `assemble` (`644-657`, adding `.minisig`/`.delta` outputs), and post-`build-info.json` signing (`557-563`).
+- `scripts/release/identity.py`: add `"crates/updater": "gitturtle-updater"` to `MEMBERS` (`36-44`) in Slice 3.
+
+Closed allowlist (all paths relative to `GitTurtle.app/`; reject every other nested bundle, Mach-O, executable bit, absolute symlink, or symlink containing `..`):
+- **Allowed nested bundle directories:**
+  - `Contents/Frameworks/Sparkle.framework`
+  - `Contents/Frameworks/Sparkle.framework/Versions/B/Updater.app`
+- **Allowed executable / Mach-O files (mode `0755`):**
+  - `Contents/MacOS/gitturtle`
+  - `Contents/Frameworks/Sparkle.framework/Versions/B/Sparkle`
+  - `Contents/Frameworks/Sparkle.framework/Versions/B/Autoupdate`
+  - `Contents/Frameworks/Sparkle.framework/Versions/B/Updater.app/Contents/MacOS/Updater`
+- **Allowed relative symlinks (exact `(path, target)` pairs):**
+  - `Contents/Frameworks/Sparkle.framework/Versions/Current` -> `B`
+  - `Contents/Frameworks/Sparkle.framework/Sparkle` -> `Versions/Current/Sparkle`
+  - `Contents/Frameworks/Sparkle.framework/Resources` -> `Versions/Current/Resources`
+  - `Contents/Frameworks/Sparkle.framework/Autoupdate` -> `Versions/Current/Autoupdate`
+  - `Contents/Frameworks/Sparkle.framework/Updater.app` -> `Versions/Current/Updater.app`
+  - On disk: verify via `lstat` + `os.readlink` without following; never invoke `chmod` on a symlink.
+  - Inside ZIP archives (`inspect_zip`, `verify_archive_hygiene`, `verify_macos_zip`): read each symlink entry's stored payload bytes (`zipped.read(entry)`) and require **exact** equality with the allowlisted UTF-8 relative target string (blocking crafted symlink payloads pointing outside the bundle).
+  - *(Verify exact symlink list and strip development `Headers`/`Modules`/`PrivateHeaders` against extracted `Sparkle-2.10.1.tar.xz` in Slice 1.)*
+- **All other regular files:** mode `0644`, no Mach-O magic, no `07000` special bits. All directories: mode `0755`.
+
+**Inside-out `codesign` order (NEVER use `--deep` when signing):**
+1. `codesign --force --sign <ID> --keychain <KC> --timestamp --options runtime --entitlements empty.plist Contents/Frameworks/Sparkle.framework/Versions/B/Autoupdate`
+2. `codesign --force --sign <ID> --keychain <KC> --timestamp --options runtime --entitlements empty.plist Contents/Frameworks/Sparkle.framework/Versions/B/Updater.app` *(sign inner `Contents/MacOS/Updater` first if needed so both carry matching signature metadata)*
+3. `codesign --force --sign <ID> --keychain <KC> --timestamp --options runtime --entitlements empty.plist Contents/Frameworks/Sparkle.framework`
+4. `codesign --force --sign <ID> --keychain <KC> --timestamp --options runtime --entitlements empty.plist GitTurtle.app`
+
+**Post-sign verification:** Run `codesign --verify --deep --strict --verbose=2 GitTurtle.app` **and** run individual `codesign --verify --strict` + `codesign --display --verbose=4` inspecting expected `Identifier`, matching `TeamIdentifier`, `Authority`, `Timestamp`, `flags=...runtime`, and empty entitlements `{}` on `GitTurtle.app`, `Sparkle.framework`, `Autoupdate`, and `Updater.app` so no helper retains Sparkle's upstream ad-hoc signature (which triggers error `4005`).
+
+### 6.5 `SPUUpdaterDelegate` and `UpdateShutdownGate` Write-Draining Contract
+Because Sparkle sets `_postponedOnce = YES` in `SPUInstallerDriver.m` and invokes `updater:shouldPostponeRelaunchForUpdate:untilInvokingBlock:` **at most once** per install attempt, and because GPUI allows only a **200 ms** `applicationWillTerminate:` grace (`crates/app/docs/writes-and-persistence.md:45`), GitTurtle coordinates termination via a **process-wide `UpdateShutdownGate`** (`Open | Draining`):
+
+- **Executor scoping & production tracking:** `SerialExecutor::drain()`/`drain_within()` (`crates/app/src/operations.rs:288-320`) are `#[cfg(test)]`-only, and queuing a barrier on a full `sync_channel(8)` (`operations.rs:201`) fails with `Busy`. Add a production `active + queued` counter + `Condvar`/async wakeup to `SerialExecutor` without consuming a channel slot. Register all repository operation write executors (`crates/app/src/lib.rs:1086`) in a process-wide weak/strong registry (so accepted writes surviving a closed window are still awaited). Enforce `UpdateShutdownGate::Draining` **inside** `SerialExecutor::submit` / `submit_controlled` for write executors only — **keep `shared_preferences_writer` (`lib.rs:5173-5184`) open** so drafts, sessions, activity, and geometry can flush during drain.
+- **Complete, non-destructive draft flush:** Before completing drain, flush every un-queued debounce timer and `REFUSED_SAVE_RETRY`-pending `CoalescingSaver` job (`writes-and-persistence.md:53`) across: repository tab sessions (`repository_tabs.rs:2992,3036`), commit drafts (`commit_drafts.rs`), recovery drafts (`recovery_drafts.rs`), GitHub PR creation/review drafts (`draft_to_save`) and reply drafts (`reply_snapshot`, `github_view.rs:3585-3617`), `activity` (`lib.rs:5554`), and `window_geometry` (`lib.rs:1242`). Use **non-destructive** flush helpers while restart can still abort — do **not** flip destructive `closing = true` (`repository_tabs.rs:2989`) or `closed = true` (`github_view.rs:3600`) until termination is irreversible.
+- **Required `vendor/gpui-pre-macos` patch:** `GPUIApplicationDelegate` (`vendor/gpui-pre-macos/src/platform.rs:75-160`) registers `applicationWillTerminate:` (`line 91`) and does **not** currently implement `applicationShouldTerminate:`. Slice 2 adds a minimal tracked patch to `vendor/gpui-pre-macos` (per `vendor/AGENTS.md`) exposing an `applicationShouldTerminate:` callback that returns `NSTerminateLater` while `UpdateShutdownGate` drains `SerialExecutor` + drafts, then invokes `replyToApplicationShouldTerminate:YES` (covering Dock quit, AppleEvents, and Sparkle install-on-quit).
+
+| `SPUUpdaterDelegate` selector | Required GitTurtle behavior |
+| --- | --- |
+| `updater:mayPerformUpdateCheck:error:` | Allow explicit user checks (`SPUUpdateCheckUpdates`) unless already `Draining`. For background checks, require explicit consent, non-test/non-headless mode, healthy `updater-state.json`, and `UpdateShutdownGate::Open`. |
+| `allowedChannelsForUpdater:` | Return empty `NSSet` (`stable` default channel only at `v0.1.0`). |
+| `feedParametersForUpdater:sendingSystemProfile:` | Return empty `NSArray` (zero query parameters). |
+| `updater:shouldProceedWithUpdate:updateCheck:error:` | Enforce Section 4 allowlists on `item.fileURL`, **every** entry in `item.deltaUpdates`, `item.releaseNotesURL`, `item.infoURL`, and `item.fullReleaseNotesURL`; enforce `<= 128 MiB` full / `<= 64 MiB` per delta; enforce positive integer `sparkle:version > max(installed.build, highest_seen_build)` and `semver > installed.version`. Return `NO` + `NSError` on failure. |
+| `updater:willDownloadUpdate:withRequest:` | Returns `void` (cannot reject). Set `timeoutInterval = 300.0` and static `User-Agent: GitTurtle/<VERSION>`. |
+| `updater:shouldPostponeRelaunchForUpdate:untilInvokingBlock:` | **Unconditionally latch `UpdateShutdownGate::Draining` on entry** (even if currently idle, eliminating the race between returning `NO` and `NSApp terminate:`). Refuse new writes across all existing and newly opened windows (`"Finishing active work before restarting to update…"`). Trigger non-destructive flush of all debounce timers and `REFUSED_SAVE_RETRY` savers. If everything is already idle and flushed, return `NO`. Otherwise clone `installHandler`, return `YES`, await all registered `SerialExecutor` active+queued counters reaching `0` plus all accepted flush completions off the UI thread, and dispatch `installHandler()` on the main queue. |
+| `updaterShouldRelaunchApplication:` | Controls post-install relaunch (and aborts before Stage 2 in `installWithToolAndRelaunch:`). Verify Sparkle's exact postpone-cancel/abort behavior in Slice 2/5; if user cancels a postponed restart, return `NO` when safe and reset `UpdateShutdownGate` to `Open`. |
+| `updater:didAbortWithError:` / `didFinishUpdateCycleForUpdateCheck:error:` | Reset `UpdateShutdownGate` `Draining -> Open` if an update attempt aborts or finishes without terminating, preventing permanent write lockout. |
+| `updaterWillRelaunchApplication:` | Assert `UpdateShutdownGate::Draining`. Do **not** persist `highest_seen_build` here (Section 5). |
+| `updater:willInstallUpdateOnQuit:immediateInstallationBlock:` | Record "Update ready to install on quit" status in Settings/menu and return `NO` so Sparkle's normal install-on-quit scheduler runs. On user `Quit` (`Cmd+Q` / menu wired at `crates/app/src/lib.rs:5617`), `quit_if_idle(cx)` (`lib.rs:5960`) currently checks `any_window_operation_busy(cx)` (`platform_polish.rs:628`); extend quit handling and the `vendor/gpui-pre-macos` `applicationShouldTerminate:` hook to drain both active writes and pending drafts before termination. |
+
+## 7. Linux `crates/updater` Technical Contract
+
+Workspace member `crates/updater` (`package.name = "gitturtle-updater"`): `#![forbid(unsafe_code)]`, `#![cfg_attr(not(test), deny(clippy::unwrap_used))]`, **zero `gpui*` dependencies**, and **zero dependency on `crates/app`** (`crates/app` passes an `InstalledIdentity` struct carrying `version`, `build`, `source_revision`, `target`, `build_unix_seconds`). Add `../updater/src` and `../updater/Cargo.toml` to `crates/app/build.rs`'s watch list and register `crates/updater` in `scripts/release/identity.py:MEMBERS`.
+
+Verification uses `minisign-verify = "=0.3.0"` (`MIT`, zero transitive deps) with `allow_legacy = false`. For `.tar.gz` extraction, `Cargo.lock` already pins `flate2` (`1.1.10`) with no `tar` crate — Slice 3 either adds a vetted permissive `tar` crate or implements a small bounded pure-Rust ustar reader.
+
+### 7.1 Package-manager detection matrix
+Read canonical running executable bytes via `/proc/self/exe` (`rustix::fs::readlinkat`, keeping byte-safe `OsStr` handling; refuse self-update if suffix ends with ` (deleted)`). Before running `pacman` or `dpkg-query`, verify `/usr/bin/pacman` / `/usr/bin/dpkg-query` is a root-owned, non-`0o022` regular file (`lstat`); spawn with `env_clear()` + `LC_ALL=C`, `stdin(Stdio::null())`, `--` before the path, `stdout + stderr <= 4 KiB`, and `CommandExt::process_group(0)` kill on a `2 s` timeout.
+
+| Priority | Signal | Classification | Action on update available |
+| --- | --- | --- | --- |
+| 1 | `/.flatpak-info` exists, or non-empty `FLATPAK_ID`, or exe under `/app/` | Flatpak (`com.gitturtle.GitTurtle`) | Notify only: `flatpak update com.gitturtle.GitTurtle` |
+| 2 | Non-empty `SNAP` env or exe under `/snap/` | Snap | Notify only: update via Snap |
+| 3 | Exe under `/nix/store/` | Nix | Notify only: update via Nix / flake |
+| 4 | `/usr/bin/pacman -Qoq -- <exe>` returns any valid package name (`^[a-z0-9@._+-]+$`, covering `gitturtle-bin`, `gitturtle`, `gitturtle-git`, etc.) | Arch / Omarchy (`pacman` / AUR) | Notify only: update via AUR helper (e.g. `paru -Syu` / `yay -Syu`) |
+| 5 | `/usr/bin/dpkg-query -S -- <escaped-exe>` (escaping `*`, `?`, `[`, `]` and `\` glob chars) returns `<pkg>[:<arch>]: <path>` where `<pkg>` matches `^[a-z0-9@._+-]+$` | Debian / Ubuntu (`.deb`) | Notify only: install updated `.deb` via `apt` / GitHub Releases |
+| 6 | Exe under `/usr/`, `/opt/`, `/bin/`, `/sbin/`, `/lib/`, **or** `euid == 0`, **or** `getuid() != geteuid()` / `getgid() != getegid()`, **or** parent dir not owned by `geteuid()` or not writable | System / privileged / read-only install | Notify only: direct user to release page or system administrator |
+| 7 | Exe matches `~/.local/bin/gitturtle` (`scripts/install-linux.py:357`), regular file owned by `geteuid()` with `mode & 0o7022 == 0`, `$HOME`, `~/.local`, and `~/.local/bin` owned by `geteuid()` with `mode & 0o022 == 0` (ancestors above `$HOME` root- or `euid`-owned, non-`0o022`), `fstatvfs` lacks `ST_RDONLY \| ST_NOEXEC`, and `(st_dev, st_ino)` matches `/proc/self/exe` | Eligible user-local install | Allow one-click **Install & Restart** (and optional install-on-quit) |
+| 8 | Any other path (e.g. `target/debug/gitturtle`, dev checkout, AppImage, symlinked target outside `~/.local/bin`) | Custom / development binary | Notify only: never self-modify arbitrary paths |
+
+Never invoke `sudo`, `pkexec`, `doas`, or a package manager to install updates automatically.
+
+### 7.2 `O_NOFOLLOW` staging, verification, atomic swap, and rollback
+1. **Path walk & inode lock:** Walk from `/` through every ancestor of `$HOME`, then `.local`, then `bin` via `openat(..., O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)` (`rustix`). Verify ancestors above `$HOME` are `root`- or `euid`-owned with `mode & 0o022 == 0`, and `$HOME`, `.local`, `bin` are `euid`-owned with `mode & 0o022 == 0`. Reject symlinks at any segment. Verify `fstat` `(st_dev, st_ino)` of `openat(bin_dir_fd, "gitturtle", O_RDONLY | O_NOFOLLOW | O_CLOEXEC)` matches `stat("/proc/self/exe")`. Acquire a non-blocking exclusive **`flock`** on `0600` `O_NOFOLLOW` lockfile `.gitturtle-update.lock` inside `bin_dir_fd` so concurrent instances cannot race updates or backup cleanup.
+2. **Private staging dir (same filesystem):** Create `.gitturtle-update-<16-hex-rand>` inside `bin_dir_fd` with mode `0700` via `mkdirat` (guarantees same-mount atomic `renameat`; fail closed on `EXDEV`).
+3. **Manifest verification first:** Fetch `linux.json` (`<= 256 KiB`) and `linux.json.minisig` (`<= 4 KiB`). Verify Ed25519 signature (`allow_legacy = false`) against compiled-in `TRUSTED_PUBLIC_KEYS` first; record matched `keynum`; then verify exact canonical trusted-comment byte equality (Section 3.2). Parse JSON with duplicate-key rejection (`schema_version == 1`). Enforce anti-rollback (`build > max(installed.build, highest_seen_build)` and `semver > installed.version`).
+4. **Archive streaming verification:** Download `<archive>.tar.gz.minisig` (`<= 4 KiB`) and stream `<archive>.tar.gz` into a `0600` regular file fd created with `O_CREAT | O_EXCL | O_NOFOLLOW` inside the staging dir, rejecting if bytes differ from manifest `size` or exceed `128 MiB`. Verify `SHA-256 == manifest.sha256` **and** `<archive>.tar.gz.minisig` via `PublicKey::verify_stream` (`allow_legacy = false`, same `keynum` as manifest) followed by exact canonical trusted-comment byte equality. Keep the **verified file descriptor open** and rewind it (`lseek(0)`) for extraction — never reopen the archive by path.
+5. **Safe extraction (`<bundle_stem>/` layout):** `scripts/package-linux.sh:197` archives under a single top-level directory (`GitTurtle-<version>-<rev12>-linux-<arch>-release/...`). Enforce bounded limits (`<= 512 MiB` expanded, `<= 4,000` entries). Reject missing/mismatched top-level dir, PAX global/path overrides, GNU sparse entries, absolute paths, `..`, NUL bytes, backslashes, duplicate/case-colliding names, symlinks, hardlinks, FIFOs, devices, setuid/setgid/sticky bits (`0o7000`), and execute bits on any file except `<bundle_stem>/bin/gitturtle`. Extract allowlisted runtime members (`bin/gitturtle`, `build-info.json`, `README.md`, `licenses/**`, `icons/**`; note no `.desktop` file lives inside the tarball — `install-linux.py:361-370` generates it). Explicitly skip non-runtime bundle helpers (`install.py`, `package_identity.py`, `SHA256SUMS`); reject any unknown member.
+6. **ELF & binary identity probe:** Verify staged `bin/gitturtle` is a regular file (`nlink == 1`), chmod `0755`, inspect ELF header (`EI_CLASS = ELFCLASS64`, `EI_DATA = ELFDATA2LSB`, `e_type` executable/PIE, `e_machine` matching `EM_X86_64` or `EM_AARCH64`, valid `PT_INTERP`, and absent `DT_RPATH`/`DT_RUNPATH` matching `scripts/package-linux.sh:119,161`). Run `<staged>/bin/gitturtle --build-info` with `env_clear()`, `stdin(Stdio::null())`, `stdout + stderr <= 16 KiB` total cap, `5 s` timeout, and `CommandExt::process_group(0)` kill. Assert `application == "GitTurtle"`, `version`, **`build`**, `source_revision`, `target`, `source_tree == "clean"`, and `profile == "release"` match the signed manifest verbatim.
+7. **Drain, flush, and stop confined helpers:** Latch `UpdateShutdownGate::Draining` (blocking new `SerialExecutor` writes **and** new Linux helper spawns across all windows — apply on every quit path including last-window close when install-on-quit is staged). Wait for all registered `SerialExecutor` write counters to reach `0`, flush all pending/debounced/`REFUSED_SAVE_RETRY` savers, and shut down active confined seccomp helpers (`pdf_helper`, `image_helper`, and **`mesh_helper`** at `crates/app/src/mesh_helper.rs`).
+8. **Transactional atomic swap with rollback:**
+   - Resolve `$XDG_DATA_HOME` strictly matching `scripts/install-linux.py:59-63` (validated absolute path, default `$HOME/.local/share`, walked with `O_NOFOLLOW`). Stage updated `build-info.json`, `README.md`, `licenses/**`, and `icons/**` inside a **same-filesystem `0700` staging directory** under `$XDG_DATA_HOME/gitturtle/` (avoiding `EXDEV` when `$XDG_DATA_HOME` and `~/.local/bin` sit on different mounts).
+   - Recheck `(st_dev, st_ino)` and regular-file mode of `bin_dir_fd/"gitturtle"` via `fstatat(..., AT_SYMLINK_NOFOLLOW)`.
+   - Create unique backup `bin_dir_fd/".gitturtle-prev-<installed-build>-<8-hex>"` via `linkat` with explicit **`flags = 0`** (no symlink following; fail closed on `EOPNOTSUPP`/`EXDEV`/`EPERM`) + `fsync(bin_dir_fd)`.
+   - Atomically replace `bin_dir_fd/"gitturtle"` via `renameat(stage_bin_dir_fd, "gitturtle", bin_dir_fd, "gitturtle")` + `fsync(bin_dir_fd)`.
+   - Swap `licenses/` (pruning removed license files via backup directory + `renameat`), `build-info.json`, `README.md`, and `icons/` atomically inside `$XDG_DATA_HOME` + `fsync`.
+   - On **any** failure during binary or metadata swap, roll back **both** `gitturtle` (from `.gitturtle-prev-*`) and any swapped `$XDG_DATA_HOME` metadata/licenses + `fsync`, clean up staging, surface a clear recovery error, and leave the prior version intact.
+   - Do **not** advance `highest_seen_build` here (advanced only on clean startup of the new binary, which also prunes `.gitturtle-prev-*` under the exclusive lock).
+9. **Cleanup & relaunch:** Explicitly remove all staging directories **before** exiting (never rely on `Drop` across `std::process::exit(0)`). For **Install & Restart**, call **`single_instance::ListenerGuard::shutdown()`** (`crates/app/src/single_instance.rs:68-75`) *before* spawning `~/.local/bin/gitturtle` (otherwise `try_hand_off_cli_launch()` at `crates/app/src/lib.rs:5548-5551` connects to the dying socket and exits silently!). Drop **all** original CLI arguments on relaunch (saved repository session restores tabs). If `spawn()` returns `Err`, roll back `gitturtle` and metadata from backups and report failure. For **Install on Quit**, execute step 8 inside the graceful shutdown path after drain, clean up staging, and exit without relaunching.
+
+## 8. Key Custody and Rotation Procedures
+
+### Custody model (strictly separated keys and signing environments)
+- **macOS Sparkle EdDSA keypair** (`generate_keys` from Sparkle `2.10.1`):
+  - Offline encrypted backup stored in the owner's password manager.
+  - Active release signing secret (`SPARKLE_EDDSA_PRIVATE_KEY`) stored in its **own dedicated protected GitHub Actions environment** (e.g., `gitturtle-sparkle-signing`, restricted to `main` + required reviewer `FernandoX7`) and executed in a **separate runner job** — **never** co-located with `GITTURTLE_SIGNING_P12_BASE64` (`gitturtle-macos-signing`), preserving dual-control isolation so a single job/environment compromise cannot steal both Apple Developer ID and Sparkle EdDSA keys simultaneously.
+  - Public key embedded in `GitTurtle.app/Contents/Info.plist` (`SUPublicEDKey`).
+  - Always feed private key via stdin (`printf '%s' "$KEY" | ./bin/sign_update --ed-key-file - <file>`) — **never** pass via deprecated `-s` CLI flag and never write unshredded key files.
+- **Linux minisign Ed25519 keypair** (`minisign -G`):
+  - Distinct keypair from macOS, stored in a **separate** protected GitHub environment (e.g., `gitturtle-linux-signing`, `main`-only + required reviewer) with offline encrypted backup in the owner's password manager. Always sign with **`minisign -S -H`** (prehashed BLAKE2b `ED` mode).
+  - Public key(s) compiled into `crates/updater/src/keys.rs` (`TRUSTED_PUBLIC_KEYS: &[&str]`, distinct `keynum`s asserted by unit test).
+- **Disposable rehearsal keys:** All CI fixtures and Slice 5 local rehearsal builds **must** use dedicated ephemeral test keypairs — never sign test or prerelease artifacts with production keys, and never reuse GitTurtle signing keys across other applications.
+
+### Key rotation runbooks
+
+| Scenario | macOS (Sparkle `2.10.1` w/ `SUVerifyUpdateBeforeExtraction = YES` & `SURequireSignedFeed = YES`) | Linux (`crates/updater` w/ `minisign-verify 0.3.0`) |
+| --- | --- | --- |
+| **Planned rotation** (old key still held) | 1. Generate new EdDSA keypair `K2`. 2. Ship bridge release `vN` containing `SUPublicEDKey = pub(K2)`, signed with **old** key `K1` in `appcast.xml` (enclosure + `appcast.xml` signed with `K1`). 3. After soak period (with Developer ID `.dmg` fallback for stragglers), switch `appcast.xml` signing to `K2` and retire `K1`. Never rotate Developer ID cert and EdDSA key in the same release. | 1. Generate new minisign keypair `L2`. 2. Ship bridge release `vN` compiling `TRUSTED_PUBLIC_KEYS = [pub(L1), pub(L2)]`, signed with `L1`. 3. Allow an explicit soak window so active clients adopt `vN` (note: because `linux.json` is single-version, any `vN-1` straggler that skips `vN` before `L1` is dropped requires a one-time manual reinstall unless a companion `linux.json.legacy.minisig` is served). 4. In `vN+1`, sign manifest and archive with `L2` (same `keynum`). 5. In `vN+2`, remove `pub(L1)`. |
+| **Lost key (uncompromised)** | Publish transitional release as a **Developer ID code-signed, notarized `.dmg`** embedding `SUPublicEDKey = pub(K2)`, signed with `K2`. Under `SUVerifyUpdateBeforeExtraction = YES`, Sparkle accepts the key change using matching Apple Developer ID signature (`TeamIdentifier = MPVXFK9R85`). After `SUSignedFeedFailureExpirationInterval` (`1728000` s / 20 days from each client's first failed check), existing clients enter safe-mode rotation (stripping release notes) and update to `K2`. Users who prefer not to wait can reinstall directly from `gitturtle.com`. | Existing user-local installs cannot verify `L2` without `pub(L2)` compiled in. Publish notice on `gitturtle.com` and GitHub Releases; user-local installs run a one-time manual download using `install.py` + verified `SHA256SUMS` / new public key; package-managed installs update normally via AUR / `.deb` / Flatpak. |
+| **Compromised private key** | Immediately revoke GitHub secret and audit `appcast.xml` / GitHub Releases history. Bump `build` strictly above any unauthorized release. If `K1` is compromised **but still held**, first consider shipping a `K1`-signed bridge update embedding `pub(K2)` (notarized with clean Developer ID) so online clients rotate immediately without waiting 20 days; otherwise switch directly to `K2` via Developer ID `.dmg` (20-day expiration delay for clients that do not manually reinstall). If Developer ID cert is *also* compromised, revoke it with Apple first; all users must manually reinstall. | Immediately revoke GitHub secret, publish advisory on `gitturtle.com` and GitHub Security Advisories, audit Cloudflare Pages deploy history + GitHub Releases, ship new release compiled with `[pub(L2)]` only, bump `build` above any unauthorized artifact, and instruct user-local installs to manually verify and reinstall. |
+
+## 9. Threat Model vs. Pre-Registered Invariants
+
+| Invariant (`security-review.md`) | Threat | Primary controls & honest limits | Verification |
+| --- | --- | --- | --- |
+| **1. Passive-network amendment & user consent** | Unsolicited phone-home on launch, repository open, focus change, or telemetry leakage. | Narrow `AGENTS.md` amendment; zero background requests before explicit consent prompt; `SUEnableAutomaticChecks` unset; Linux `auto_check_updates = false` / `auto_install_on_quit = false` defaults; `SUEnableSystemProfiling = false`; `sendsSystemProfile = NO`; empty `feedParametersForUpdater:`; 24 h timer never triggered by focus/watcher events. | `#[gpui::test]` asserting zero requests when unconsented/declined; live HTTP proxy inspection verifying zero query params and zero pre-consent requests. |
+| **2. Offline-key cryptographic verification** | Compromised Cloudflare Pages CDN (`gitturtle.com`), MITM CA compromise, unprivileged CI/PR tampering, or direct release asset swap without environment approval. | Separate EdDSA (macOS) + minisign Ed25519 (Linux) keys backed up offline and held in separate protected GitHub environments (never on Cloudflare Pages, never co-located with Developer ID `.p12`); `SUVerifyUpdateBeforeExtraction = true` + `SURequireSignedFeed = true` + WKWebView `<meta>` CSP (macOS); `minisign-verify` `allow_legacy = false` + exact canonical trusted-comment byte equality + same `keynum` (Linux). **Honest limit:** while active signing keys live in GitHub environment secrets reviewed by one owner account, a compromise of that GitHub account itself is not mitigated unless signing is moved strictly offline. | Negative unit tests for tampered manifest, tampered archive, wrong/mismatched `keynum`, legacy `Ed` sig, malformed/duplicate trusted comment, duplicate JSON key, and unsigned appcast. |
+| **3. Anti-rollback, transport & target binding** | Downgrade/replay of older signed release; HTTP downgrade; SSRF/open redirect; zip-bomb/OOM DoS; wrong-arch binary swap. | Monotonic integer `CFBundleVersion` / `build` + post-startup `highest_seen_build` floor in fail-closed `updater-state.json` + strict SemVer check; strict default ATS on macOS; Linux fixed-arg `curl` with `env_clear()` + per-request-kind allowlist (`<= 3` hops, `--max-redirs 0`, `--path-as-is`, `-g`, `--suppress-connect-headers`); strict byte & entry caps (Section 4); ELF + `--build-info` identity (`version`, `build`, `rev`, `target`, `clean`, `release`). **Residual risk:** static feeds lack short-lived expiry timestamps, so indefinite CDN freeze of the *current* version's manifest is not auto-detected offline. | Unit tests for replay/downgrade, malformed `updater-state.json` fail-closed, HTTP/relative/traversal redirect refusal, off-allowlist host refusal, oversize stream cap, tar zip-slip/bomb, wrong-arch ELF, dirty or mismatched-`build` `--build-info`. |
+| **4. Safe swap & write draining** | Killing Git mid-write corrupting `.git/index` or losing user drafts; TOCTOU symlink swap in `~/.local/bin`; failed partial swap bricking install; silent relaunch handoff failure. | Process-wide `UpdateShutdownGate` latched unconditionally to `Draining` (write executors + Linux helper spawner only; `shared_preferences_writer` stays open); production `SerialExecutor` active+queued counter; non-destructive flush of all debounce timers + `REFUSED_SAVE_RETRY` drafts; `vendor/gpui-pre-macos` `applicationShouldTerminate:` patch (`NSTerminateLater`); Linux `flock`, ancestor `O_NOFOLLOW` walk, `/proc/self/exe` `(st_dev, st_ino)` check, rewound verified fd, `0700` same-FS staging, `$XDG_DATA_HOME` transactional swap + rollback, stop `pdf_helper`/`image_helper`/`mesh_helper`, `ListenerGuard::shutdown()` before relaunch. | Unit tests with held `SerialExecutor`, refused `CoalescingSaver`, `Draining -> Open` abort reset, symlinked components, concurrent `flock`, injected rename/spawn failure rollback, and live macOS write-in-progress update test. |
+| **4b. macOS nested signing & XPC surface *(extends #4)*** | Unsigned/ad-hoc nested Sparkle helper causing error `4005`; unused `XPCServices/` exposure; hidden symlink escaping `.app`. | Strip `XPCServices/` entirely; forbid `SUEnableInstallerLauncherService` / `SUEnableDownloaderService`; closed exact allowlist across all 5 macOS/CI/release scripts (`package-macos.py`, `sign-macos.py`, `build-dmg.py`, `ci/packages.py`, `release/workflow.py`), fixing `sign-macos.py:content_snapshot` symlink following and checking ZIP symlink target payload bytes; inside-out `codesign` (never `--deep`); per-binary `Identifier` / `TeamIdentifier` / `Timestamp` / `runtime` / `{}` verification. | Python unit tests in `test_sign_macos.py`, `test-package-macos.py`, and CI package tests for re-introduced `XPCServices`, extra Mach-Os, escaping disk/ZIP symlinks, and missing inner signatures; live notarization + Gatekeeper check. |
+| **5. Linux package-manager deference** | Self-modifying `/usr/bin/gitturtle` owned by `pacman`/`dpkg` or running inside Flatpak, breaking package DB integrity or escalating privilege. | 8-tier detection matrix (Section 7.1) with hardened `env_clear()` `pacman`/`dpkg-query` probes (glob-escaped `dpkg-query -S`, any owning package name), `FLATPAK_ID`/`SNAP` non-empty checks, `getuid()==geteuid()`, `fstatvfs` `ST_RDONLY \| ST_NOEXEC`, binary/dir `0o022` check; zero `sudo`/`pkexec`/`doas`; notify-only UI with exact package-manager command. | Unit tests for every detection branch with scripted probe boundaries (including `gitturtle:amd64:` and `gitturtle-git`); live checks on Arch/Omarchy AUR, Ubuntu `.deb`, and Flatpak. |
+
+## 10. Phase 5 Implementation Slices (Tracked Work, Not Yet Started)
+
+1. **Slice 1 — macOS Sparkle packaging & signing plumbing:** Pin & SHA-256-verify `Sparkle-2.10.1.tar.xz`, strip `XPCServices/` + dev headers, decide/lock `arm64` slice thinning, bump `LSMinimumSystemVersion` and `minimum_deployment_target` to `12.0`, add monotonic `BUILD_NUMBER` (`CFBundleVersion` + `--build-info` `"build"` field, updating `build_info.rs:229` & `package-identity.py`), update all 5 packaging/CI/release scripts (`package-macos.py`, `sign-macos.py` incl. `content_snapshot` symlink fix, `build-dmg.py`, `ci/packages.py`, `release/workflow.py`) with exact disk & ZIP symlink payload allowlists + inside-out `codesign`, and update `THIRD_PARTY_NOTICES.md` + `website/public/legal/notices/third-party-notices.txt`.
+2. **Slice 2 — `updater-state.json`, `UpdateShutdownGate`, vendor hook & macOS `objc2` Sparkle bridge:** Add dedicated fail-closed `updater-state.json` store in `crates/prefs`, production `SerialExecutor` active+queued counters + process-wide write-executor registry + non-destructive flush helpers, minimal tracked `applicationShouldTerminate:` patch in `vendor/gpui-pre-macos`, `SPUStandardUpdaterController` + `SPUUpdaterDelegate` wrapper in `crates/app`, post-startup `highest_seen_build` advance, `Check for Updates…` menu item (after `About GitTurtle`), and Settings UI.
+3. **Slice 3 — Linux `crates/updater` core & UI:** Add `crates/updater` (`gitturtle-updater`, updating `identity.py:MEMBERS` and `crates/app/build.rs`) with `minisign-verify 0.3.0`, bounded tar extraction (`flate2` + vetted `tar` crate or minimal ustar reader), hardened fixed-arg `curl` + per-request-kind redirect allowlist, 8-tier package-manager detector, `flock` + ancestor `O_NOFOLLOW` staging + ELF/`--build-info` verification + `$XDG_DATA_HOME` transactional swap + rollback + `mesh_helper` stop + `ListenerGuard::shutdown()`, and wire Linux consent prompt + Settings/menu/notify UI in `crates/app`.
+4. **Slice 4 — Release pipeline & static feeds:** Generate separate offline macOS EdDSA & Linux minisign keypairs, store in owner password manager + **separate** protected GitHub environments (`gitturtle-sparkle-signing`, `gitturtle-linux-signing` — never co-located with `gitturtle-macos-signing`), extend `workflow.py` (`receipt`/`assemble`/post-`build-info.json` `.zip` signing), generate `.delta` patches (`v0.1.1+`), emit signed `website/public/updates/{macos/appcast.xml,macos/notes/<VERSION>.html,linux.json,linux.json.minisig}` with embedded `<meta>` CSP, and add `/updates/*` `Cache-Control` rules to `website/public/_headers`.
+5. **Slice 5 — End-to-end native rehearsal & independent security review:** Using **disposable test keypairs** and numeric versions (`0.1.0` build `1` -> `0.1.1` build `2`), rehearse signed/notarized macOS upgrade (full `.zip` incl. sibling `build-info.json` compatibility check, `.delta`, `/Applications`, active write drain, abort reset, zero telemetry) and Linux user-local self-update + `single_instance` relaunch + rollback + AUR/`.deb`/Flatpak deference; pass independent security + architecture review before cutting public `v0.1.0`.

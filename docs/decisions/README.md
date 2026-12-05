@@ -8,3 +8,4 @@ Immutable, dated records capturing *why* settled GitTurtle architectural, UI/UX,
 | [0002](0002-semantic-oklab-contrast-fitting.md) | 2026-11-05 | Semantic palette ownership, OKLab hover/selection ordering, and More contrast fitting | Accepted |
 | [0003](0003-focus-rings-and-once-per-press-writes.md) | 2026-11-15 | Device-pixel focus rings, still-pointer write guards, and once-per-press keyboard activation | Accepted |
 | [0004](0004-platform-agnostic-agent-architecture.md) | 2026-11-21 | Platform-agnostic `.agents/` architecture, retired unattended controller, and CoW worktrees | Accepted |
+| [0005](0005-in-app-auto-updater.md) | 2026-12-05 | In-app auto-updater: Sparkle `2.10.1` on Apple Silicon macOS + pure-Rust Ed25519 `crates/updater` on Linux | Accepted |
