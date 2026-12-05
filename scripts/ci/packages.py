@@ -303,6 +303,40 @@ def extract(archive, destination):
         raise Error("Unsupported archive format")
 
 
+def verify_macos_zip(archive, *, roots=("GitTurtle.app", "build-info.json")):
+    """Require normalized 0755/0644 modes and zero AppleDouble/__MACOSX entries."""
+    identity.regular(archive, identity.MAX_BINARY)
+    zip_metadata_bound(archive)
+    seen = set()
+    allowed = set(roots)
+    with zipfile.ZipFile(archive) as source:
+        entries = source.infolist()
+        if len(entries) > MAX_ENTRIES:
+            raise Error("Archive entry count exceeds the bound")
+        for member in entries:
+            relative = entry_path(member.filename, seen)
+            if any(part.startswith("._") for part in relative.parts):
+                raise Error("macOS archive contains AppleDouble sidecar entry")
+            if relative.parts[0] not in allowed:
+                raise Error("Unexpected macOS archive root")
+            if relative.parts[0] == "build-info.json" and (len(relative.parts) != 1 or member.is_dir()):
+                raise Error("Unexpected macOS archive root")
+            raw_mode = member.external_attr >> 16
+            kind = stat.S_IFMT(raw_mode)
+            mode = stat.S_IMODE(raw_mode)
+            if member.flag_bits & 1:
+                raise Error("Archive links/special/encrypted entries are forbidden")
+            if member.create_system != 3:
+                raise Error("macOS archive entry lacks Unix mode metadata")
+            if member.is_dir():
+                if kind != stat.S_IFDIR or mode != 0o755:
+                    raise Error(f"macOS archive directory has unexpected mode {oct(mode)}")
+            else:
+                expected = 0o755 if member.filename == "GitTurtle.app/Contents/MacOS/gitturtle" else 0o644
+                if kind != stat.S_IFREG or mode != expected:
+                    raise Error(f"macOS archive file has unexpected mode {oct(mode)}")
+
+
 def verify_notices(licenses, inventory, *, complete=True):
     """Check the full notice files named by the inventory, not only its digest."""
     for dependency in inventory["dependencies"]:
@@ -339,9 +373,11 @@ def verify_payload(directory, expected, *, complete, probe=True, manifest_valida
     identity.regular(checksum, 2048)
     if checksum.read_text() != f"{expected['archive_sha256']}  {archive.name}\n":
         raise Error("Detached checksum does not match the archive")
+    target = expected["target"]
+    if platform_of(target) == "macos":
+        verify_macos_zip(archive, roots=("GitTurtle.app", "build-info.json"))
     unpacked = directory / "extracted"
     extract(archive, unpacked)
-    target = expected["target"]
     if platform_of(target) == "linux":
         payload = unpacked / archive.name.removesuffix(".tar.gz")
         if set(p.name for p in unpacked.iterdir()) != {payload.name}:
@@ -349,7 +385,7 @@ def verify_payload(directory, expected, *, complete, probe=True, manifest_valida
         info = payload / "build-info.json"
         binary, licenses = payload / "bin/gitturtle", payload / "licenses"
     else:
-        if not set(p.name for p in unpacked.iterdir()) <= {"GitTurtle.app", "build-info.json", "__MACOSX"}:
+        if set(p.name for p in unpacked.iterdir()) != {"GitTurtle.app", "build-info.json"}:
             raise Error("Unexpected macOS archive root")
         payload = unpacked / "GitTurtle.app"
         info = unpacked / "build-info.json"

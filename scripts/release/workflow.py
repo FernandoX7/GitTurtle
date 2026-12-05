@@ -335,6 +335,36 @@ def app_snapshot(app):
     return result
 
 
+def verify_restored_modes(restored):
+    """Require 0755 on dirs and Contents/MacOS/gitturtle, 0644 on all other restored files."""
+    if set(p.name for p in restored.iterdir()) != {"GitTurtle.app", "build-info.json"}:
+        raise Error("Unexpected restored macOS archive root")
+    info_mode = (restored / "build-info.json").lstat().st_mode
+    if not stat.S_ISREG(info_mode) or stat.S_IMODE(info_mode) != 0o644:
+        raise Error("Restored build-info.json does not have mode 0644")
+    app = restored / "GitTurtle.app"
+    app_mode = app.lstat().st_mode
+    if not stat.S_ISDIR(app_mode) or stat.S_IMODE(app_mode) != 0o755:
+        raise Error("Restored app directory does not have mode 0755")
+    executable = app / "Contents/MacOS/gitturtle"
+    count = 0
+    for directory, dirs, files in os.walk(app, followlinks=False):
+        for name in dirs + files:
+            path = Path(directory) / name
+            raw_mode = path.lstat().st_mode
+            count += 1
+            if count > packages.MAX_ENTRIES or not (stat.S_ISDIR(raw_mode) or stat.S_ISREG(raw_mode)):
+                raise Error("Restored app contains a link, special file, or too many entries")
+            mode = stat.S_IMODE(raw_mode)
+            if stat.S_ISDIR(raw_mode):
+                if mode != 0o755:
+                    raise Error("Restored app directory does not have mode 0755")
+            else:
+                expected = 0o755 if path == executable else 0o644
+                if mode != expected:
+                    raise Error("Restored app file does not have expected mode")
+
+
 def finish_signing(args, context):
     """Repack only after the signing helper has removed credentials. Add detached
     provenance outside the sealed app, then hash the actual final download.
@@ -357,8 +387,9 @@ def finish_signing(args, context):
                                     "bytes": report["final_archive"].get("bytes")}:
         raise Error("Signing helper archive bytes have changed")
     stage = args.signing / "verified"
+    packages.verify_macos_zip(archive, roots=("GitTurtle.app",))
     packages.extract(archive, stage)
-    if not set(p.name for p in stage.iterdir()) <= {"GitTurtle.app", "__MACOSX"} or not (stage / "GitTurtle.app").is_dir():
+    if set(p.name for p in stage.iterdir()) != {"GitTurtle.app"} or not (stage / "GitTurtle.app").is_dir():
         raise Error("Unexpected signed archive root")
     app = stage / "GitTurtle.app"
     binary = app / "Contents/MacOS/gitturtle"
@@ -367,15 +398,20 @@ def finish_signing(args, context):
     signed_validator(report, context)(final_package, binary, app / "Contents/Resources/licenses")
     if package_id.probe(binary) != final_package["compiled_identity"]:
         raise Error("Signed executable does not report the expected compiled identity")
-    write_json(stage / "build-info.json", final_package)
+    info_path = stage / "build-info.json"
+    write_json(info_path, final_package)
     args.output.mkdir(mode=0o700)
     final = args.output / name
-    # Preserve every signed app entry, AppleDouble metadata and ticket from the
-    # helper's ZIP. Add only detached provenance; never rebuild the sealed app.
+    # Preserve every signed app entry and stapled ticket from the helper's ZIP.
+    # Add only detached provenance with 0644 mode; never rebuild the sealed app.
     shutil.copyfile(archive, final)
+    zip_entry = zipfile.ZipInfo.from_file(info_path, "build-info.json")
+    zip_entry.create_system = 3
+    zip_entry.compress_type = zipfile.ZIP_DEFLATED
+    zip_entry.external_attr = (stat.S_IFREG | 0o644) << 16
     with zipfile.ZipFile(final, "a", compression=zipfile.ZIP_DEFLATED) as output:
-        output.write(stage / "build-info.json", "build-info.json")
-    write_json(Path(str(final) + ".manifest.json"), package_id.archive_manifest(final, stage / "build-info.json"))
+        output.writestr(zip_entry, info_path.read_bytes())
+    write_json(Path(str(final) + ".manifest.json"), package_id.archive_manifest(final, info_path))
     Path(str(final) + ".sha256").write_text(f"{package_id.digest(final)}  {final.name}\n")
     report = {**report, "helper_final_archive_role": "stapled-app-before-detached-package-provenance",
               "release_archive": github.file_record(final)}
@@ -384,13 +420,14 @@ def finish_signing(args, context):
     payload, _, _ = packages.verify_payload(args.output, expected, complete=True,
                                             manifest_validator=signed_validator(report, context))
     # The bounded parser establishes safe ordinary entries first. ditto then
-    # restores platform metadata into a separate new tree for Apple validation.
-    # Compare the actual app's regular bytes/executable intent before use.
+    # extracts into a separate private tree for Apple validation.
+    # Compare the actual app's regular bytes/executable intent and modes before use.
     restored = args.signing / "restored-final"
     restored.mkdir(mode=0o700)
     packages.run(["/usr/bin/ditto", "-x", "-k", final, restored])
     if app_snapshot(restored / "GitTurtle.app") != app_snapshot(payload):
         raise Error("Native archive extraction differs from the verified app bytes")
+    verify_restored_modes(restored)
     packages.run(["codesign", "--verify", "--deep", "--strict", restored / "GitTurtle.app"])
     packages.run(["xcrun", "stapler", "validate", restored / "GitTurtle.app"])
     shutil.rmtree(args.output / "extracted")

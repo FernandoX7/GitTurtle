@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import plistlib
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -134,7 +135,7 @@ class PackageFixtures(unittest.TestCase):
                     (output / entry.filename).chmod((entry.external_attr >> 16) & 0o777)
             return ""
         if command[0] == "ditto":
-            shutil.copytree(command[1], command[2])
+            shutil.copytree(command[-2], command[-1])
             return ""
         if command[0] == "cargo":
             return ""
@@ -550,6 +551,158 @@ class PackageFixtures(unittest.TestCase):
                 self.invoke()
         self.assertEqual(package.tree_digest(self.bundle), old)
         self.assertFalse(self.bundle.with_name(".GitTurtle.app.package-lock").exists())
+
+    def test_bundle_and_zip_modes_normalized_under_umask_077_with_private_staging(self):
+        previous_umask = os.umask(0o077)
+        self.addCleanup(os.umask, previous_umask)
+        observed = {}
+        real_run = self.fake_run
+
+        def run_with_observations(command, **kwargs):
+            parts = list(map(str, command))
+            if parts[:2] == ["xcrun", "actool"] and "--compile" in parts:
+                icon_dir = Path(parts[parts.index("--compile") + 1])
+                observed["icon_dir"] = stat.S_IMODE(icon_dir.lstat().st_mode)
+                observed["stage"] = stat.S_IMODE(icon_dir.parent.lstat().st_mode)
+                lock = self.bundle.with_name("." + self.bundle.name + ".package-lock")
+                observed["lock"] = stat.S_IMODE(lock.lstat().st_mode)
+            result = real_run(command, **kwargs)
+            if parts[:2] == ["codesign", "--force"]:
+                app = Path(parts[-1])
+                sig_dir = app / "Contents/_CodeSignature"
+                sig_dir.mkdir(mode=0o700)
+                code_res = sig_dir / "CodeResources"
+                code_res.write_bytes(b"fixture-code-resources")
+                code_res.chmod(0o600)
+            elif parts[:2] == ["codesign", "--verify"] and "verify_sig_dir" not in observed:
+                app = Path(parts[-1])
+                observed["verify_sig_dir"] = stat.S_IMODE((app / "Contents/_CodeSignature").lstat().st_mode)
+                observed["verify_code_res"] = stat.S_IMODE(
+                    (app / "Contents/_CodeSignature/CodeResources").lstat().st_mode
+                )
+            elif parts[:2] == ["ditto", "-c"]:
+                archive_root = Path(parts[-2])
+                observed["archive_root"] = stat.S_IMODE(archive_root.lstat().st_mode)
+                observed["archive_stage"] = stat.S_IMODE(archive_root.parent.lstat().st_mode)
+            elif parts[:2] == ["ditto", "-x"]:
+                extracted = Path(parts[-1])
+                observed["extracted"] = stat.S_IMODE(extracted.lstat().st_mode)
+            return result
+
+        with mock.patch.object(package, "run", side_effect=run_with_observations):
+            self.invoke("--distribution")
+
+        for key in ("lock", "stage", "icon_dir", "archive_stage", "archive_root", "extracted"):
+            self.assertEqual(observed[key], 0o700, key)
+        self.assertEqual(observed["verify_sig_dir"], 0o755)
+        self.assertEqual(observed["verify_code_res"], 0o644)
+
+        ditto_copy = next(cmd for cmd in self.commands if cmd[0] == "ditto" and cmd[1] not in ("-c", "-x"))
+        ditto_zip = next(cmd for cmd in self.commands if cmd[:2] == ["ditto", "-c"])
+        for cmd in (ditto_copy, ditto_zip):
+            for flag in ("--norsrc", "--noextattr", "--noqtn", "--noacl"):
+                self.assertIn(flag, cmd)
+            self.assertNotIn("--sequesterRsrc", cmd)
+
+        executable = self.bundle / "Contents/MacOS/gitturtle"
+        self.assertEqual(stat.S_IMODE(self.bundle.lstat().st_mode), 0o755)
+        for path in self.bundle.rglob("*"):
+            mode = stat.S_IMODE(path.lstat().st_mode)
+            if path.is_dir() or path == executable:
+                self.assertEqual(mode, 0o755, path)
+            else:
+                self.assertEqual(mode, 0o644, path)
+                self.assertEqual(mode & 0o111, 0, path)
+
+        sidecar = self.bundle.with_name("GitTurtle.app.build-info.json")
+        archive = self.archive_dir / package.archive_name("0.1.0", self.revision, "release")
+        for private_file in (sidecar, archive, Path(str(archive) + ".sha256"), Path(str(archive) + ".manifest.json")):
+            self.assertEqual(stat.S_IMODE(private_file.lstat().st_mode), 0o600, private_file.name)
+
+        with zipfile.ZipFile(archive) as zipped:
+            entries = zipped.infolist()
+            self.assertTrue(entries)
+            for entry in entries:
+                parts = entry.filename.rstrip("/").split("/")
+                self.assertNotEqual(parts[0], "__MACOSX")
+                self.assertFalse(any(part.startswith("._") for part in parts), entry.filename)
+                mode = stat.S_IMODE(entry.external_attr >> 16)
+                if entry.is_dir() or entry.filename == "GitTurtle.app/Contents/MacOS/gitturtle":
+                    self.assertEqual(mode, 0o755, entry.filename)
+                else:
+                    self.assertEqual(mode, 0o644, entry.filename)
+                    self.assertEqual(mode & 0o111, 0, entry.filename)
+
+    def test_unexpected_executable_resource_is_refused_not_masked(self):
+        real_run = self.fake_run
+
+        def add_stray_exec(command, **kwargs):
+            result = real_run(command, **kwargs)
+            parts = list(map(str, command))
+            if len(parts) > 1 and parts[1].endswith("collect-third-party-licenses.py"):
+                stray = Path(parts[-1]) / "stray-exec.txt"
+                stray.write_text("should not be executable")
+                stray.chmod(0o755)
+            return result
+
+        with mock.patch.object(package, "run", side_effect=add_stray_exec):
+            with self.assertRaisesRegex(package.PackageError, "Unexpected executable bundle file"):
+                self.invoke("--distribution")
+        self.assert_no_published_output()
+
+    def test_inspect_zip_rejects_appledouble_macosx_and_bad_modes(self):
+        base = [
+            ("GitTurtle.app/", stat.S_IFDIR | 0o755, b""),
+            ("GitTurtle.app/Contents/", stat.S_IFDIR | 0o755, b""),
+            ("GitTurtle.app/Contents/MacOS/", stat.S_IFDIR | 0o755, b""),
+            ("GitTurtle.app/Contents/MacOS/gitturtle", stat.S_IFREG | 0o755, b"bin"),
+            ("GitTurtle.app/Contents/Info.plist", stat.S_IFREG | 0o644, b"plist"),
+            ("build-info.json", stat.S_IFREG | 0o644, b"{}"),
+        ]
+
+        def write_zip(items):
+            path = self.root / "hygiene.zip"
+            with zipfile.ZipFile(path, "w") as archive:
+                for name, raw_mode, data in items:
+                    info = zipfile.ZipInfo(name)
+                    info.create_system = 3
+                    info.external_attr = raw_mode << 16
+                    archive.writestr(info, data)
+            return path
+
+        package.inspect_zip(write_zip(base))
+        bad_cases = (
+            ("macosx-root", [*base, ("__MACOSX/._GitTurtle.app", stat.S_IFREG | 0o644, b"ad")]),
+            ("inline-appledouble", [*base, ("GitTurtle.app/Contents/._Info.plist", stat.S_IFREG | 0o644, b"ad")]),
+            ("root-appledouble", [*base, ("._build-info.json", stat.S_IFREG | 0o644, b"ad")]),
+            ("private-dir", [(n, (stat.S_IFDIR | 0o700) if n == "GitTurtle.app/Contents/" else m, d) for n, m, d in base]),
+            ("private-file", [(n, (stat.S_IFREG | 0o600) if n.endswith("Info.plist") else m, d) for n, m, d in base]),
+            ("private-build-info", [(n, (stat.S_IFREG | 0o600) if n == "build-info.json" else m, d) for n, m, d in base]),
+            ("exec-resource", [(n, (stat.S_IFREG | 0o755) if n.endswith("Info.plist") else m, d) for n, m, d in base]),
+            ("nonexec-binary", [(n, (stat.S_IFREG | 0o644) if n.endswith("gitturtle") else m, d) for n, m, d in base]),
+            ("setuid-binary", [(n, (stat.S_IFREG | 0o4755) if n.endswith("gitturtle") else m, d) for n, m, d in base]),
+            ("missing-ifmt", [(n, 0o644 if n.endswith("Info.plist") else m, d) for n, m, d in base]),
+            ("build-info-dir", [*base, ("build-info.json/nested", stat.S_IFREG | 0o644, b"x")]),
+        )
+        for label, items in bad_cases:
+            with self.subTest(case=label), self.assertRaises(package.PackageError):
+                package.inspect_zip(write_zip(items))
+        dos_path = self.root / "hygiene-dos.zip"
+        with zipfile.ZipFile(dos_path, "w") as archive:
+            for name, raw_mode, data in base:
+                info = zipfile.ZipInfo(name)
+                info.create_system = 0
+                info.external_attr = raw_mode << 16
+                archive.writestr(info, data)
+        with self.assertRaisesRegex(package.PackageError, "Unix mode metadata"):
+            package.inspect_zip(dos_path)
+        setuid_app = self.root / "Setuid.app"
+        (setuid_app / "Contents/MacOS").mkdir(parents=True)
+        exe = setuid_app / "Contents/MacOS/gitturtle"
+        exe.write_bytes(b"bin")
+        exe.chmod(0o4755)
+        with self.assertRaisesRegex(package.PackageError, "special mode bits"):
+            package.normalize_bundle_modes(setuid_app)
 
 
 class CatalogCommandTests(unittest.TestCase):

@@ -193,6 +193,51 @@ class ArchiveTests(unittest.TestCase):
                         packages.extract(archive, self.root / "extracted")
                 shutil.rmtree(self.root / "extracted")
 
+    def test_verify_macos_zip_bounds_directory_and_rejects_appledouble_or_bad_modes(self):
+        oversized = self.root / "huge-macos.zip"
+        oversized.write_bytes(struct.pack("<4s4H2IH", b"PK\x05\x06", 0, 0, 65535, 65535, 0, 0, 0))
+        with patch.object(zipfile, "ZipFile", side_effect=AssertionError("must reject before opening")):
+            with self.assertRaisesRegex(packages.Error, "metadata bound"):
+                packages.verify_macos_zip(oversized)
+
+        base = [
+            ("GitTurtle.app/", stat.S_IFDIR | 0o755, b""),
+            ("GitTurtle.app/Contents/MacOS/gitturtle", stat.S_IFREG | 0o755, b"bin"),
+            ("GitTurtle.app/Contents/Info.plist", stat.S_IFREG | 0o644, b"plist"),
+            ("build-info.json", stat.S_IFREG | 0o644, b"{}"),
+        ]
+
+        def make(items):
+            path = self.root / "macos-hygiene.zip"
+            with zipfile.ZipFile(path, "w") as out:
+                for name, raw_mode, data in items:
+                    info = zipfile.ZipInfo(name)
+                    info.create_system = 3
+                    info.external_attr = raw_mode << 16
+                    out.writestr(info, data)
+            return path
+
+        packages.verify_macos_zip(make(base))
+        for label, items in (
+            ("macosx", [*base, ("__MACOSX/._GitTurtle.app", stat.S_IFREG | 0o644, b"ad")]),
+            ("appledouble", [*base, ("GitTurtle.app/Contents/._Info.plist", stat.S_IFREG | 0o644, b"ad")]),
+            ("dir-0700", [(n, (stat.S_IFDIR | 0o700) if n.endswith("/") else m, d) for n, m, d in base]),
+            ("file-0600", [(n, (stat.S_IFREG | 0o600) if n == "build-info.json" else m, d) for n, m, d in base]),
+            ("resource-0755", [(n, (stat.S_IFREG | 0o755) if n.endswith("Info.plist") else m, d) for n, m, d in base]),
+            ("setuid-bin", [(n, (stat.S_IFREG | 0o4755) if n.endswith("gitturtle") else m, d) for n, m, d in base]),
+        ):
+            with self.subTest(case=label), self.assertRaises(packages.Error):
+                packages.verify_macos_zip(make(items))
+        dos_zip = self.root / "macos-dos.zip"
+        with zipfile.ZipFile(dos_zip, "w") as out:
+            for name, raw_mode, data in base:
+                info = zipfile.ZipInfo(name)
+                info.create_system = 0
+                info.external_attr = raw_mode << 16
+                out.writestr(info, data)
+        with self.assertRaisesRegex(packages.Error, "Unix mode metadata"):
+            packages.verify_macos_zip(dos_zip)
+
 
 class NoticeTests(unittest.TestCase):
     def test_only_exact_strict_result_and_documented_gaps_can_withhold(self):
@@ -315,7 +360,8 @@ class PayloadTests(PayloadFixture, unittest.TestCase):
                            ("input_binary_sha256", "c" * 64), ("cargo_lock_sha256", "c" * 64)]:
             with self.subTest(key=key), self.assertRaises((packages.Error, OSError)):
                 packages.verify_payload(self.root, {**self.expected, key: value}, complete=True, probe=False)
-            shutil.rmtree(self.root / "extracted")
+            if (self.root / "extracted").exists():
+                shutil.rmtree(self.root / "extracted")
 
     def test_incomplete_notices_cannot_be_promoted(self):
         self.package["distribution"] = "development"
