@@ -28,8 +28,10 @@ SPEC = importlib.util.spec_from_file_location("gitturtle_sign_macos", SCRIPT)
 signing = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(signing)
 SUBMISSION = "cc93306b-7c8c-4908-ba79-529969c77355"
+DMG_SUBMISSION = "2b77f8e0-1d44-4d6f-9c8a-8c345a4f6601"
 TEAM = "01234ABCDE"
 IDENTITY = "A" * 40
+SAMPLE_TIFF = b"II*\x00" + b"\x08\x00\x00\x00" + b"SIMULATED-RETINA-TIFF"
 
 
 class SimulatedAppleCommands:
@@ -37,6 +39,8 @@ class SimulatedAppleCommands:
 
     def __init__(self, report, *, failure=None, identity=None, architecture="arm64",
                  response=None, log_changes=None, signature_changes=None,
+                 dmg_response=None, dmg_log_changes=None, dmg_signature_changes=None,
+                 dmg_mount_mutator=None, dmg_submission_response=None,
                  entitlements=None, cancel=None, nonzero_response=None, corrupt_copy=False,
                  actual_cancel=False, imported_identity=None, submission_response=None,
                  extra_zip_entries=None, override_zip_modes=None, stray_exec_stage=None,
@@ -49,6 +53,11 @@ class SimulatedAppleCommands:
         self.response = response
         self.log_changes = log_changes or {}
         self.signature_changes = signature_changes or {}
+        self.dmg_response = dmg_response
+        self.dmg_log_changes = dmg_log_changes or {}
+        self.dmg_signature_changes = dmg_signature_changes or {}
+        self.dmg_mount_mutator = dmg_mount_mutator
+        self.dmg_submission_response = dmg_submission_response
         self.entitlements = entitlements or {}
         self.cancel = cancel
         self.nonzero_response = nonzero_response
@@ -62,6 +71,9 @@ class SimulatedAppleCommands:
         self.observer = observer
         self.private = None
         self.submitted = None
+        self.submitted_dmg = None
+        self.dmg_app_source = None
+        self.dmg_bg_source = None
 
     def __call__(self, label, argv, timeout=60):
         self.calls.append((label, argv, timeout))
@@ -170,6 +182,59 @@ class SimulatedAppleCommands:
                 stray = app / "Contents/Resources/stray"
                 stray.write_bytes(b"not-an-executable")
                 stray.chmod(0o755)
+        elif label == "build-dmg":
+            self.dmg_app_source = Path(argv[argv.index("--app") + 1])
+            self.dmg_bg_source = Path(argv[argv.index("--background") + 1])
+            out_dmg = Path(argv[argv.index("--output") + 1])
+            out_dmg.write_bytes(b"SIMULATED-ULFO-DMG")
+            self.submitted_dmg = out_dmg
+        elif label == "sign-dmg":
+            dmg_path = Path(argv[-1])
+            dmg_path.write_bytes(dmg_path.read_bytes() + b"+SIGNED")
+        elif label == "inspect-dmg-signature":
+            fields = {"Identifier": "com.gitturtle.GitTurtle.dmg", "Format": "disk image",
+                      "TeamIdentifier": TEAM,
+                      "Authority": f"Developer ID Application: Fixture ({TEAM})",
+                      "Timestamp": "Sep 15, 2026 at 12:00:30 PM"}
+            fields.update(self.dmg_signature_changes)
+            return b"", "\n".join(f"{key}={value}" for key, value in fields.items() if value is not None).encode()
+        elif label == "submit-dmg-notarization":
+            if self.nonzero_response == label:
+                raise signing.CommandFailure(label, 1, json.dumps({"id": DMG_SUBMISSION}).encode())
+            return json.dumps(self.dmg_submission_response or {"id": DMG_SUBMISSION}).encode(), b""
+        elif label == "wait-for-dmg-notarization":
+            saved = json.loads((self.submitted_dmg.parent / "signing-result.json").read_text())
+            if saved["dmg_notarization"] != {"id": DMG_SUBMISSION, "status": "submitted"}:
+                raise AssertionError("DMG submission identity must persist before waiting")
+            data = json.dumps(self.dmg_response or {"id": DMG_SUBMISSION, "status": "Accepted"}).encode()
+            if self.nonzero_response == label:
+                raise signing.CommandFailure(label, 1, data)
+            return data, b""
+        elif label == "retrieve-dmg-notarization-log":
+            data = {"jobId": DMG_SUBMISSION, "status": "Accepted", "statusCode": 0,
+                    "sha256": signing.digest(self.submitted_dmg), "issues": None}
+            data.update(self.dmg_log_changes)
+            Path(argv[-1]).write_text(json.dumps(data))
+        elif label == "staple-dmg-ticket":
+            dmg_path = Path(argv[-1])
+            dmg_path.write_bytes(dmg_path.read_bytes() + b"+STAPLED")
+        elif label == "attach-final-dmg":
+            mnt = Path(argv[argv.index("-mountpoint") + 1])
+            shutil.copytree(self.dmg_app_source, mnt / "GitTurtle.app")
+            signing.normalize_bundle_modes(mnt / "GitTurtle.app")
+            os.symlink("/Applications", mnt / "Applications")
+            bg_dir = mnt / ".background"
+            bg_dir.mkdir(mode=0o755)
+            bg_dir.chmod(0o755)
+            shutil.copyfile(self.dmg_bg_source, bg_dir / "background.tiff")
+            (bg_dir / "background.tiff").chmod(0o644)
+            (mnt / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1sim")
+            (mnt / ".DS_Store").chmod(0o644)
+            shutil.copyfile(self.dmg_app_source / "Contents/Resources/AppIcon.icns", mnt / ".VolumeIcon.icns")
+            (mnt / ".VolumeIcon.icns").chmod(0o644)
+            if self.dmg_mount_mutator is not None:
+                self.dmg_mount_mutator(mnt)
+            return plistlib.dumps({"system-entities": [{"dev-entry": "/dev/disk88"}]}), b""
         return b"", b""
 
 
@@ -194,10 +259,13 @@ class SigningSimulationTests(unittest.TestCase):
                  "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "0.1.0",
                  "CFBundleVersion": "0.1.0"}
         (self.app / "Contents/Info.plist").write_bytes(plistlib.dumps(plist))
+        self.background = self.root / "background.tiff"
+        self.background.write_bytes(SAMPLE_TIFF)
         self.args = Namespace(app=self.app, output=self.root / "signed", source="b" * 40,
                               version="0.1.0", target="aarch64-apple-darwin",
                               executable_sha256=signing.digest(executable),
-                              identity=IDENTITY, team_id=TEAM, notary_timeout_seconds=60)
+                              identity=IDENTITY, team_id=TEAM, notary_timeout_seconds=60,
+                              dmg_python=Path(sys.executable), dmg_background=self.background)
         self.environ = dict(zip(signing.CREDENTIALS, (
             base64.b64encode(b"PRIVATE-IMPORT-BUNDLE").decode(), "SECRET-PASSWORD",
             base64.b64encode(b"-----BEGIN PRIVATE KEY-----\nSECRET-API-KEY\n-----END PRIVATE KEY-----").decode(),
@@ -217,7 +285,9 @@ class SigningSimulationTests(unittest.TestCase):
     def assert_failed_without_final(self):
         self.assertEqual(self.report()["status"], "failed")
         self.assertFalse(list(self.args.output.glob("*-notarized.zip")))
+        self.assertFalse(list(self.args.output.glob("*-notarized.dmg")))
         self.assertFalse((self.args.output / ".final.zip.partial").exists())
+        self.assertFalse((self.args.output / ".final.dmg.partial").exists())
 
     def assert_cleanup(self):
         labels = [call[0] for call in self.commands.calls]
@@ -232,8 +302,15 @@ class SigningSimulationTests(unittest.TestCase):
         self.assertEqual(report["status"], "signed-notarized-stapled")
         self.assertEqual(report["downloaded_package_gatekeeper_and_launch"], "pending")
         archive = self.args.output / report["final_archive"]["name"]
+        dmg_file = self.args.output / report["final_dmg"]["name"]
         self.assertEqual(signing.digest(archive), report["final_archive"]["sha256"])
+        self.assertEqual(signing.digest(dmg_file), report["final_dmg"]["sha256"])
+        self.assertEqual(report["dmg_format"], "ULFO")
+        self.assertEqual(report["dmg_staple_validation"], "passed")
+        self.assertTrue(report["dmg_app_matches_zip"])
+        self.assertEqual(report["dmg_detach_cleanup"], "passed")
         self.assertNotEqual(report["submitted_archive_sha256"], report["final_archive"]["sha256"])
+        self.assertNotEqual(report["submitted_dmg_sha256"], report["final_dmg"]["sha256"])
         with zipfile.ZipFile(archive) as shipped:
             self.assertIn("GitTurtle.app/Contents/CodeResources", shipped.namelist())
             binary = shipped.read("GitTurtle.app/Contents/MacOS/gitturtle")
@@ -241,15 +318,22 @@ class SigningSimulationTests(unittest.TestCase):
         self.assertEqual(original, {str(path.relative_to(self.app)): path.read_bytes()
                                   for path in self.app.rglob("*") if path.is_file()})
         self.assertNotEqual(report["pre_sign_executable_sha256"], report["signed_executable_sha256"])
-        self.assertEqual((self.args.output / "SHA256SUMS").read_text(),
-                         f"{signing.digest(archive)}  {archive.name}\n")
+        self.assertEqual(
+            (self.args.output / "SHA256SUMS").read_text(),
+            f"{signing.digest(dmg_file)}  {dmg_file.name}\n{signing.digest(archive)}  {archive.name}\n",
+        )
         self.assert_cleanup()
         self.assertEqual(sorted(path.name for path in self.args.output.iterdir()),
-                         sorted([archive.name, "SHA256SUMS", "signing-result.json"]))
+                         sorted([archive.name, dmg_file.name, "SHA256SUMS", "signing-result.json"]))
         command = next(argv for label, argv, _ in self.commands.calls if label == "sign-app")
         self.assertNotIn("--deep", command)
         self.assertNotEqual(command[command.index("--sign") + 1], "-")
         self.assertNotIn("--preserve-metadata", command)
+        dmg_cmd = next(argv for label, argv, _ in self.commands.calls if label == "sign-dmg")
+        self.assertNotIn("--deep", dmg_cmd)
+        self.assertIn("--timestamp", dmg_cmd)
+        self.assertEqual(dmg_cmd[dmg_cmd.index("--identifier") + 1], "com.gitturtle.GitTurtle.dmg")
+        self.assertEqual(dmg_cmd[dmg_cmd.index("--sign") + 1], IDENTITY)
 
     def test_missing_credentials_fail_before_commands_and_output(self):
         for name in signing.CREDENTIALS:
@@ -401,7 +485,11 @@ class SigningSimulationTests(unittest.TestCase):
                   "import-signing-identity", "authorize-signing-key", "verify-imported-identity",
                   "sign-app", "verify-strict-signature", "inspect-signature", "inspect-entitlements",
                   "archive-notarization-input", "submit-notarization", "wait-for-notarization",
-                  "retrieve-notarization-log", "staple-ticket", "validate-stapled-ticket", "archive-stapled-app")
+                  "retrieve-notarization-log", "staple-ticket", "validate-stapled-ticket", "archive-stapled-app",
+                  "build-dmg", "sign-dmg", "verify-dmg-signature", "inspect-dmg-signature",
+                  "submit-dmg-notarization", "wait-for-dmg-notarization", "retrieve-dmg-notarization-log",
+                  "staple-dmg-ticket", "validate-stapled-dmg-ticket", "attach-final-dmg",
+                  "verify-mounted-app-signature", "validate-mounted-app-ticket")
         for label in labels:
             self.behavior = {"failure": [label]}
             with self.subTest(label=label), self.assertRaises(signing.SigningError):
@@ -409,10 +497,19 @@ class SigningSimulationTests(unittest.TestCase):
             self.assert_cleanup()
             self.assert_failed_without_final()
             report = self.report()
+            called = [call[0] for call in self.commands.calls]
             if label in {"wait-for-notarization", "retrieve-notarization-log", "staple-ticket", "validate-stapled-ticket", "archive-stapled-app"}:
                 self.assertEqual(report["notarization"]["id"], SUBMISSION)
                 self.assertTrue((self.args.output / "notarization-input.zip").is_file())
-            self.assertLessEqual([call[0] for call in self.commands.calls].count("submit-notarization"), 1)
+            if label in {"wait-for-dmg-notarization", "retrieve-dmg-notarization-log", "staple-dmg-ticket",
+                         "validate-stapled-dmg-ticket", "attach-final-dmg",
+                         "verify-mounted-app-signature", "validate-mounted-app-ticket"}:
+                self.assertEqual(report["dmg_notarization"]["id"], DMG_SUBMISSION)
+                self.assertTrue((self.args.output / "notarization-input.dmg").is_file())
+            if label in {"verify-mounted-app-signature", "validate-mounted-app-ticket"}:
+                self.assertIn("detach-final-dmg", called)
+            self.assertLessEqual(called.count("submit-notarization"), 1)
+            self.assertLessEqual(called.count("submit-dmg-notarization"), 1)
             shutil.rmtree(self.args.output)
 
     def test_cancellation_during_signing_or_wait_cleans(self):
@@ -575,9 +672,17 @@ class SigningSimulationTests(unittest.TestCase):
                 observed["private"] = stat.S_IMODE(private.lstat().st_mode)
                 observed["output"] = stat.S_IMODE(self.args.output.lstat().st_mode)
                 observed["p12"] = stat.S_IMODE((private / "identity.p12").lstat().st_mode)
-                observed["p8"] = stat.S_IMODE((private / "AuthKey.p8").lstat().st_mode)
+                observed["p8_during_import"] = (private / "AuthKey.p8").exists()
                 observed["entitlements"] = stat.S_IMODE((private / "empty-entitlements.plist").lstat().st_mode)
                 observed["keychain"] = stat.S_IMODE((private / "signing.keychain-db").lstat().st_mode)
+            elif label == "submit-notarization":
+                observed["p8"] = stat.S_IMODE((private / "AuthKey.p8").lstat().st_mode)
+            elif label == "build-dmg":
+                observed["p8_during_build_dmg"] = (private / "AuthKey.p8").exists()
+            elif label == "attach-final-dmg":
+                observed["p8_during_mount"] = (private / "AuthKey.p8").exists()
+                mnt = Path(argv[argv.index("-mountpoint") + 1])
+                observed["mount_outside_private"] = not mnt.is_relative_to(private)
             elif label == "verify-strict-signature" and "sig_dir" not in observed:
                 app = Path(argv[-1])
                 observed["sig_dir"] = stat.S_IMODE((app / "Contents/_CodeSignature").lstat().st_mode)
@@ -591,6 +696,10 @@ class SigningSimulationTests(unittest.TestCase):
 
         self.assertEqual(observed["private"], 0o700)
         self.assertEqual(observed["output"], 0o700)
+        self.assertFalse(observed["p8_during_import"])
+        self.assertFalse(observed["p8_during_build_dmg"])
+        self.assertFalse(observed["p8_during_mount"])
+        self.assertTrue(observed["mount_outside_private"])
         for key in ("p12", "p8", "entitlements", "keychain"):
             self.assertEqual(observed[key], 0o600, key)
         self.assertEqual(observed["sig_dir"], 0o755)
@@ -612,8 +721,9 @@ class SigningSimulationTests(unittest.TestCase):
 
         # Private signing output directory and outer files stay 0700/0600.
         archive = self.args.output / report["final_archive"]["name"]
+        dmg_file = self.args.output / report["final_dmg"]["name"]
         self.assertEqual(stat.S_IMODE(self.args.output.lstat().st_mode), 0o700)
-        for item in (archive, self.args.output / "SHA256SUMS", self.args.output / "signing-result.json"):
+        for item in (archive, dmg_file, self.args.output / "SHA256SUMS", self.args.output / "signing-result.json"):
             self.assertEqual(stat.S_IMODE(item.lstat().st_mode), 0o600, item.name)
 
         # Every entry inside the shipped ZIP has normalized 0755/0644 modes and zero ._* sidecars.
@@ -674,6 +784,107 @@ class SigningSimulationTests(unittest.TestCase):
         with patch.object(signing, "MAX_ARCHIVE_BYTES", 1):
             with self.assertRaisesRegex(signing.SigningError, "size limit"):
                 signing.verify_archive_hygiene(dos_zip)
+
+    def test_dmg_layout_mismatch_disallowed_symlink_and_detach_cleanup(self):
+        cases = (
+            ("wrong-app-bytes", lambda m: (
+                (m / "GitTurtle.app/Contents/MacOS/gitturtle").write_bytes(b"\xcf\xfa\xed\xfeTAMPERED"),
+                (m / "GitTurtle.app/Contents/MacOS/gitturtle").chmod(0o755),
+            )),
+            ("disallowed-applications-symlink", lambda m: (
+                (m / "Applications").unlink(),
+                os.symlink("/tmp/other", m / "Applications"),
+            )),
+            ("extra-root-symlink", lambda m: os.symlink("/etc/hosts", m / "Extra")),
+            ("extra-root-file", lambda m: (m / "README.txt").write_text("no")),
+            ("appledouble-root", lambda m: (m / "._GitTurtle.app").write_bytes(b"ad")),
+            ("bad-mounted-mode", lambda m: (m / "GitTurtle.app/Contents/Info.plist").chmod(0o600)),
+        )
+        for label, mutator in cases:
+            self.behavior = {"dmg_mount_mutator": mutator}
+            with self.subTest(case=label), self.assertRaisesRegex(signing.SigningError, r"^DMG layout verification failed$"):
+                self.run_sign()
+            self.assertEqual(self.report()["failure"], "DMG layout verification failed")
+            self.assertIn("detach-final-dmg", [call[0] for call in self.commands.calls])
+            self.assert_cleanup()
+            self.assert_failed_without_final()
+            shutil.rmtree(self.args.output)
+
+    def test_symlinked_tmpdir_still_passes_canonical_app_path_to_build_dmg(self):
+        real_tmp = self.root / "real-tmp"
+        real_tmp.mkdir()
+        alias_tmp = self.root / "var-alias"
+        alias_tmp.symlink_to(real_tmp, target_is_directory=True)
+        real_td = tempfile.TemporaryDirectory
+        seen_app = []
+
+        def observe(label, argv, _private):
+            if label == "build-dmg":
+                seen_app.append(Path(argv[argv.index("--app") + 1]))
+
+        self.behavior = {"observer": observe}
+        with patch.object(tempfile, "TemporaryDirectory", side_effect=lambda *a, **kw: real_td(*a, dir=alias_tmp, **kw)):
+            report = self.run_sign()
+        self.assertEqual(report["status"], "signed-notarized-stapled")
+        self.assertEqual(len(seen_app), 1)
+        # Must pass build-dmg's strict no_symlink_components check (e.g. macOS /var -> /private/var).
+        signing.dmg_builder.no_symlink_components(seen_app[0])
+
+    def test_dmg_detach_force_fallback_and_total_detach_failure(self):
+        # Busy regular detach falls back to -force and succeeds cleanly.
+        self.behavior = {"failure": ["detach-final-dmg"]}
+        report = self.run_sign()
+        self.assertEqual(report["status"], "signed-notarized-stapled")
+        self.assertEqual(report["dmg_detach_cleanup"], "passed")
+        self.assertIn("detach-final-dmg-force", [call[0] for call in self.commands.calls])
+        shutil.rmtree(self.args.output)
+
+        # If both regular and -force detach fail, final outputs are withheld.
+        self.behavior = {"failure": ["detach-final-dmg", "detach-final-dmg-force"]}
+        with self.assertRaisesRegex(signing.SigningError, "DMG detach cleanup failed"):
+            self.run_sign()
+        self.assertEqual(self.report()["dmg_detach_cleanup"], "failed")
+        self.assert_cleanup()
+        self.assert_failed_without_final()
+
+    def test_dmg_signature_and_notary_refusals_withhold_outputs_without_retry(self):
+        for changes in (
+            {"dmg_signature_changes": {"Timestamp": None}},
+            {"dmg_signature_changes": {"Format": "app bundle"}},
+            {"dmg_signature_changes": {"TeamIdentifier": "OTHERTEAMX"}},
+            {"dmg_signature_changes": {"Identifier": "notarization-input"}},
+            {"dmg_response": {"id": DMG_SUBMISSION, "status": "Invalid"},
+             "dmg_log_changes": {"status": "Invalid", "statusCode": 4000}},
+            {"dmg_log_changes": {"sha256": "0" * 64}},
+            {"nonzero_response": "submit-dmg-notarization"},
+        ):
+            self.behavior = changes
+            with self.subTest(changes=changes), self.assertRaises(signing.SigningError):
+                self.run_sign()
+            called = [call[0] for call in self.commands.calls]
+            self.assertLessEqual(called.count("submit-dmg-notarization"), 1)
+            self.assertNotIn("staple-dmg-ticket", called)
+            self.assert_cleanup()
+            self.assert_failed_without_final()
+            shutil.rmtree(self.args.output)
+
+    def test_invalid_dmg_background_and_python_refuse_before_commands(self):
+        bad_bg = self.root / "bad.tiff"
+        bad_bg.write_bytes(b"not-a-tiff")
+        self.args.dmg_background = bad_bg
+        with self.assertRaisesRegex(signing.SigningError, "DMG background TIFF"):
+            self.run_sign()
+        self.assertIsNone(self.commands)
+        link_bg = self.root / "link.tiff"
+        link_bg.symlink_to(self.background)
+        self.args.dmg_background = link_bg
+        with self.assertRaisesRegex(signing.SigningError, "DMG background TIFF"):
+            self.run_sign()
+        self.args.dmg_background = self.background
+        self.args.dmg_python = self.root / "nonexistent-python3"
+        with self.assertRaisesRegex(signing.SigningError, "DMG Python"):
+            self.run_sign()
+        self.assertIsNone(self.commands)
 
 
 class LocalSubprocessTests(unittest.TestCase):

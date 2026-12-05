@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import stat
 import sys
 import tempfile
@@ -34,6 +35,7 @@ def load(name, path):
 github = load("release_github", ROOT / "scripts/release/github.py")
 identity = load("release_identity", ROOT / "scripts/release/identity.py")
 packages = load("release_packages", ROOT / "scripts/ci/packages.py")
+dmg_builder = load("release_build_dmg", ROOT / "scripts/release/build-dmg.py")
 package_id = packages.identity
 Error = github.Error
 MAC = "aarch64-apple-darwin"
@@ -203,6 +205,10 @@ def archive_name(context, target):
     return archive_stem(context, target) + (".tar.gz" if target in LINUX_TARGETS else ".zip")
 
 
+def notarized_dmg_name(context):
+    return f"GitTurtle-{context['identity']['version']}-{MAC}-{context['identity']['commit'][:12]}-notarized.dmg"
+
+
 def prepare(args, context):
     """Package this job's fresh release build; strict notices fail before upload."""
     local_identity(context)
@@ -253,7 +259,20 @@ def receipt(directory, context, target, *, signed=False):
         raise Error("Invalid platform archive name")
     names = {archive, archive + ".sha256", archive + ".manifest.json", "receipt.json"}
     if signed:
-        names.add("signing-result.json")
+        dmg = value.get("dmg")
+        if not isinstance(dmg, dict):
+            raise Error("Signed macOS receipt is missing DMG record")
+        dmg_name = dmg.get("archive")
+        if (not isinstance(dmg_name, str)
+                or not re.fullmatch(r"GitTurtle-[A-Za-z0-9._+-]{1,180}\.dmg", dmg_name)
+                or dmg_name == archive):
+            raise Error("Invalid signed macOS DMG filename")
+        for key in ("archive_sha256", "manifest_sha256"):
+            if not isinstance(dmg.get(key), str) or not re.fullmatch(r"[0-9a-f]{64}", dmg[key]):
+                raise Error("Signed macOS receipt DMG record is missing exact digest")
+        if type(dmg.get("bytes")) is not int or not 1 <= dmg["bytes"] <= github.MAX_ASSET:
+            raise Error("Signed macOS receipt DMG record has invalid size")
+        names.update({dmg_name, dmg_name + ".sha256", dmg_name + ".manifest.json", "signing-result.json"})
     if set(p.name for p in directory.iterdir()) != names:
         raise Error("Platform artifact contains missing or unexpected files")
     return value
@@ -273,36 +292,71 @@ def signing_input(args, context):
         output.write(f"binary_sha256={package_id.digest(binary)}\n")
 
 
+def _validate_notarization_block(block, submitted_sha256, label):
+    if not isinstance(block, dict) or block.get("status") != "Accepted":
+        raise Error(f"Signing did not establish accepted {label} notarization")
+    log = block.get("log")
+    counts = log.get("issue_counts") if isinstance(log, dict) else None
+    if (not isinstance(log, dict) or not isinstance(counts, dict)
+            or log.get("status") != "Accepted" or log.get("status_code") != 0
+            or log.get("sha256") != submitted_sha256
+            or not isinstance(block.get("id"), str) or not block.get("id")
+            or log.get("job_id") != block.get("id")
+            or counts.get("error") != 0):
+        raise Error(f"Signing report has no matching accepted {label} notarization log")
+
+
 def signing_report(report, context, package=None):
+    keychain_cleanup = report.get("keychain_cleanup")
+    notarization = report.get("notarization")
     if (report.get("schema_version") != 1 or report.get("status") != "signed-notarized-stapled"
             or report.get("source_revision") != context["identity"]["commit"]
             or report.get("version") != context["identity"]["version"] or report.get("target") != MAC
             or report.get("staple_validation") != "passed"
+            or report.get("dmg_staple_validation") != "passed"
+            or report.get("dmg_format") != "ULFO"
+            or report.get("dmg_app_matches_zip") is not True
+            or report.get("dmg_detach_cleanup") != "passed"
             or report.get("credential_workspace_cleanup") != "passed"
-            or report.get("keychain_cleanup", {}).get("status") != "passed"
-            or report.get("notarization", {}).get("status") != "Accepted"):
+            or not isinstance(keychain_cleanup, dict) or keychain_cleanup.get("status") != "passed"
+            or not isinstance(notarization, dict) or notarization.get("status") != "Accepted"):
         raise Error("Signing did not establish accepted, stapled bytes and completed cleanup")
-    log = report.get("notarization", {}).get("log", {})
-    if (log.get("status") != "Accepted" or log.get("status_code") != 0
-            or log.get("sha256") != report.get("submitted_archive_sha256")
-            or log.get("job_id") != report["notarization"].get("id")
-            or log.get("issue_counts", {}).get("error") != 0):
-        raise Error("Signing report has no matching accepted notarization log")
     for key in ("pre_sign_executable_sha256", "signed_executable_sha256", "post_staple_executable_sha256",
-                "submitted_archive_sha256"):
+                "submitted_archive_sha256", "submitted_dmg_sha256", "dmg_background_sha256"):
         if not isinstance(report.get(key), str) or not re.fullmatch(r"[0-9a-f]{64}", report[key]):
             raise Error("Signing report is missing exact byte identity")
+    _validate_notarization_block(notarization, report["submitted_archive_sha256"], "app")
+    dmg_notarization = report.get("dmg_notarization")
+    _validate_notarization_block(dmg_notarization, report["submitted_dmg_sha256"], "DMG")
+    if (report["submitted_archive_sha256"] == report["submitted_dmg_sha256"]
+            or notarization["id"] == dmg_notarization["id"]):
+        raise Error("App and DMG notarization submissions must be distinct")
+    final_dmg = report.get("final_dmg")
+    if (not isinstance(final_dmg, dict)
+            or not isinstance(final_dmg.get("name"), str)
+            or not re.fullmatch(r"GitTurtle-[A-Za-z0-9._+-]{1,180}\.dmg", final_dmg["name"])
+            or not isinstance(final_dmg.get("sha256"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", final_dmg["sha256"])
+            or type(final_dmg.get("bytes")) is not int
+            or not 1 <= final_dmg["bytes"] <= github.MAX_ASSET):
+        raise Error("Signing report is missing valid final DMG metadata")
     expected_identity = dict(application="GitTurtle", source_revision=context["identity"]["commit"],
                              version=context["identity"]["version"], target=MAC, source_tree="clean", profile="release")
-    signature = report.get("signature", {})
+    signature = report.get("signature")
+    dmg_signature = report.get("dmg_signature")
     if (context.get("signing_identity") is None
+            or not isinstance(signature, dict) or not isinstance(dmg_signature, dict)
             or any(signature.get(key) != value for key, value in context["signing_identity"].items())
             or signature.get("type") != "Developer ID Application" or signature.get("hardened_runtime") is not True
             or signature.get("secure_timestamp") is not True or signature.get("entitlements") != {}
+            or any(dmg_signature.get(key) != value for key, value in context["signing_identity"].items())
+            or dmg_signature.get("type") != "Developer ID Application"
+            or dmg_signature.get("secure_timestamp") is not True
             or report.get("compiled_identity") != expected_identity):
         raise Error("Signing report does not match the approved certificate or compiled identity")
     if package is not None and (package.get("binary_sha256") != report["post_staple_executable_sha256"]
-                               or any(package.get("compiled_identity", {}).get(k) != v for k, v in expected_identity.items())):
+                               or not isinstance(package.get("compiled_identity"), dict)
+                               or any(package["compiled_identity"].get(k) != v for k, v in expected_identity.items())):
         raise Error("Signed package and signing report identify different executables")
 
 
@@ -365,9 +419,99 @@ def verify_restored_modes(restored):
                     raise Error("Restored app file does not have expected mode")
 
 
+def verify_signed_dmg_native(final_dmg, mountpoint, expected_app_snapshot, *, expected_background_sha256=None):
+    """Verify stapled DMG signature, layout, symlink allowlist, and exact app parity with .zip."""
+    packages.run(["codesign", "--verify", "--verbose=2", final_dmg])
+    packages.run(["xcrun", "stapler", "validate", final_dmg])
+    mountpoint.mkdir(mode=0o700)
+
+    def _on_term(signum, _frame):
+        raise Error(f"DMG verification interrupted by signal {signum}")
+
+    prev_term = signal.signal(signal.SIGTERM, _on_term)
+    attached = False
+    detach_target = str(mountpoint)
+    try:
+        _, attach_out = packages.run([
+            "/usr/bin/hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen",
+            "-mountpoint", mountpoint, final_dmg,
+        ], timeout=120)
+        match = re.search(r"^(/dev/disk[0-9]+)\b", attach_out, re.MULTILINE)
+        detach_target = match.group(1) if match else str(mountpoint)
+        attached = True
+        try:
+            dmg_builder.verify_mounted_layout(
+                mountpoint,
+                expected_background_sha256=expected_background_sha256,
+            )
+        except (dmg_builder.DmgError, OSError) as error:
+            raise Error(f"Signed DMG layout verification failed: {error}") from None
+        mounted_app = mountpoint / "GitTurtle.app"
+        if app_snapshot(mounted_app) != expected_app_snapshot:
+            raise Error("Mounted DMG GitTurtle.app differs from verified notarized ZIP app bytes")
+        packages.run(["codesign", "--verify", "--deep", "--strict", mounted_app])
+        packages.run(["xcrun", "stapler", "validate", mounted_app])
+    finally:
+        detached = True
+        try:
+            if attached or os.path.ismount(mountpoint):
+                previous = {sig: signal.signal(sig, signal.SIG_IGN) for sig in (signal.SIGINT, signal.SIGTERM)}
+                detached = False
+                try:
+                    status, _ = packages.run(
+                        ["/usr/bin/hdiutil", "detach", detach_target, "-quiet"],
+                        allowed=tuple(range(256)),
+                        timeout=20,
+                    )
+                    if status == 0:
+                        detached = True
+                    else:
+                        status, _ = packages.run(
+                            ["/usr/bin/hdiutil", "detach", "-force", detach_target, "-quiet"],
+                            allowed=tuple(range(256)),
+                            timeout=20,
+                        )
+                        detached = status == 0
+                finally:
+                    for sig, handler in previous.items():
+                        signal.signal(sig, handler)
+        finally:
+            signal.signal(signal.SIGTERM, prev_term)
+        if not detached:
+            raise Error("Failed to detach verified DMG cleanly")
+
+
+def verify_dmg_sidecars(directory, dmg_meta, zip_outer, expected_package_body, report, context):
+    """Cross-platform DMG byte, checksum, manifest, and provenance verification (no mounting)."""
+    dmg_name = dmg_meta["archive"]
+    if dmg_name != notarized_dmg_name(context):
+        raise Error("Signed macOS DMG is not named for its target and release identity")
+    dmg_path = directory / dmg_name
+    record = github.file_record(dmg_path)
+    if record["sha256"] != dmg_meta["archive_sha256"] or record["bytes"] != dmg_meta["bytes"]:
+        raise Error("Downloaded macOS DMG differs from its same-run receipt")
+    if report.get("final_dmg") != record or report.get("release_dmg") != record:
+        raise Error("Signing provenance identifies different final DMG bytes")
+    checksum = Path(str(dmg_path) + ".sha256")
+    package_id.regular(checksum, 2048)
+    if checksum.read_text() != f"{record['sha256']}  {dmg_name}\n":
+        raise Error("Detached DMG checksum does not match the DMG")
+    manifest_path = Path(str(dmg_path) + ".manifest.json")
+    if package_id.digest(manifest_path) != dmg_meta["manifest_sha256"]:
+        raise Error("Downloaded DMG provenance differs from the prepared bytes")
+    outer = package_id.read_json(manifest_path)
+    if (outer.get("format") != 1 or outer.get("archive") != dmg_name
+            or outer.get("archive_sha256") != record["sha256"]
+            or outer.get("archive_bytes") != record["bytes"]
+            or outer.get("package_manifest_sha256") != zip_outer.get("package_manifest_sha256")
+            or outer.get("package") != expected_package_body):
+        raise Error("DMG archive manifest does not match its bytes or verified app package")
+
+
 def finish_signing(args, context):
     """Repack only after the signing helper has removed credentials. Add detached
-    provenance outside the sealed app, then hash the actual final download.
+    provenance outside the sealed app, preserve stapled DMG bytes untouched,
+    and hash the actual final downloads.
     """
     local_identity(context)
     report = package_id.read_json(args.signing / "signing-result.json")
@@ -386,6 +530,12 @@ def finish_signing(args, context):
     if github.file_record(archive) != {"name": name, "sha256": report["final_archive"].get("sha256"),
                                     "bytes": report["final_archive"].get("bytes")}:
         raise Error("Signing helper archive bytes have changed")
+    dmg_name = report["final_dmg"]["name"]
+    if dmg_name != notarized_dmg_name(context):
+        raise Error("Invalid signed DMG filename")
+    helper_dmg = args.signing / dmg_name
+    if github.file_record(helper_dmg) != report["final_dmg"]:
+        raise Error("Signing helper DMG bytes are missing or have changed")
     stage = args.signing / "verified"
     packages.verify_macos_zip(archive, roots=("GitTurtle.app",))
     packages.extract(archive, stage)
@@ -413,8 +563,20 @@ def finish_signing(args, context):
         output.writestr(zip_entry, info_path.read_bytes())
     write_json(Path(str(final) + ".manifest.json"), package_id.archive_manifest(final, info_path))
     Path(str(final) + ".sha256").write_text(f"{package_id.digest(final)}  {final.name}\n")
+
+    # Preserve the signed, notarized, stapled .dmg byte-for-byte with detached sidecars only.
+    final_dmg = args.output / dmg_name
+    shutil.copyfile(helper_dmg, final_dmg)
+    dmg_record = github.file_record(final_dmg)
+    if dmg_record != report["final_dmg"]:
+        raise Error("Copied final DMG bytes differ from the verified signing output")
+    dmg_manifest_path = Path(str(final_dmg) + ".manifest.json")
+    write_json(dmg_manifest_path, package_id.archive_manifest(final_dmg, info_path))
+    Path(str(final_dmg) + ".sha256").write_text(f"{dmg_record['sha256']}  {final_dmg.name}\n")
+
     report = {**report, "helper_final_archive_role": "stapled-app-before-detached-package-provenance",
-              "release_archive": github.file_record(final)}
+              "release_archive": github.file_record(final),
+              "release_dmg": dmg_record}
     write_json(args.output / "signing-result.json", report)
     expected = expected_package(args.output, context, MAC)
     payload, _, _ = packages.verify_payload(args.output, expected, complete=True,
@@ -425,14 +587,27 @@ def finish_signing(args, context):
     restored = args.signing / "restored-final"
     restored.mkdir(mode=0o700)
     packages.run(["/usr/bin/ditto", "-x", "-k", final, restored])
-    if app_snapshot(restored / "GitTurtle.app") != app_snapshot(payload):
+    restored_snapshot = app_snapshot(restored / "GitTurtle.app")
+    if restored_snapshot != app_snapshot(payload):
         raise Error("Native archive extraction differs from the verified app bytes")
     verify_restored_modes(restored)
     packages.run(["codesign", "--verify", "--deep", "--strict", restored / "GitTurtle.app"])
     packages.run(["xcrun", "stapler", "validate", restored / "GitTurtle.app"])
+    committed_bg = ROOT / "assets/dmg/background.tiff"
+    expected_bg_sha = package_id.digest(committed_bg)
+    if report["dmg_background_sha256"] != expected_bg_sha:
+        raise Error("Signing report DMG background digest differs from the verified checkout")
+    verify_signed_dmg_native(
+        final_dmg,
+        args.signing / "mounted-final-dmg",
+        restored_snapshot,
+        expected_background_sha256=expected_bg_sha,
+    )
     shutil.rmtree(args.output / "extracted")
+    dmg_meta = {"archive": dmg_name, "archive_sha256": dmg_record["sha256"],
+                "manifest_sha256": package_id.digest(dmg_manifest_path), "bytes": dmg_record["bytes"]}
     write_json(args.output / "receipt.json", {"format": 1, "context": context, "expected": expected,
-        "producer": "signed-release-build", "platform_checks": "passed",
+        "dmg": dmg_meta, "producer": "signed-release-build", "platform_checks": "passed",
         "native_interaction": "pending-user-verification", "signing": "developer-id-notarized",
         "signing_report_sha256": package_id.digest(args.output / "signing-result.json")})
 
@@ -466,10 +641,16 @@ def assemble(args, context):
         _, _, package = packages.verify_payload(directory, record["expected"], complete=True,
                                                  probe=False, manifest_validator=validator)
         actual.append(package["target"])
-        platform_records.append({"target": target, "signing": package["signing"],
-                                 "expected": record["expected"],
-                                 "native_interaction": record["native_interaction"]})
         names = [record["expected"]["archive"] + suffix for suffix in ("", ".sha256", ".manifest.json")]
+        platform_entry = {"target": target, "signing": package["signing"],
+                          "expected": record["expected"],
+                          "native_interaction": record["native_interaction"]}
+        if signed:
+            zip_outer = package_id.read_json(directory / (record["expected"]["archive"] + ".manifest.json"))
+            verify_dmg_sidecars(directory, record["dmg"], zip_outer, package, report, context)
+            platform_entry["dmg"] = record["dmg"]
+            names.extend(record["dmg"]["archive"] + suffix for suffix in ("", ".sha256", ".manifest.json"))
+        platform_records.append(platform_entry)
         for name in names:
             if (args.output / name).exists():
                 raise Error("Two platform packages produce the same release asset name")
@@ -489,7 +670,11 @@ def assemble(args, context):
              f"Tag object: `{source['tag_object']}`", f"Release context: `{context['approval_sha256']}`", "",
              "## Downloads", ""]
     for item in platform_records:
-        notes.append(f"- `{item['expected']['archive']}` — `{item['target']}`, {item['signing']}.")
+        if "dmg" in item:
+            notes.append(f"- `{item['dmg']['archive']}` — `{item['target']}`, {item['signing']} (installer disk image).")
+            notes.append(f"- `{item['expected']['archive']}` — `{item['target']}`, {item['signing']} (application archive).")
+        else:
+            notes.append(f"- `{item['expected']['archive']}` — `{item['target']}`, {item['signing']}.")
     notes += ["", "Every archive includes complete target-specific license notices. Verify its SHA-256 before extraction.",
               "Provenance and checksums identify these exact bytes; automated package checks do not establish a desktop launch."]
     if MAC in actual:

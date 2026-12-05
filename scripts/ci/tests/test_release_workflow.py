@@ -207,9 +207,21 @@ class Fixture(unittest.TestCase):
             "producer": "signed-release-build" if signed else "fresh-release-build", "platform_checks": "passed",
             "native_interaction": "fixture-only", "signing": package["signing"]}
         if signed:
-            report = self.signing_report(ctx, package)
+            dmg_name = release.notarized_dmg_name(ctx)
+            dmg_path = directory / dmg_name
+            dmg_path.write_bytes(b"FABRICATED-NOTARIZED-ULFO-DMG")
+            info_path = self.root / f"tree{self.build_index}/build-info.json"
+            dmg_manifest = Path(str(dmg_path) + ".manifest.json")
+            release.write_json(dmg_manifest, release.package_id.archive_manifest(dmg_path, info_path))
+            dmg_rec = github.file_record(dmg_path)
+            Path(str(dmg_path) + ".sha256").write_text(f"{dmg_rec['sha256']}  {dmg_name}\n")
+            report = self.signing_report(ctx, package, dmg_record=dmg_rec)
             report["release_archive"] = github.file_record(archive)
+            report["release_dmg"] = dmg_rec
             release.write_json(directory / "signing-result.json", report)
+            receipt["dmg"] = {"archive": dmg_name, "archive_sha256": dmg_rec["sha256"],
+                              "manifest_sha256": release.package_id.digest(dmg_manifest),
+                              "bytes": dmg_rec["bytes"]}
             receipt["signing_report_sha256"] = release.package_id.digest(directory / "signing-result.json")
         release.write_json(directory / "receipt.json", receipt)
         return directory, package, binary
@@ -223,18 +235,31 @@ class Fixture(unittest.TestCase):
         self.inputs = self.root / ("inputs-" + name)
         self.inputs.mkdir()
 
-    def signing_report(self, ctx, package):
+    def signing_report(self, ctx, package, *, dmg_record=None):
         executable = package["binary_sha256"]
         keys = ("application", "source_revision", "version", "target", "source_tree", "profile")
+        dmg_rec = dmg_record or {
+            "name": release.notarized_dmg_name(ctx),
+            "sha256": "9" * 64,
+            "bytes": 128,
+        }
         return {"schema_version": 1, "status": "signed-notarized-stapled", "source_revision": SHA,
-            "version": "0.1.0", "target": MAC, "staple_validation": "passed", "credential_workspace_cleanup": "passed",
+            "version": "0.1.0", "target": MAC, "staple_validation": "passed",
+            "dmg_staple_validation": "passed", "dmg_format": "ULFO", "dmg_app_matches_zip": True,
+            "dmg_detach_cleanup": "passed",
+            "dmg_background_sha256": release.package_id.digest(ROOT / "assets/dmg/background.tiff"),
+            "credential_workspace_cleanup": "passed",
             "keychain_cleanup": {"status": "passed"}, "compiled_identity": {k: package["compiled_identity"][k] for k in keys},
             "signature": {"type": "Developer ID Application", **ctx["signing_identity"], "hardened_runtime": True,
                           "secure_timestamp": True, "entitlements": {}},
+            "dmg_signature": {"type": "Developer ID Application", **ctx["signing_identity"], "secure_timestamp": True},
             "pre_sign_executable_sha256": executable, "signed_executable_sha256": executable,
             "post_staple_executable_sha256": executable, "submitted_archive_sha256": "e" * 64,
+            "submitted_dmg_sha256": "d" * 64, "final_dmg": dmg_rec,
             "notarization": {"id": "f" * 32, "status": "Accepted", "log": {"job_id": "f" * 32,
-                "status": "Accepted", "status_code": 0, "sha256": "e" * 64, "issue_counts": {"error": 0}}}}
+                "status": "Accepted", "status_code": 0, "sha256": "e" * 64, "issue_counts": {"error": 0}}},
+            "dmg_notarization": {"id": "8" * 32, "status": "Accepted", "log": {"job_id": "8" * 32,
+                "status": "Accepted", "status_code": 0, "sha256": "d" * 64, "issue_counts": {"error": 0}}}}
 
     def assemble(self, ctx=None, name="assembled"):
         output = self.root / name
@@ -335,9 +360,44 @@ class Packages(Fixture):
         self.ctx = context((MAC,), signed=True)
         self.package(MAC, signing="developer-id-notarized")
         output = self.assemble()
+        dmg_name = release.notarized_dmg_name(self.ctx)
         self.assertTrue((output / "macos-signing-result.json").is_file())
-        self.assertEqual(json.loads((output / "release-manifest.json").read_bytes())["platforms"][0]["signing"],
-                         "developer-id-notarized")
+        for suffix in ("", ".sha256", ".manifest.json"):
+            self.assertTrue((output / (dmg_name + suffix)).is_file(), dmg_name + suffix)
+        manifest = json.loads((output / "release-manifest.json").read_bytes())
+        self.assertEqual(manifest["platforms"][0]["signing"], "developer-id-notarized")
+        self.assertEqual(manifest["platforms"][0]["dmg"]["archive"], dmg_name)
+        notes = (output / "RELEASE_NOTES.md").read_text()
+        self.assertIn(dmg_name, notes)
+        self.assertLess(notes.index(dmg_name), notes.index(manifest["platforms"][0]["expected"]["archive"]))
+        sums = (output / "SHA256SUMS").read_text()
+        self.assertIn(f"{release.package_id.digest(output / dmg_name)}  {dmg_name}\n", sums)
+
+    def test_assemble_rejects_missing_or_tampered_dmg_and_sidecars(self):
+        cases = ("missing-dmg", "tampered-dmg", "bad-dmg-sha256", "tampered-dmg-manifest", "missing-receipt-dmg")
+        for label in cases:
+            with self.subTest(case=label):
+                self.fresh_inputs(label)
+                self.ctx = context((MAC,), signed=True)
+                directory, _, _ = self.package(MAC, signing="developer-id-notarized")
+                dmg_path = directory / release.notarized_dmg_name(self.ctx)
+                if label == "missing-dmg":
+                    dmg_path.unlink()
+                elif label == "tampered-dmg":
+                    dmg_path.write_bytes(b"TAMPERED-DMG-BYTES")
+                elif label == "bad-dmg-sha256":
+                    Path(str(dmg_path) + ".sha256").write_text(f"{'0' * 64}  {dmg_path.name}\n")
+                elif label == "tampered-dmg-manifest":
+                    m_path = Path(str(dmg_path) + ".manifest.json")
+                    m_data = json.loads(m_path.read_text())
+                    m_data["package"]["signing"] = "ad-hoc"
+                    m_path.write_bytes(github.canonical(m_data))
+                    self.mutate_receipt(directory, lambda r: r["dmg"].update(manifest_sha256=release.package_id.digest(m_path)))
+                elif label == "missing-receipt-dmg":
+                    self.mutate_receipt(directory, lambda r: r.pop("dmg"))
+                with self.assertRaises((github.Error, release.package_id.PackageError, FileNotFoundError)):
+                    self.assemble(name="assembled-" + label)
+                self.assertFalse((self.root / ("assembled-" + label) / "release-manifest.json").exists())
 
     def test_incomplete_licenses_block_assembly(self):
         self.linux(gaps=True)
@@ -412,6 +472,22 @@ class Packages(Fixture):
         _, package, _ = self.package(MAC, ctx=ctx, signing="developer-id-notarized")
         report = self.signing_report(ctx, package)
         mutations = [lambda r: r.update(status="failed"), lambda r: r.update(staple_validation="failed"),
+            lambda r: r.update(dmg_staple_validation="failed"),
+            lambda r: r.update(dmg_format="UDZO"),
+            lambda r: r.update(dmg_app_matches_zip=False),
+            lambda r: r.update(dmg_detach_cleanup="failed"),
+            lambda r: r.update(dmg_background_sha256="bad"),
+            lambda r: r.update(submitted_dmg_sha256=r["submitted_archive_sha256"]),
+            lambda r: (r["dmg_notarization"].update(id=r["notarization"]["id"]),
+                       r["dmg_notarization"]["log"].update(job_id=r["notarization"]["id"])),
+            lambda r: r.update(keychain_cleanup="not-a-dict"),
+            lambda r: r.update(signature="not-a-dict"),
+            lambda r: r["notarization"]["log"].update(issue_counts="not-a-dict"),
+            lambda r: r.pop("final_dmg"),
+            lambda r: r["dmg_notarization"].update(status="Rejected"),
+            lambda r: r["dmg_notarization"]["log"].update(sha256="0" * 64),
+            lambda r: r["dmg_signature"].update(certificate_sha1="0" * 40),
+            lambda r: r["dmg_signature"].update(secure_timestamp=False),
             lambda r: r.update(credential_workspace_cleanup="failed"),
             lambda r: r["keychain_cleanup"].update(status="failed"),
             lambda r: r["notarization"].update(status="Rejected"),
@@ -449,14 +525,15 @@ class Packages(Fixture):
                 stream.writestr(entry, data)
 
     @staticmethod
-    def _simulate_ditto_native(calls):
+    def _simulate_ditto_native(calls, *, dmg_app=None, dmg_mutator=None, fail_detach=False, fail_codesign_mounted=False):
         def native(command, **kwargs):
-            calls.append([str(item) for item in command])
-            if str(command[0]) == "/usr/bin/ditto":
+            argv = [str(item) for item in command]
+            calls.append(argv)
+            if argv[0] == "/usr/bin/ditto":
                 # Explicitly simulated native extraction for an already bounded
                 # fabricated fixture; actual Apple signature/staple tests remain C4.
-                root = Path(command[4])
-                with zipfile.ZipFile(command[3]) as stream:
+                root = Path(argv[4])
+                with zipfile.ZipFile(argv[3]) as stream:
                     for item in stream.infolist():
                         path = root / item.filename
                         if item.is_dir():
@@ -466,6 +543,33 @@ class Packages(Fixture):
                             path.write_bytes(stream.read(item))
                     for item in stream.infolist():
                         (root / item.filename).chmod(stat.S_IMODE(item.external_attr >> 16))
+            elif argv[:2] == ["/usr/bin/hdiutil", "attach"]:
+                mnt = Path(argv[argv.index("-mountpoint") + 1])
+                source_app = dmg_app
+                if source_app is not None:
+                    shutil.copytree(source_app, mnt / "GitTurtle.app")
+                    release.dmg_builder.normalize_app_modes(mnt / "GitTurtle.app")
+                    os.symlink("/Applications", mnt / "Applications")
+                    bg = mnt / ".background"
+                    bg.mkdir(mode=0o755)
+                    bg.chmod(0o755)
+                    shutil.copyfile(ROOT / "assets/dmg/background.tiff", bg / "background.tiff")
+                    (bg / "background.tiff").chmod(0o644)
+                    (mnt / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1sim")
+                    (mnt / ".DS_Store").chmod(0o644)
+                    icon_src = source_app / "Contents/Resources/AppIcon.icns"
+                    icon_bytes = icon_src.read_bytes() if icon_src.is_file() else b"fixture-icon"
+                    (mnt / ".VolumeIcon.icns").write_bytes(icon_bytes)
+                    (mnt / ".VolumeIcon.icns").chmod(0o644)
+                    if dmg_mutator is not None:
+                        dmg_mutator(mnt)
+                return 0, "/dev/disk55\tGUID_partition_scheme\n/dev/disk55s1\tApple_HFS\t" + str(mnt) + "\n"
+            elif argv[:2] == ["/usr/bin/hdiutil", "detach"]:
+                if fail_detach:
+                    return 1, "busy"
+                return 0, ""
+            elif argv[0] == "codesign" and fail_codesign_mounted and "mounted-final-dmg" in argv[-1]:
+                raise release.packages.Error("simulated mounted codesign failure")
             return 0, "simulated"
         return native
 
@@ -475,11 +579,16 @@ class Packages(Fixture):
         helper = self.root / "signing"
         helper.mkdir()
         app = binary.parents[2]
+        (app / "Contents/Resources/AppIcon.icns").write_bytes(b"fixture-icns")
         signed_binary = binary.read_bytes() + b"simulated signature"
         binary.write_bytes(signed_binary)
         (app / "Contents/CodeResources").write_bytes(b"simulated stapled ticket")
         signed_package = {**original, "binary_sha256": release.package_id.digest(binary)}
-        report = self.signing_report(self.ctx, signed_package)
+        dmg_name = release.notarized_dmg_name(self.ctx)
+        helper_dmg = helper / dmg_name
+        helper_dmg.write_bytes(b"SIMULATED-STAPLED-ULFO-DMG")
+        dmg_rec = github.file_record(helper_dmg)
+        report = self.signing_report(self.ctx, signed_package, dmg_record=dmg_rec)
         report["pre_sign_executable_sha256"] = original["binary_sha256"]
         archive = helper / "GitTurtle-0.1.0-aarch64-apple-darwin-aaaaaaaaaaaa-notarized.zip"
         self._write_helper_zip(app, archive, binary=binary)
@@ -489,22 +598,94 @@ class Packages(Fixture):
         output = self.root / "signed-upload"
         args = types.SimpleNamespace(directory=directory, signing=helper, output=output)
         with patch.object(release, "local_identity"), \
-                patch.object(release.packages, "run", side_effect=self._simulate_ditto_native(calls)), \
+                patch.object(release.packages, "run", side_effect=self._simulate_ditto_native(calls, dmg_app=app)), \
                 patch.object(release.package_id, "probe", return_value=original["compiled_identity"]):
             release.finish_signing(args, self.ctx)
         final = output / archive.name
+        final_dmg = output / dmg_name
         self.assertNotEqual(release.package_id.digest(final), report["final_archive"]["sha256"])
+        self.assertEqual(github.file_record(final_dmg), dmg_rec)
         final_report = json.loads((output / "signing-result.json").read_bytes())
         self.assertEqual(final_report["release_archive"], github.file_record(final))
+        self.assertEqual(final_report["release_dmg"], dmg_rec)
         self.assertEqual(final_report["final_archive"], report["final_archive"])
+        self.assertEqual(Path(str(final_dmg) + ".sha256").read_text(), f"{dmg_rec['sha256']}  {dmg_name}\n")
+        dmg_manifest = json.loads(Path(str(final_dmg) + ".manifest.json").read_bytes())
+        self.assertEqual(dmg_manifest["archive"], dmg_name)
+        self.assertEqual(dmg_manifest["archive_sha256"], dmg_rec["sha256"])
+        self.assertEqual(dmg_manifest["package"]["signing"], "developer-id-notarized")
         with zipfile.ZipFile(final) as stream:
             self.assertEqual(stream.read("GitTurtle.app/Contents/MacOS/gitturtle"), signed_binary)
             self.assertEqual(stream.read("GitTurtle.app/Contents/CodeResources"), b"simulated stapled ticket")
             self.assertEqual(json.loads(stream.read("build-info.json"))["signing"], "developer-id-notarized")
             self.assertEqual(stat.S_IMODE(stream.getinfo("build-info.json").external_attr >> 16), 0o644)
-        self.assertEqual(calls[-2][0], "codesign")
-        self.assertEqual(calls[-1][:3], ["xcrun", "stapler", "validate"])
+        self.assertIn(["/usr/bin/hdiutil", "detach", "/dev/disk55", "-quiet"], calls)
         self.assertEqual(json.loads((helper / "signing-result.json").read_bytes()), report)
+
+    def test_finish_signing_rejects_missing_tampered_or_mismatched_dmg_and_detaches(self):
+        self.ctx = context((MAC,), signed=True)
+        directory, original, binary = self.package(MAC, ctx=self.ctx)
+        app = binary.parents[2]
+        (app / "Contents/Resources/AppIcon.icns").write_bytes(b"fixture-icns")
+        binary.write_bytes(binary.read_bytes() + b"simulated signature")
+        (app / "Contents/CodeResources").write_bytes(b"simulated stapled ticket")
+        signed_package = {**original, "binary_sha256": release.package_id.digest(binary)}
+        dmg_name = release.notarized_dmg_name(self.ctx)
+
+        def setup_helper(tag):
+            helper = self.root / f"signing-dmg-{tag}"
+            helper.mkdir()
+            archive = helper / "GitTurtle-0.1.0-aarch64-apple-darwin-aaaaaaaaaaaa-notarized.zip"
+            self._write_helper_zip(app, archive, binary=binary)
+            helper_dmg = helper / dmg_name
+            helper_dmg.write_bytes(b"SIMULATED-STAPLED-ULFO-DMG")
+            dmg_rec = github.file_record(helper_dmg)
+            report = self.signing_report(self.ctx, signed_package, dmg_record=dmg_rec)
+            report["pre_sign_executable_sha256"] = original["binary_sha256"]
+            report["final_archive"] = github.file_record(archive)
+            release.write_json(helper / "signing-result.json", report)
+            return helper, helper_dmg
+
+        # Missing or tampered helper DMG fails before creating output.
+        for tag in ("missing", "tampered"):
+            with self.subTest(case=tag):
+                helper, helper_dmg = setup_helper(tag)
+                if tag == "missing":
+                    helper_dmg.unlink()
+                else:
+                    helper_dmg.write_bytes(b"TAMPERED")
+                out = self.root / f"out-{tag}"
+                with patch.object(release, "local_identity"), \
+                        patch.object(release.packages, "run", side_effect=self._simulate_ditto_native([], dmg_app=app)), \
+                        patch.object(release.package_id, "probe", return_value=original["compiled_identity"]), \
+                        self.assertRaises(github.Error):
+                    release.finish_signing(types.SimpleNamespace(directory=directory, signing=helper, output=out), self.ctx)
+                self.assertFalse(out.exists())
+
+        # Mounted DMG mismatch, bad symlink, and mounted codesign failure all detach cleanly.
+        for tag, kwargs in (
+            ("inner-app-mismatch", {"dmg_mutator": lambda m: (
+                (m / "GitTurtle.app/Contents/MacOS/gitturtle").write_bytes(b"DIFFERENT"),
+                (m / "GitTurtle.app/Contents/MacOS/gitturtle").chmod(0o755),
+            )}),
+            ("disallowed-symlink", {"dmg_mutator": lambda m: (
+                (m / "Applications").unlink(),
+                os.symlink("/tmp/evil", m / "Applications"),
+            )}),
+            ("mounted-codesign-fail", {"fail_codesign_mounted": True}),
+            ("detach-fail", {"fail_detach": True}),
+        ):
+            with self.subTest(case=tag):
+                helper, _ = setup_helper(tag)
+                calls = []
+                out = self.root / f"out-{tag}"
+                with patch.object(release, "local_identity"), \
+                        patch.object(release.packages, "run", side_effect=self._simulate_ditto_native(calls, dmg_app=app, **kwargs)), \
+                        patch.object(release.package_id, "probe", return_value=original["compiled_identity"]), \
+                        self.assertRaises((github.Error, release.packages.Error)):
+                    release.finish_signing(types.SimpleNamespace(directory=directory, signing=helper, output=out), self.ctx)
+                self.assertIn(["/usr/bin/hdiutil", "detach", "/dev/disk55", "-quiet"], calls)
+                self.assertFalse((out / "receipt.json").exists())
 
     def test_finish_signing_normalizes_build_info_under_umask_077_and_rejects_appledouble(self):
         previous_umask = os.umask(0o077)
@@ -512,35 +693,44 @@ class Packages(Fixture):
         self.ctx = context((MAC,), signed=True)
         directory, original, binary = self.package(MAC, ctx=self.ctx)
         app = binary.parents[2]
+        (app / "Contents/Resources/AppIcon.icns").write_bytes(b"fixture-icns")
         signed_binary = binary.read_bytes() + b"simulated signature"
         binary.write_bytes(signed_binary)
         (app / "Contents/CodeResources").write_bytes(b"simulated stapled ticket")
         signed_package = {**original, "binary_sha256": release.package_id.digest(binary)}
-        base_report = self.signing_report(self.ctx, signed_package)
-        base_report["pre_sign_executable_sha256"] = original["binary_sha256"]
+        dmg_name = release.notarized_dmg_name(self.ctx)
 
         # Clean path keeps private staging/outputs 0700/0600 and ZIP entries 0755/0644.
         helper = self.root / "signing-clean"
         helper.mkdir(mode=0o700)
         archive = helper / "GitTurtle-0.1.0-aarch64-apple-darwin-aaaaaaaaaaaa-notarized.zip"
         self._write_helper_zip(app, archive, binary=binary)
+        helper_dmg = helper / dmg_name
+        helper_dmg.write_bytes(b"SIMULATED-STAPLED-ULFO-DMG")
+        dmg_rec = github.file_record(helper_dmg)
+        base_report = self.signing_report(self.ctx, signed_package, dmg_record=dmg_rec)
+        base_report["pre_sign_executable_sha256"] = original["binary_sha256"]
         report = {**base_report, "final_archive": github.file_record(archive)}
         release.write_json(helper / "signing-result.json", report)
         output = self.root / "signed-clean-upload"
         calls = []
         args = types.SimpleNamespace(directory=directory, signing=helper, output=output)
         with patch.object(release, "local_identity"), \
-                patch.object(release.packages, "run", side_effect=self._simulate_ditto_native(calls)), \
+                patch.object(release.packages, "run", side_effect=self._simulate_ditto_native(calls, dmg_app=app)), \
                 patch.object(release.package_id, "probe", return_value=original["compiled_identity"]):
             release.finish_signing(args, self.ctx)
-        for private_dir in (output, helper / "verified", helper / "restored-final"):
+        for private_dir in (output, helper / "verified", helper / "restored-final", helper / "mounted-final-dmg"):
             self.assertEqual(stat.S_IMODE(private_dir.lstat().st_mode), 0o700, private_dir.name)
         final = output / archive.name
+        final_dmg = output / dmg_name
         for private_file in (
             helper / "verified/build-info.json",
             final,
             Path(str(final) + ".sha256"),
             Path(str(final) + ".manifest.json"),
+            final_dmg,
+            Path(str(final_dmg) + ".sha256"),
+            Path(str(final_dmg) + ".manifest.json"),
             output / "signing-result.json",
             output / "receipt.json",
         ):
@@ -571,12 +761,14 @@ class Packages(Fixture):
                 bad_helper.mkdir(mode=0o700)
                 bad_archive = bad_helper / archive.name
                 self._write_helper_zip(app, bad_archive, binary=binary, **kwargs)
+                bad_dmg = bad_helper / dmg_name
+                bad_dmg.write_bytes(b"SIMULATED-STAPLED-ULFO-DMG")
                 bad_report = {**base_report, "final_archive": github.file_record(bad_archive)}
                 release.write_json(bad_helper / "signing-result.json", bad_report)
                 bad_output = self.root / f"signed-bad-{label}"
                 bad_args = types.SimpleNamespace(directory=directory, signing=bad_helper, output=bad_output)
                 with patch.object(release, "local_identity"), \
-                        patch.object(release.packages, "run", side_effect=self._simulate_ditto_native([])), \
+                        patch.object(release.packages, "run", side_effect=self._simulate_ditto_native([], dmg_app=app)), \
                         patch.object(release.package_id, "probe", return_value=original["compiled_identity"]), \
                         self.assertRaises((github.Error, release.package_id.PackageError)):
                     release.finish_signing(bad_args, self.ctx)
