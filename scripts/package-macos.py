@@ -116,7 +116,7 @@ def diagnostic_excerpt(text):
     return text[:head] + notice + text[-tail:]
 
 
-def run(command, *, cwd=None, timeout=120, stdout_only=False):
+def run(command, *, cwd=None, timeout=120, stdout_only=False, terminate_grace=0.0):
     """Bound tools; structured stdout keeps stderr in separate diagnostics."""
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         child = subprocess.Popen([str(item) for item in command], cwd=cwd,
@@ -144,11 +144,22 @@ def run(command, *, cwd=None, timeout=120, stdout_only=False):
                 return stdout
             return stdout + stderr
         finally:
+            previous = {sig: signal.signal(sig, signal.SIG_IGN) for sig in (signal.SIGINT, signal.SIGTERM)}
             try:
-                os.killpg(child.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            child.wait()
+                if terminate_grace > 0 and child.poll() is None:
+                    try:
+                        os.killpg(child.pid, signal.SIGTERM)
+                        child.wait(timeout=terminate_grace)
+                    except (ProcessLookupError, PermissionError, subprocess.TimeoutExpired):
+                        pass
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+                child.wait()
+            finally:
+                for sig, handler in previous.items():
+                    signal.signal(sig, handler)
 
 
 def exists(path):
@@ -267,6 +278,10 @@ def inspect_catalog(path):
 
 def archive_name(version, revision, profile):
     return f"GitTurtle-{version}-{revision[:12]}-macos-arm64-{profile}.zip"
+
+
+def dmg_archive_name(version, revision, profile):
+    return f"GitTurtle-{version}-{revision[:12]}-macos-arm64-{profile}.dmg"
 
 
 def inspect_zip(path):
@@ -409,6 +424,8 @@ def package(args, root):
         raise PackageError("--binary requires --no-build")
     if args.distribution and (args.debug or not args.archive_dir):
         raise PackageError("Distribution requires release profile and --archive-dir")
+    if getattr(args, "dmg", False) and not args.archive_dir:
+        raise PackageError("--dmg requires --archive-dir")
     revision, version, _lock, tree = identity.expectations(root, args.expected_revision, args.expected_version)
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise PackageError("macOS plist versions require three numeric components; prerelease mapping is not configured")
@@ -435,12 +452,16 @@ def package(args, root):
         old = output_snapshot(bundle, sidecar)
         archive_dir = Path(args.archive_dir).absolute() if args.archive_dir else None
         archive_paths = []
+        dmg_paths = []
         if archive_dir is not None:
             archive_dir.mkdir(parents=True, exist_ok=True)
             archive_dir = archive_dir.resolve()
             archive = archive_dir / archive_name(version, revision, profile)
             archive_paths = [archive, Path(str(archive) + ".sha256"), Path(str(archive) + ".manifest.json")]
-            if any(exists(path) for path in archive_paths):
+            if getattr(args, "dmg", False):
+                dmg_file = archive_dir / dmg_archive_name(version, revision, profile)
+                dmg_paths = [dmg_file, Path(str(dmg_file) + ".sha256"), Path(str(dmg_file) + ".manifest.json")]
+            if any(exists(path) for path in (*archive_paths, *dmg_paths)):
                 raise PackageError("Archive or archive sidecar exists; choose a new archive directory")
         tools = prerequisite_versions()
         binary = Path(args.binary).absolute() if args.binary else root / f"target/{TARGET}/{profile}/gitturtle"
@@ -587,6 +608,25 @@ def package(args, root):
             archive_info = archive_stage / archive_paths[2].name
             write_json(archive_info, identity.archive_manifest(zipped, package_info))
             outputs.update(zip(archive_paths, (zipped, checksum, archive_info)))
+            if dmg_paths:
+                dmg_python = Path(os.path.abspath(args.dmg_python)) if getattr(args, "dmg_python", None) else Path(sys.executable)
+                dmg_bg = Path(os.path.abspath(args.dmg_background)) if getattr(args, "dmg_background", None) else Path(os.path.abspath(root / "assets/dmg/background.tiff"))
+                staged_dmg = archive_stage / dmg_paths[0].name
+                run(
+                    [dmg_python, "-E", "-s", root / "scripts/release/build-dmg.py", "build",
+                     "--app", app, "--output", staged_dmg, "--background", dmg_bg,
+                     "--volume-name", "GitTurtle", "--format", "ULFO"],
+                    cwd=root,
+                    timeout=300,
+                    terminate_grace=10.0,
+                )
+                run(["codesign", "--force", "--sign", "-", "--identifier", f"{identity.APP_ID}.dmg", staged_dmg])
+                run(["codesign", "--verify", "--verbose=2", staged_dmg])
+                dmg_checksum = archive_stage / dmg_paths[1].name
+                dmg_checksum.write_text(f"{identity.digest(staged_dmg)}  {staged_dmg.name}\n")
+                dmg_info = archive_stage / dmg_paths[2].name
+                write_json(dmg_info, identity.archive_manifest(staged_dmg, package_info))
+                outputs.update(zip(dmg_paths, (staged_dmg, dmg_checksum, dmg_info)))
         publish(outputs, old, stage)
         for completed_stage in (stage, archive_stage):
             if completed_stage:
@@ -616,6 +656,9 @@ def parser():
     result.add_argument("--expected-sha256", help="SHA-256 of the executable before ad-hoc signing")
     result.add_argument("--distribution", action="store_true", help="Require clean release identity and complete notices; still ad-hoc")
     result.add_argument("--archive-dir", type=Path, help="New versioned ZIP and checksum/manifest outputs")
+    result.add_argument("--dmg", action="store_true", help="Also build a local ad-hoc ULFO .dmg preview alongside the ZIP (requires --archive-dir)")
+    result.add_argument("--dmg-python", type=Path, help="Python executable with pinned ds-store and mac-alias for --dmg")
+    result.add_argument("--dmg-background", type=Path, help="Combined 1x+2x Retina TIFF background for --dmg")
     result.add_argument("bundle", nargs="?", type=Path)
     return result
 

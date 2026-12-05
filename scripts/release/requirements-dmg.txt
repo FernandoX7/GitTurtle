@@ -1,0 +1,19 @@
+# Hash-pinned pure-Python MIT wheels from the dmgbuild project used to write
+# Finder `.DS_Store` icon-view layout and background-image alias records
+# headlessly (no AppleScript, no live Finder session, no C extensions).
+# `build-dmg.py` drives Apple's `/usr/bin/hdiutil`, `/usr/bin/ditto`, and
+# `/usr/bin/SetFile` directly and imports only `ds_store` and `mac_alias`, so
+# the wrapper `dmgbuild` wheel itself is intentionally omitted.
+#
+# Install strictly with:
+#   python3 -m pip install --isolated --disable-pip-version-check \
+#     --no-cache-dir --require-hashes --only-binary=:all: --no-deps \
+#     -r scripts/release/requirements-dmg.txt
+#
+# Requires Python >= 3.11. Licenses verified from wheel METADATA/LICENSE files:
+# - ds-store 1.3.4: MIT (Copyright (c) 2014 Alastair Houghton)
+# - mac-alias 2.2.4: MIT (Copyright (c) 2014 Alastair Houghton)
+ds-store==1.3.4 \
+    --hash=sha256:6d8ae662921846c96b03c244a92aab19a5b4fb3d9cada118fc83cace9250f049
+mac-alias==2.2.4 \
+    --hash=sha256:c20f95f75d7f966dd8ea2f84c317d4ff4abee0db9cc8a13b454891c15aa04226

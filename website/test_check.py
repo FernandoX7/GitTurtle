@@ -100,6 +100,10 @@ class PageChecks(unittest.TestCase):
             f"{REPOSITORY}/releases/tag/v0.1.0",
             f"{REPOSITORY}/releases/tag/v0.1.0-rc.1",
             f"{REPOSITORY}/releases/download/v0.1.0/GitTurtle-0.1.0-abc123def456-linux-x86_64-release.tar.gz",
+            f"{REPOSITORY}/releases/download/v0.1.0/GitTurtle-0.1.0-aarch64-apple-darwin-abc123def456-notarized.dmg",
+            f"{REPOSITORY}/releases/download/v0.1.0/GitTurtle-0.1.0-aarch64-apple-darwin-abc123def456-notarized.dmg.sha256",
+            f"{REPOSITORY}/releases/download/v0.1.0/GitTurtle-0.1.0-aarch64-apple-darwin-abc123def456-notarized.dmg.manifest.json",
+            f"{REPOSITORY}/releases/download/v0.1.0/GitTurtle-0.1.0-aarch64-apple-darwin-abc123def456-notarized.zip",
             f"{REPOSITORY}/releases/download/v0.1.0-beta.2/SHA256SUMS",
         )
         for url in allowed:

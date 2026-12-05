@@ -178,12 +178,12 @@ All repository-side prerequisites for `v0.1.0` are prepared on `main` (complete 
 
 ### Release contents and signing provenance
 
-Assembly contains the selected `.tar.gz` and/or `.zip` files, each detached
-`.sha256` and `.manifest.json`, a deterministic CycloneDX 1.5 SBOM
-(`GitTurtle-VERSION-COMMIT12-sbom.cdx.json`, generated from `Cargo.lock` and
-`Cargo.toml` by [`scripts/generate-sbom.py`](../scripts/generate-sbom.py) with
-zero external dependencies — chosen over embedding `cargo-auditable` tables so
-release binaries stay lean and CI requires no extra Rust wrapper tool),
+Assembly contains the selected `.tar.gz`, `.zip`, and (for notarized macOS)
+`.dmg` files, each detached `.sha256` and `.manifest.json`, a deterministic
+CycloneDX 1.5 SBOM (`GitTurtle-VERSION-COMMIT12-sbom.cdx.json`, generated from
+`Cargo.lock` and `Cargo.toml` by [`scripts/generate-sbom.py`](../scripts/generate-sbom.py)
+with zero external dependencies — chosen over embedding `cargo-auditable` tables
+so release binaries stay lean and CI requires no extra Rust wrapper tool),
 `SHA256SUMS`, `RELEASE_NOTES.md` and `release-manifest.json`. A Linux release
 holds two archives that differ by their target only, where `COMMIT12` is the
 first twelve characters of the source commit:
@@ -222,11 +222,17 @@ before strict signature and staple validation.
 
 The detached `macos-signing-result.json` preserves the helper's original
 `final_archive` as the stapled app ZIP **before** detached package provenance,
-and adds `release_archive` for the exact distributed ZIP. It separately records
-pre-sign, signed and post-staple executable hashes. The final package manifest
-uses `developer-id-notarized` and the actual final executable digest; source,
+adds `release_archive` for the exact distributed ZIP, and records `final_dmg` /
+`release_dmg` (identical bytes — the stapled `.dmg` is never modified after
+stapling; its `.dmg.sha256` and `.dmg.manifest.json` remain strictly detached
+alongside it). It separately records pre-sign, signed and post-staple
+executable hashes, both distinct `notarytool` submission IDs/logs (`notarization`
+for `GitTurtle.app` and `dmg_notarization` for the `ULFO` `.dmg`), the outer
+`.dmg` Developer ID signature, `dmg_background_sha256`, `dmg_detach_cleanup`,
+and `dmg_app_matches_zip: true`. The final package manifest uses
+`developer-id-notarized` and the actual final executable digest; source,
 version, target, original build input and complete notice checks still apply.
-No already signed app file is edited to insert provenance.
+No already signed app file or stapled `.dmg` is edited to insert provenance.
 
 ### Publication retries and uncertain outcomes
 
@@ -258,10 +264,10 @@ release record outside transient run storage before relying on it.
 ### Source validation for assembly and publication
 
 ```sh
-python3 -m py_compile scripts/release/identity.py scripts/release/github.py scripts/release/workflow.py
+python3 -m py_compile scripts/release/identity.py scripts/release/github.py scripts/release/workflow.py scripts/release/build-dmg.py scripts/release/render-dmg-background.py
 python3 scripts/release/workflow.py --help
 python3 -m unittest discover -s scripts/ci/tests -p 'test_release*.py'
-python3 -m unittest discover -s scripts/ci/tests -p 'test_sign_macos.py'
+python3 -m unittest scripts/ci/tests/test_build_dmg.py scripts/ci/tests/test_sign_macos.py scripts/ci/tests/test_package_macos.py
 actionlint -shellcheck='' -pyflakes='' .github/workflows/release.yml
 ```
 
@@ -283,11 +289,29 @@ Gatekeeper acceptance, a downloaded package, or native launch. The initiative's
 remains open; macOS verification is assigned to the user.
 
 [`scripts/release/sign-macos.py`](../scripts/release/sign-macos.py) owns the
-credential lifetime and the transformation of one trusted app into a signed,
-notarized and stapled ZIP. The existing local
-[`package-macos.sh`](../scripts/package-macos.sh) remains the ad-hoc development
-path. The signing helper does not build, fetch artifacts, change tags, upload
-GitHub assets or publish a release.
+credential lifetime and the transformation of one trusted app into **both**
+signed, notarized, and independently stapled Apple Silicon artifacts:
+
+- `GitTurtle-VERSION-aarch64-apple-darwin-SOURCE12-notarized.dmg` — primary
+  human drag-to-Applications installer (`ULFO` LZFSE read-only HFS+ disk image,
+  compatible with macOS 10.11+ / every Apple Silicon Mac on macOS 11+). Built
+  100% headlessly by [`scripts/release/build-dmg.py`](../scripts/release/build-dmg.py)
+  (zero AppleScript or live Finder dependency) using hash-pinned pure-Python MIT
+  `ds-store==1.3.4` and `mac-alias==2.2.4` wheels from the `dmgbuild` project
+  ([`scripts/release/requirements-dmg.txt`](../scripts/release/requirements-dmg.txt))
+  installed strictly via `pip install --isolated --disable-pip-version-check --no-cache-dir --require-hashes --only-binary=:all: --no-deps`
+  before credentials are exposed, plus `/usr/bin/hdiutil`,
+  `/usr/bin/ditto --norsrc --noextattr --noqtn --noacl`, `/usr/bin/SetFile`,
+  and the deterministic 1× + 2× Retina TIFF background in
+  [`assets/dmg/background.tiff`](../assets/dmg/README.md).
+- `GitTurtle-VERSION-aarch64-apple-darwin-SOURCE12-notarized.zip` — retained
+  application archive for scripted verification and future updater flows.
+
+The existing local [`package-macos.sh`](../scripts/package-macos.sh) remains the
+ad-hoc development path (pass `--archive-dir <dir> --dmg` with optional
+`--dmg-python` / `--dmg-background` for offline ad-hoc `.dmg` layout previews).
+The signing helper does not build, fetch artifacts, change tags, upload GitHub
+assets or publish a release.
 
 ### Integration prerequisites
 
@@ -402,40 +426,76 @@ exception only for a reproduced requirement. Apple's
 and [notarization diagnostics](https://developer.apple.com/documentation/security/resolving-common-notarization-issues)
 describe those constraints.
 
-The signing helper performs these state transitions:
+The signing helper performs these sequential state transitions (two distinct
+`notarytool` submissions with zero blind retries so **both** the outer `.dmg`
+and the inner mounted `GitTurtle.app` carry stapled tickets and remain
+byte-for-byte identical between `.dmg` and `.zip`; single-submission `.dmg`
+notarization leaves `GitTurtle.app/Contents/CodeResources` absent inside the
+read-only `.dmg`, causing `xcrun stapler validate` on the mounted or dragged
+`.app` to fail offline):
 
-1. Verify the private copy, normalize inner `.app` modes to `0755`/`0644`
-   (keeping staging parents, keychains, credentials and private outputs
-   `0700`/`0600`, and refusing unexpected execute bits), sign it, re-normalize
-   `Contents/_CodeSignature`, and verify signature, timestamp, runtime,
-   entitlements and unchanged compiled identity.
-2. Archive that signed app with `ditto --norsrc --noextattr --noqtn --noacl`
-   (omitting host AppleDouble `._*` sidecars), verify ZIP entry hygiene
-   (`0755`/`0644`, zero `._*`/`__MACOSX`), hash the exact submission, submit
-   once, and persist the submission ID before waiting.
+1. Verify the private copy (in a resolved `0700` temp root so macOS
+   `/var -> /private/var` never collides with strict symlink guards), normalize
+   inner `.app` modes to `0755`/`0644` (keeping staging parents, keychains,
+   credentials and private outputs `0700`/`0600`, and refusing unexpected
+   execute bits), sign it (`--timestamp --options runtime`, empty entitlements,
+   no `--deep`), re-normalize `Contents/_CodeSignature`, and verify signature,
+   timestamp, runtime, entitlements and unchanged compiled identity.
+2. **Submission 1 (app):** archive that signed app with
+   `ditto --norsrc --noextattr --noqtn --noacl` (omitting host AppleDouble
+   `._*` sidecars), verify ZIP entry hygiene (`0755`/`0644`, zero
+   `._*`/`__MACOSX`), hash the exact submission, materialize `AuthKey.p8` only
+   for the active `notarytool` scope (zero-overwritten and unlinked in
+   `finally`), submit once, and persist the submission ID before waiting.
 3. Wait for at most the configured 60–3600 seconds; require a matching terminal
    result and an accepted log bound to the submission ID and archive SHA-256.
    Retrieve a rejection log when the tool supplies a parsable terminal response,
    including on a nonzero wait exit. Never retry submission automatically.
-4. Staple the ticket onto the app, normalize `Contents/CodeResources` to `0644`,
-   validate the staple and strict signature, then recheck compiled identity,
-   recreate the final ZIP with `ditto --norsrc --noextattr --noqtn --noacl`,
-   and verify ZIP entry hygiene. ZIP files themselves cannot be stapled. This
-   ordering follows Apple's
-   [custom notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow).
-5. Compute the final archive digest after stapling/repacking; clean credentials
-   and keychain state before exposing the final artifact filename.
+4. Staple the ticket onto `GitTurtle.app`, normalize `Contents/CodeResources` to
+   `0644`, validate the staple and strict signature, recheck compiled identity,
+   recreate the final `.zip` with `ditto --norsrc --noextattr --noqtn --noacl`,
+   and verify ZIP entry hygiene.
+5. **Build and sign `.dmg`:** while `AuthKey.p8` is wiped from disk, invoke
+   `scripts/release/build-dmg.py` (`python3 -E -s`) to build the custom-window
+   `ULFO` `.dmg` (`660 × 400` canvas, `660 × 428` window rect, 128 px icons,
+   hidden toolbar/sidebar/statusbar/pathbar/tabview, visible root strictly
+   `{GitTurtle.app, Applications}`, `Applications -> /Applications` sole
+   symlink, hidden `.background/background.tiff`, `.DS_Store` with canonical
+   `/Volumes/GitTurtle` alias, `.VolumeIcon.icns`, normalized `0755`/`0644`
+   modes). Verify layout before signing, confirm the staged stapled app is
+   unchanged, then sign the `.dmg` with `--timestamp` and
+   `--identifier com.gitturtle.GitTurtle.dmg` (no `--deep`) and verify
+   `Format=disk image`, Team ID, authority, identifier, and secure timestamp.
+6. **Submission 2 (DMG):** submit `notarization-input.dmg` once with a fresh
+   scoped `AuthKey.p8`, persist `dmg_notarization.id` before waiting, verify the
+   accepted log matches `submitted_dmg_sha256`, staple the ticket to
+   `.final.dmg.partial`, validate the staple and DMG `codesign` signature, and
+   mount read-only in a **separate** private temp directory (outside the
+   credential workspace, with signal-guarded `hdiutil detach` + `-force`
+   fallback in `finally`) to verify exact layout, symlink allowlist, byte/mode
+   parity with the stapled `.app` in `.zip`, strict deep `.app` signature, and
+   inner `stapler validate`.
+7. Compute both final digests after stapling; wipe credentials, restore and
+   delete the temporary keychain, and clean up temp workspaces before renaming
+   the final `.dmg` and `.zip` filenames into place.
 
 A successful helper directory contains only the final
-`GitTurtle-VERSION-aarch64-apple-darwin-SOURCE12-notarized.zip`, `SHA256SUMS` and
-`signing-result.json`. The result is a detached signing record, **not** a second
-package manifest or release authorization. It distinguishes the pre-sign,
-signed and post-staple executable hashes, submitted ZIP hash and final archive
-name/size/hash, and records cleanup outcomes. Outer package/release provenance
-must be updated from these final bytes without editing the already signed app.
-The outer workflow must require `status: signed-notarized-stapled`, verify the
-final file/digest and promised platform set, and keep publication separately
-authorized. A filename containing `notarized` is insufficient.
+`GitTurtle-VERSION-aarch64-apple-darwin-SOURCE12-notarized.dmg`,
+`GitTurtle-VERSION-aarch64-apple-darwin-SOURCE12-notarized.zip`, `SHA256SUMS`
+(covering both sorted alphabetically), and `signing-result.json`. The result is
+a detached signing record, **not** a second package manifest or release
+authorization. On failure, `notarization-input.zip` and/or
+`notarization-input.dmg` may remain alongside sanitized `signing-result.json`
+(retaining any allocated submission IDs without retrying). Outer package/release
+provenance must be updated from these final bytes without editing the already
+signed app or stapled `.dmg`. The outer workflow (`workflow.py finish-signing`
+and `assemble`) requires `status: signed-notarized-stapled`, distinct app and
+DMG submission IDs/digests, `dmg_format: "ULFO"`, `dmg_staple_validation: "passed"`,
+`dmg_detach_cleanup: "passed"`, `dmg_app_matches_zip: true`, matching
+`dmg_background_sha256` against the verified checkout's
+`assets/dmg/background.tiff`, exact detached `.sha256`/`.manifest.json` sidecars
+for both `.dmg` and `.zip`, and separate release publication approval. A
+filename containing `notarized` is insufficient.
 
 ### Failure and reviewable recovery
 

@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """Sign one trusted GitTurtle app; no build, download, release or ad-hoc fallback.
 
+Produces both notarized and independently stapled Apple Silicon distribution
+artifacts using two sequential Apple notarytool submissions (so both the outer
+`.dmg` AND the inner `GitTurtle.app` carry stapled tickets and remain byte-for-
+byte identical between `.dmg` and `.zip`):
+  1. `GitTurtle-<VERSION>-aarch64-apple-darwin-<SOURCE12>-notarized.dmg`
+  2. `GitTurtle-<VERSION>-aarch64-apple-darwin-<SOURCE12>-notarized.zip`
+
 The caller owns trusted archive verification, complete notices and release
 authorization. This helper's detached result is not a package manifest or C4
 acceptance. See docs/releases.md before providing credentials.
@@ -13,6 +20,7 @@ import base64
 import binascii
 from contextlib import contextmanager
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -21,6 +29,7 @@ import re
 import secrets
 import selectors
 import shlex
+import shutil
 import signal
 import stat
 import subprocess
@@ -31,6 +40,21 @@ import uuid
 import zipfile
 import zlib
 
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+ROOT = SCRIPT_DIR.parents[1]
+BUILD_DMG_SCRIPT = SCRIPT_DIR / "build-dmg.py"
+DEFAULT_DMG_BACKGROUND = ROOT / "assets/dmg/background.tiff"
+
+
+def _load_build_dmg():
+    spec = importlib.util.spec_from_file_location("gitturtle_build_dmg", BUILD_DMG_SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+dmg_builder = _load_build_dmg()
 
 APP_ID = "com.gitturtle.GitTurtle"
 MAX_OUTPUT = 2 * 1024 * 1024
@@ -45,6 +69,9 @@ MACHO = {b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf",
 CREDENTIALS = ("GITTURTLE_SIGNING_P12_BASE64", "GITTURTLE_SIGNING_P12_PASSWORD",
                "GITTURTLE_NOTARY_KEY_BASE64", "GITTURTLE_NOTARY_KEY_ID",
                "GITTURTLE_NOTARY_ISSUER_ID")
+# Labels whose child process manages a mounted staging DMG and should receive
+# SIGTERM briefly before SIGKILL so its signal-guarded hdiutil detach can run.
+GRACEFUL_TERMINATE_LABELS = frozenset({"build-dmg"})
 
 
 class SigningError(Exception):
@@ -124,6 +151,41 @@ def validate_options(args) -> None:
     if args.output.is_relative_to(args.app):
         raise SigningError("Output cannot be inside the input app")
 
+    dmg_background = getattr(args, "dmg_background", None)
+    if dmg_background is None:
+        dmg_background = DEFAULT_DMG_BACKGROUND
+    dmg_background = Path(dmg_background)
+    if not dmg_background.is_absolute():
+        raise SigningError("DMG background TIFF must use an absolute path")
+    try:
+        dmg_builder.validate_background_tiff(dmg_background)
+    except (dmg_builder.DmgError, OSError):
+        raise SigningError("DMG background TIFF is missing, symlinked, oversized, or invalid") from None
+    args.dmg_background = Path(os.path.abspath(dmg_background))
+
+    dmg_python = getattr(args, "dmg_python", None)
+    if dmg_python is None:
+        dmg_python = Path(sys.executable)
+    dmg_python = Path(dmg_python)
+    raw_python = str(dmg_python)
+    if not dmg_python.is_absolute() or any(ch in raw_python for ch in ("\x00", "\r", "\n")):
+        raise SigningError("DMG Python executable must use a clean absolute path")
+    norm_python = Path(os.path.abspath(dmg_python))
+    if norm_python.is_relative_to(args.app):
+        raise SigningError("DMG Python executable cannot be inside the input app")
+    # Python venv bin/python3 is commonly a symlink to the base interpreter;
+    # ensure the parent hierarchy exists and the resolved target is an executable regular file.
+    try:
+        resolved_python = norm_python.resolve(strict=True)
+        mode = resolved_python.lstat().st_mode
+    except OSError:
+        raise SigningError("DMG Python executable is missing or unreadable") from None
+    if not stat.S_ISREG(mode) or not os.access(norm_python, os.X_OK):
+        raise SigningError("DMG Python executable must be an executable regular file")
+    if resolved_python.is_relative_to(args.app):
+        raise SigningError("DMG Python executable cannot resolve inside the input app")
+    args.dmg_python = norm_python
+
 
 def validate_bundle(app: Path, args) -> Path:
     """Only the current one-executable bundle is supported, never unknown code."""
@@ -134,7 +196,7 @@ def validate_bundle(app: Path, args) -> Path:
             path = Path(directory) / name
             mode = path.lstat().st_mode
             count += 1
-            if count > 30000 or not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+            if count > MAX_BUNDLE_ENTRIES or not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
                 raise SigningError("Unsupported bundle entry or excessive entry count")
             if stat.S_ISDIR(mode):
                 if path.suffix in {".app", ".framework", ".appex", ".xpc", ".bundle"}:
@@ -310,6 +372,9 @@ class Commands:
         self.env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C", "LC_ALL": "C"}
         if os.environ.get("HOME"):
             self.env["HOME"] = os.environ["HOME"]
+        dev_dir = dmg_builder._safe_developer_dir()
+        if dev_dir is not None:
+            self.env["DEVELOPER_DIR"] = dev_dir
 
     def __call__(self, label: str, argv: list[str], timeout: int = 60) -> tuple[bytes, bytes]:
         started = time.monotonic()
@@ -346,18 +411,31 @@ class Commands:
             raise SigningError(f"{label} could not complete") from None
         finally:
             if process is not None:
-                # Stop descendants on timeout/cancellation too; pipes may outlive their parent.
+                # Shield teardown (SIGTERM grace, SIGKILL, wait, and pipe closes) from a repeat signal.
+                previous_handlers = {sig: signal.signal(sig, signal.SIG_IGN) for sig in (signal.SIGINT, signal.SIGTERM)}
                 try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    raise SigningError(f"{label} could not be reaped after termination") from None
+                    if label in GRACEFUL_TERMINATE_LABELS and process.poll() is None:
+                        # Give the DMG builder's signal-guarded finally block a brief chance to detach.
+                        try:
+                            os.killpg(process.pid, signal.SIGTERM)
+                            process.wait(timeout=10)
+                        except (ProcessLookupError, PermissionError, subprocess.TimeoutExpired):
+                            pass
+                    # Stop descendants on timeout/cancellation too; pipes may outlive their parent.
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except (ProcessLookupError, PermissionError):
+                        pass
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        raise SigningError(f"{label} could not be reaped after termination") from None
+                    finally:
+                        process.stdout.close()
+                        process.stderr.close()
                 finally:
-                    process.stdout.close()
-                    process.stderr.close()
+                    for sig, handler in previous_handlers.items():
+                        signal.signal(sig, handler)
             event["elapsed_seconds"] = round(time.monotonic() - started, 3)
 
 
@@ -371,6 +449,32 @@ def cancellation_handler():
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
+
+
+def _shred_secret_file(path: Path) -> None:
+    """Best-effort zero-overwrite and unlink of a temporary decoded secret file."""
+    try:
+        info = path.lstat()
+        if stat.S_ISREG(info.st_mode) and info.st_size > 0:
+            with path.open("r+b") as stream:
+                stream.write(b"\x00" * info.st_size)
+                stream.flush()
+                os.fsync(stream.fileno())
+    except OSError:
+        pass
+    path.unlink(missing_ok=True)
+
+
+@contextmanager
+def notary_key_file(private: Path, key_bytes: bytes):
+    """Materialize AuthKey.p8 only for active notarytool commands, then wipe and unlink."""
+    key = private / "AuthKey.p8"
+    try:
+        key.write_bytes(key_bytes)
+        key.chmod(0o600)
+        yield key
+    finally:
+        _shred_secret_file(key)
 
 
 @contextmanager
@@ -395,7 +499,7 @@ def signing_keychain(command, private: Path, credentials: dict, report: dict):
         command("unlock-signing-keychain", ["/usr/bin/security", "unlock-keychain", "-p", password, str(keychain)])
         command("import-signing-identity", ["/usr/bin/security", "import", str(p12), "-k", str(keychain),
                 "-P", credentials[CREDENTIALS[1]], "-T", "/usr/bin/codesign", "-T", "/usr/bin/security"])
-        p12.unlink()
+        _shred_secret_file(p12)
         command("authorize-signing-key", ["/usr/bin/security", "set-key-partition-list", "-S", "apple-tool:,apple:",
                 "-s", "-k", password, str(keychain)])
         yield keychain
@@ -404,6 +508,7 @@ def signing_keychain(command, private: Path, credentials: dict, report: dict):
         previous_handlers = {sig: signal.signal(sig, signal.SIG_IGN) for sig in (signal.SIGINT, signal.SIGTERM)}
         errors = []
         try:
+            _shred_secret_file(p12)
             if attempted:
                 try:
                     command("restore-keychain-search-list", ["/usr/bin/security", "list-keychains", "-d", "user", "-s", *search_list], 20)
@@ -434,15 +539,20 @@ def verify_identity(command, executable: Path, args) -> dict:
     return expected
 
 
-def verify_signature(command, app: Path, args) -> dict:
-    command("verify-strict-signature", ["/usr/bin/codesign", "--verify", "--deep", "--strict", "--verbose=2", str(app)])
-    _, output = command("inspect-signature", ["/usr/bin/codesign", "--display", "--verbose=4", str(app)])
+def _parse_codesign_fields(output: bytes) -> tuple[list[str], dict[str, list[str]]]:
     lines = output.decode("utf-8", errors="replace").splitlines()
-    fields = {}
+    fields: dict[str, list[str]] = {}
     for line in lines:
         key, separator, value = line.partition("=")
         if separator:
             fields.setdefault(key, []).append(value)
+    return lines, fields
+
+
+def verify_signature(command, app: Path, args) -> dict:
+    command("verify-strict-signature", ["/usr/bin/codesign", "--verify", "--deep", "--strict", "--verbose=2", str(app)])
+    _, output = command("inspect-signature", ["/usr/bin/codesign", "--display", "--verbose=4", str(app)])
+    lines, fields = _parse_codesign_fields(output)
     if fields.get("TeamIdentifier") != [args.team_id] or fields.get("Identifier") != [APP_ID]:
         raise SigningError("Signature identity mismatch")
     authority = fields.get("Authority", [""])[0]
@@ -462,6 +572,25 @@ def verify_signature(command, app: Path, args) -> dict:
     return {"type": "Developer ID Application", "team_id": args.team_id,
             "certificate_sha1": args.identity.upper(), "hardened_runtime": True,
             "entitlements": {}, "secure_timestamp": True}
+
+
+def verify_dmg_signature(command, dmg: Path, args) -> dict:
+    """Verify the outer Developer ID signature and secure timestamp on a disk image."""
+    command("verify-dmg-signature", ["/usr/bin/codesign", "--verify", "--verbose=2", str(dmg)])
+    _, output = command("inspect-dmg-signature", ["/usr/bin/codesign", "--display", "--verbose=4", str(dmg)])
+    _lines, fields = _parse_codesign_fields(output)
+    if fields.get("Format") != ["disk image"]:
+        raise SigningError("DMG signature format mismatch")
+    if fields.get("TeamIdentifier") != [args.team_id] or fields.get("Identifier") != [f"{APP_ID}.dmg"]:
+        raise SigningError("DMG signature identity mismatch")
+    authority = fields.get("Authority", [""])[0]
+    if not authority.startswith("Developer ID Application: ") or not authority.endswith(f"({args.team_id})"):
+        raise SigningError("DMG signature is not the expected Developer ID Application")
+    timestamp = fields.get("Timestamp", [])
+    if len(timestamp) != 1 or not timestamp[0] or timestamp[0].lower() == "none":
+        raise SigningError("DMG signature lacks a secure timestamp")
+    return {"type": "Developer ID Application", "team_id": args.team_id,
+            "certificate_sha1": args.identity.upper(), "secure_timestamp": True}
 
 
 def canonical_submission_id(value) -> str:
@@ -502,6 +631,151 @@ def notary_log_summary(data: dict, identifier: str, archive_digest: str) -> dict
             "status_code": code, "issue_counts": counts, "issue_codes": sorted(codes)}
 
 
+def _notarize_once(
+    command,
+    artifact: Path,
+    artifact_digest: str,
+    authentication: list[str],
+    private: Path,
+    args,
+    report: dict,
+    *,
+    report_key: str,
+    submit_label: str,
+    wait_label: str,
+    log_label: str,
+    log_filename: str,
+) -> None:
+    """Submit one artifact once to Apple notarytool, wait once, and verify its log."""
+    try:
+        response, _ = command(
+            submit_label,
+            ["/usr/bin/xcrun", "notarytool", "submit", str(artifact), *authentication, "--output-format", "json"],
+            900,
+        )
+    except CommandFailure as error:
+        # A failed upload can still have allocated a submission ID.
+        # Preserve a valid ID without interpreting it as acceptance.
+        try:
+            identifier = submission_id(read_json(error.stdout, "notarization submission"))
+            report[report_key] = {"id": identifier, "status": "submission-uncertain"}
+            write_report(args.output, report)
+        except SigningError:
+            pass
+        raise
+    identifier = submission_id(read_json(response, "notarization submission"))
+    report[report_key] = {"id": identifier, "status": "submitted"}
+    write_report(args.output, report)
+    wait_error = None
+    try:
+        response, _ = command(
+            wait_label,
+            ["/usr/bin/xcrun", "notarytool", "wait", identifier, *authentication,
+             "--timeout", f"{args.notary_timeout_seconds}s", "--output-format", "json"],
+            args.notary_timeout_seconds + 30,
+        )
+    except CommandFailure as error:
+        # notarytool can return nonzero for a rejected submission.
+        # Read only its verified result, then retrieve the diagnostic log.
+        response = error.stdout
+        wait_error = error
+    result = read_json(response, "notarization result")
+    if submission_id(result) != identifier or result.get("status") not in {"Accepted", "Invalid", "Rejected"}:
+        raise SigningError("Notarization has no matching terminal result")
+    report[report_key]["status"] = result["status"]
+    log_path = private / log_filename
+    command(log_label, ["/usr/bin/xcrun", "notarytool", "log", identifier, *authentication, str(log_path)], 120)
+    report[report_key]["log"] = notary_log_summary(
+        read_json(regular_file(log_path, MAX_OUTPUT), "notarization log"),
+        identifier,
+        artifact_digest,
+    )
+    log = report[report_key]["log"]
+    if result["status"] != "Accepted" or log["status"] != "Accepted" or log["status_code"] != 0 or log["issue_counts"]["error"]:
+        raise SigningError("Apple notarization did not accept the submitted archive")
+    if wait_error is not None:
+        raise SigningError("Notarization wait failed despite its reported status; release output withheld")
+
+
+def _verify_mounted_dmg(
+    command,
+    dmg_path: Path,
+    *,
+    expected_app: dict[str, tuple[str, int]],
+    expected_background_sha256: str,
+    expected_volume_icon_sha256: str,
+    expected_executable_sha256: str,
+    report: dict,
+) -> None:
+    """Attach `dmg_path` read-only in its own isolated temp root, verify layout + stapled inner app, and always detach.
+
+    Keeping the mountpoint outside the credential workspace ensures a stuck
+    read-only kernel mount can never block deletion of temporary key files.
+    """
+    mount_root = Path(tempfile.mkdtemp(prefix="gitturtle-dmg-mnt-")).resolve(strict=True)
+    mountpoint = mount_root / "mnt"
+    mountpoint.mkdir(mode=0o700, exist_ok=False)
+    attached = False
+    target = str(mountpoint)
+    try:
+        stdout, _ = command(
+            "attach-final-dmg",
+            ["/usr/bin/hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen",
+             "-plist", "-mountpoint", str(mountpoint), str(dmg_path)],
+            120,
+        )
+        device = dmg_builder._parse_attach_plist(stdout)
+        target = device or str(mountpoint)
+        attached = True
+        try:
+            dmg_builder.verify_mounted_layout(
+                mountpoint,
+                expected_app=expected_app,
+                expected_background_sha256=expected_background_sha256,
+                expected_volume_icon_sha256=expected_volume_icon_sha256,
+            )
+        except (dmg_builder.DmgError, OSError):
+            # Static message avoids echoing private $TMPDIR paths or raw mounted names into reports.
+            raise SigningError("DMG layout verification failed") from None
+        mounted_app = mountpoint / "GitTurtle.app"
+        mounted_executable = mounted_app / "Contents/MacOS/gitturtle"
+        if digest(mounted_executable) != expected_executable_sha256:
+            raise SigningError("Mounted DMG executable differs from stapled app executable")
+        command(
+            "verify-mounted-app-signature",
+            ["/usr/bin/codesign", "--verify", "--deep", "--strict", "--verbose=2", str(mounted_app)],
+            120,
+        )
+        command(
+            "validate-mounted-app-ticket",
+            ["/usr/bin/xcrun", "stapler", "validate", str(mounted_app)],
+            120,
+        )
+    finally:
+        detached = True
+        if attached or os.path.ismount(mountpoint):
+            previous_handlers = {sig: signal.signal(sig, signal.SIG_IGN) for sig in (signal.SIGINT, signal.SIGTERM)}
+            detached = False
+            try:
+                try:
+                    command("detach-final-dmg", ["/usr/bin/hdiutil", "detach", target, "-quiet"], 20)
+                    detached = True
+                except SigningError:
+                    try:
+                        command("detach-final-dmg-force", ["/usr/bin/hdiutil", "detach", "-force", target, "-quiet"], 20)
+                        detached = True
+                    except SigningError:
+                        detached = False
+                report["dmg_detach_cleanup"] = "passed" if detached else "failed"
+            finally:
+                for sig, handler in previous_handlers.items():
+                    signal.signal(sig, handler)
+        if detached:
+            shutil.rmtree(mount_root, ignore_errors=True)
+        else:
+            raise SigningError("DMG detach cleanup failed; release output withheld")
+
+
 def write_report(output: Path, report: dict) -> None:
     temporary = output / ".signing-result.json.tmp"
     with temporary.open("x", encoding="utf-8") as stream:
@@ -519,20 +793,30 @@ def sign(args, command_factory=Commands, environ=None, platform=None) -> dict:
     if digest(executable) != args.executable_sha256:
         raise SigningError("Pre-sign executable digest mismatch")
     source_contents = content_snapshot(args.app)
+    expected_bg_sha = digest(args.dmg_background)
     args.output.mkdir(mode=0o700)
     report = {"schema_version": 1, "status": "failed", "commands": [],
               "source_revision": args.source, "version": args.version, "target": args.target,
               "pre_sign_executable_sha256": args.executable_sha256,
               "downloaded_package_gatekeeper_and_launch": "pending"}
     command = command_factory(report)
+    stem = f"GitTurtle-{args.version}-{args.target}-{args.source[:12]}-notarized"
     submitted = args.output / "notarization-input.zip"
+    submitted_dmg = args.output / "notarization-input.dmg"
     partial = args.output / ".final.zip.partial"
+    # Preserve the `.dmg` suffix so Apple's `xcrun stapler` recognizes
+    # `com.apple.disk-image-udif` instead of rejecting `.partial` with exit 66.
+    partial_dmg = args.output / ".final.partial.dmg"
     private = None
-    final_name = f"GitTurtle-{args.version}-{args.target}-{args.source[:12]}-notarized.zip"
+    final_name = f"{stem}.zip"
+    final_dmg_name = f"{stem}.dmg"
     final = args.output / final_name
+    final_dmg = args.output / final_dmg_name
     try:
         with tempfile.TemporaryDirectory(prefix="gitturtle-sign-") as temporary:
-            private = Path(temporary)
+            # Resolve macOS /var -> /private/var (or /tmp -> /private/tmp) on our own freshly
+            # created temp directory while keeping caller-supplied paths strictly un-resolved.
+            private = Path(temporary).resolve(strict=True)
             app = private / "GitTurtle.app"
             command("copy-trusted-app", ["/usr/bin/ditto", *DITTO_NO_METADATA, str(args.app), str(app)])
             staged_executable = validate_bundle(app, args)
@@ -542,9 +826,6 @@ def sign(args, command_factory=Commands, environ=None, platform=None) -> dict:
                 raise SigningError("Input app or copied content changed during preparation")
             normalize_bundle_modes(app)
             report["compiled_identity"] = verify_identity(command, staged_executable, args)
-            key = private / "AuthKey.p8"
-            key.write_bytes(credentials[CREDENTIALS[2]])
-            key.chmod(0o600)
             entitlements = private / "empty-entitlements.plist"
             entitlements.write_bytes(plistlib.dumps({}, fmt=plistlib.FMT_XML))
             entitlements.chmod(0o600)
@@ -570,43 +851,20 @@ def sign(args, command_factory=Commands, environ=None, platform=None) -> dict:
                 regular_file(submitted)
                 verify_archive_hygiene(submitted)
                 report["submitted_archive_sha256"] = digest(submitted)
-                authentication = ["--key", str(key), "--key-id", credentials[CREDENTIALS[3]], "--issuer", credentials[CREDENTIALS[4]]]
-                try:
-                    response, _ = command("submit-notarization", ["/usr/bin/xcrun", "notarytool", "submit", str(submitted), *authentication, "--output-format", "json"], 900)
-                except CommandFailure as error:
-                    # A failed upload can still have allocated a submission ID.
-                    # Preserve a valid ID without interpreting it as acceptance.
-                    try:
-                        identifier = submission_id(read_json(error.stdout, "notarization submission"))
-                        report["notarization"] = {"id": identifier, "status": "submission-uncertain"}
-                        write_report(args.output, report)
-                    except SigningError:
-                        pass
-                    raise
-                identifier = submission_id(read_json(response, "notarization submission"))
-                report["notarization"] = {"id": identifier, "status": "submitted"}
-                write_report(args.output, report)
-                wait_error = None
-                try:
-                    response, _ = command("wait-for-notarization", ["/usr/bin/xcrun", "notarytool", "wait", identifier, *authentication,
-                            "--timeout", f"{args.notary_timeout_seconds}s", "--output-format", "json"], args.notary_timeout_seconds + 30)
-                except CommandFailure as error:
-                    # notarytool can return nonzero for a rejected submission.
-                    # Read only its verified result, then retrieve the diagnostic log.
-                    response = error.stdout
-                    wait_error = error
-                result = read_json(response, "notarization result")
-                if submission_id(result) != identifier or result.get("status") not in {"Accepted", "Invalid", "Rejected"}:
-                    raise SigningError("Notarization has no matching terminal result")
-                report["notarization"]["status"] = result["status"]
-                log_path = private / "notary-log.json"
-                command("retrieve-notarization-log", ["/usr/bin/xcrun", "notarytool", "log", identifier, *authentication, str(log_path)], 120)
-                report["notarization"]["log"] = notary_log_summary(read_json(regular_file(log_path, MAX_OUTPUT), "notarization log"), identifier, report["submitted_archive_sha256"])
-                log = report["notarization"]["log"]
-                if result["status"] != "Accepted" or log["status"] != "Accepted" or log["status_code"] != 0 or log["issue_counts"]["error"]:
-                    raise SigningError("Apple notarization did not accept the submitted archive")
-                if wait_error is not None:
-                    raise SigningError("Notarization wait failed despite its reported status; release output withheld")
+                # Submission 1: notarize GitTurtle.app so Contents/CodeResources is stapled
+                # before packing BOTH the .zip and the .dmg (enabling independent offline
+                # stapler validation of mounted GitTurtle.app after drag-to-Applications).
+                with notary_key_file(private, credentials[CREDENTIALS[2]]) as key:
+                    authentication = ["--key", str(key), "--key-id", credentials[CREDENTIALS[3]], "--issuer", credentials[CREDENTIALS[4]]]
+                    _notarize_once(
+                        command, submitted, report["submitted_archive_sha256"], authentication,
+                        private, args, report,
+                        report_key="notarization",
+                        submit_label="submit-notarization",
+                        wait_label="wait-for-notarization",
+                        log_label="retrieve-notarization-log",
+                        log_filename="notary-log.json",
+                    )
                 command("staple-ticket", ["/usr/bin/xcrun", "stapler", "staple", str(app)], 300)
                 normalize_bundle_modes(app)
                 command("validate-stapled-ticket", ["/usr/bin/xcrun", "stapler", "validate", str(app)], 120)
@@ -620,17 +878,92 @@ def sign(args, command_factory=Commands, environ=None, platform=None) -> dict:
                 regular_file(partial)
                 verify_archive_hygiene(partial)
                 report["final_archive"] = {"name": final_name, "sha256": digest(partial), "bytes": partial.stat().st_size}
+
+                # Build custom-window ULFO .dmg containing the exact stapled GitTurtle.app
+                # while AuthKey.p8 is wiped from disk, and verify layout before Submission 2.
+                expected_dmg_app = dmg_builder.app_snapshot(app)
+                expected_icon_sha = digest(app / "Contents/Resources/AppIcon.icns")
+                command(
+                    "build-dmg",
+                    [str(args.dmg_python), "-E", "-s", str(BUILD_DMG_SCRIPT), "build",
+                     "--app", str(app), "--output", str(submitted_dmg),
+                     "--background", str(args.dmg_background),
+                     "--volume-name", dmg_builder.VOLUME_NAME,
+                     "--format", dmg_builder.DEFAULT_FORMAT],
+                    300,
+                )
+                regular_file(submitted_dmg)
+                if submitted_dmg.lstat().st_size == 0 or submitted_dmg.lstat().st_size > MAX_ARCHIVE_BYTES:
+                    raise SigningError("Built DMG is empty or exceeds size limit")
+                if dmg_builder.app_snapshot(app) != expected_dmg_app:
+                    raise SigningError("Stapled app changed while building DMG")
+                command(
+                    "sign-dmg",
+                    ["/usr/bin/codesign", "--force", "--sign", args.identity,
+                     "--identifier", f"{APP_ID}.dmg",
+                     "--keychain", str(keychain), "--timestamp", str(submitted_dmg)],
+                    180,
+                )
+                report["dmg_signature"] = verify_dmg_signature(command, submitted_dmg, args)
+                report["submitted_dmg_sha256"] = digest(submitted_dmg)
+                # Submission 2: notarize the signed ULFO .dmg container so the .dmg itself
+                # carries a stapled ticket alongside the already-stapled inner GitTurtle.app.
+                with notary_key_file(private, credentials[CREDENTIALS[2]]) as key:
+                    authentication = ["--key", str(key), "--key-id", credentials[CREDENTIALS[3]], "--issuer", credentials[CREDENTIALS[4]]]
+                    _notarize_once(
+                        command, submitted_dmg, report["submitted_dmg_sha256"], authentication,
+                        private, args, report,
+                        report_key="dmg_notarization",
+                        submit_label="submit-dmg-notarization",
+                        wait_label="wait-for-dmg-notarization",
+                        log_label="retrieve-dmg-notarization-log",
+                        log_filename="dmg-notary-log.json",
+                    )
+                shutil.copyfile(submitted_dmg, partial_dmg)
+                partial_dmg.chmod(0o600)
+                command("staple-dmg-ticket", ["/usr/bin/xcrun", "stapler", "staple", str(partial_dmg)], 300)
+                command("validate-stapled-dmg-ticket", ["/usr/bin/xcrun", "stapler", "validate", str(partial_dmg)], 120)
+                verify_dmg_signature(command, partial_dmg, args)
+                _verify_mounted_dmg(
+                    command,
+                    partial_dmg,
+                    expected_app=expected_dmg_app,
+                    expected_background_sha256=expected_bg_sha,
+                    expected_volume_icon_sha256=expected_icon_sha,
+                    expected_executable_sha256=report["post_staple_executable_sha256"],
+                    report=report,
+                )
+                regular_file(partial_dmg)
+                if partial_dmg.lstat().st_size == 0 or partial_dmg.lstat().st_size > MAX_ARCHIVE_BYTES:
+                    raise SigningError("Stapled DMG is empty or exceeds size limit")
+                report["dmg_staple_validation"] = "passed"
+                report["dmg_format"] = dmg_builder.DEFAULT_FORMAT
+                report["dmg_background_sha256"] = expected_bg_sha
+                report["dmg_app_matches_zip"] = True
+                report["final_dmg"] = {"name": final_dmg_name, "sha256": digest(partial_dmg),
+                                       "bytes": partial_dmg.stat().st_size}
         report["credential_workspace_cleanup"] = "passed"
-        # Only completed cleanup can expose the final artifact name.
+        # Only completed cleanup can expose the final artifact filenames.
         partial.rename(final)
-        (args.output / "SHA256SUMS").write_text(f"{report['final_archive']['sha256']}  {final_name}\n", encoding="utf-8")
+        partial_dmg.rename(final_dmg)
+        checksum_entries = sorted((
+            (final_dmg_name, report["final_dmg"]["sha256"]),
+            (final_name, report["final_archive"]["sha256"]),
+        ))
+        (args.output / "SHA256SUMS").write_text(
+            "".join(f"{sha}  {name}\n" for name, sha in checksum_entries),
+            encoding="utf-8",
+        )
         submitted.unlink()
+        submitted_dmg.unlink()
         report["status"] = "signed-notarized-stapled"
         write_report(args.output, report)
         return report
     except BaseException as error:
         partial.unlink(missing_ok=True)
+        partial_dmg.unlink(missing_ok=True)
         final.unlink(missing_ok=True)
+        final_dmg.unlink(missing_ok=True)
         (args.output / "SHA256SUMS").unlink(missing_ok=True)
         report["status"] = "failed"
         if private is not None:
@@ -651,6 +984,10 @@ def main() -> int:
     parser.add_argument("--identity", required=True, help="Expected Developer ID Application certificate SHA-1 fingerprint")
     parser.add_argument("--team-id", required=True)
     parser.add_argument("--notary-timeout-seconds", type=int, default=1800)
+    parser.add_argument("--dmg-python", type=Path, default=Path(sys.executable),
+                        help="Absolute path to Python executable with pinned ds-store and mac-alias")
+    parser.add_argument("--dmg-background", type=Path, default=DEFAULT_DMG_BACKGROUND,
+                        help="Absolute path to combined 1x+2x Retina TIFF DMG background")
     args = parser.parse_args()
     os.umask(0o077)
     try:
@@ -660,7 +997,7 @@ def main() -> int:
         reason = str(error) if isinstance(error, SigningError) else "Unexpected local failure"
         print(f"Signing did not complete: {reason}. Inspect signing-result.json if the new output directory was created; do not automatically resubmit or publish.", file=sys.stderr)
         return 1
-    print("Signed, notarized and stapled archive prepared. Downloaded-package Gatekeeper and native launch checks remain required.")
+    print("Signed, notarized and stapled .dmg and .zip prepared. Downloaded-package Gatekeeper and native launch checks remain required.")
     return 0
 
 

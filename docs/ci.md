@@ -1756,6 +1756,29 @@ printed `cargo-deny 0.20.2` (an amd64 binary, under the same emulation) before
 the directory was written to the `GITHUB_PATH` file. This did not run on a
 hosted runner either.
 
+### The pinned macOS `.dmg` layout wheels in Release preparation
+
+The `sign` job in [`release.yml`](../.github/workflows/release.yml) runs on
+`macos-26` (timeout `105` minutes to accommodate two sequential `notarytool`
+submissions for `GitTurtle.app` and the `ULFO` `.dmg`). **Before** any signing
+or notarization secret is exposed to a step environment, it creates an isolated
+virtual environment under `$RUNNER_TEMP/dmgbuild-venv` (after asserting Python
+`>= 3.11`) and installs two pure-Python MIT wheels (`36 kB` total, zero C
+extensions, zero `.pth` startup hooks) pinned in
+[`scripts/release/requirements-dmg.txt`](../scripts/release/requirements-dmg.txt):
+
+- `ds-store==1.3.4` (MIT, `sha256:6d8ae662921846c96b03c244a92aab19a5b4fb3d9cada118fc83cace9250f049`)
+- `mac-alias==2.2.4` (MIT, `sha256:c20f95f75d7f966dd8ea2f84c317d4ff4abee0db9cc8a13b454891c15aa04226`)
+
+Both are installed via `pip install --isolated --disable-pip-version-check --no-cache-dir --require-hashes --only-binary=:all: --no-deps`
+(no floating versions, no sdist build execution, no unpinned transitive
+dependencies, no Homebrew fetch). [`scripts/release/build-dmg.py`](../scripts/release/build-dmg.py)
+drives Apple's `/usr/bin/hdiutil`, `/usr/bin/ditto`, and `/usr/bin/SetFile`
+directly, so the wrapper `dmgbuild` wheel itself is intentionally omitted.
+[`quality.yml`](../.github/workflows/quality.yml) does not fetch these wheels
+(its macOS release leg continues to package and verify the ad-hoc `.zip` only;
+`HOSTED_UPLOAD_PLATFORMS` remains `{"linux"}`).
+
 ### Source validation evidence
 
 Validated September 15, 2026 on Linux x86_64 with Python 3.12.3, for the source

@@ -191,7 +191,7 @@ jobs:
     needs: [context, build]
     if: needs.context.outputs.macos == 'true' && inputs.macos_signing == 'notarized'
     runs-on: macos-26
-    timeout-minutes: 65
+    timeout-minutes: 105
     environment: gitturtle-macos-signing
     env:
       RELEASE_CONTEXT: ${{ needs.context.outputs.context }}
@@ -219,7 +219,16 @@ jobs:
         run: |
           umask 077
           python3 scripts/release/workflow.py signing-input --directory "$RUNNER_TEMP/release-signing-input"
-      - name: Sign exact app and require accepted notarization and stapling
+      - name: Install hash-pinned ds-store and mac-alias wheels before exposing credentials
+        run: |
+          umask 077
+          python3 -c 'import sys; print(sys.version); assert sys.version_info >= (3, 11), "Python 3.11 or newer is required"'
+          python3 -m venv "$RUNNER_TEMP/dmgbuild-venv"
+          "$RUNNER_TEMP/dmgbuild-venv/bin/python3" -m pip install \
+            --isolated --disable-pip-version-check --no-cache-dir \
+            --require-hashes --only-binary=:all: --no-deps \
+            -r scripts/release/requirements-dmg.txt
+      - name: Sign exact app and DMG and require accepted notarization and stapling
         env:
           GITTURTLE_SIGNING_P12_BASE64: ${{ secrets.GITTURTLE_SIGNING_P12_BASE64 }}
           GITTURTLE_SIGNING_P12_PASSWORD: ${{ secrets.GITTURTLE_SIGNING_P12_PASSWORD }}
@@ -236,7 +245,9 @@ jobs:
           umask 077
           python3 scripts/release/sign-macos.py --app "$SIGNING_APP" --output "$RUNNER_TEMP/release-signing" \
             --source "$RELEASE_SOURCE" --version "$RELEASE_VERSION" --target aarch64-apple-darwin \
-            --executable-sha256 "$SIGNING_INPUT_SHA256" --identity "$SIGNING_CERTIFICATE" --team-id "$SIGNING_TEAM"
+            --executable-sha256 "$SIGNING_INPUT_SHA256" --identity "$SIGNING_CERTIFICATE" --team-id "$SIGNING_TEAM" \
+            --dmg-python "$RUNNER_TEMP/dmgbuild-venv/bin/python3" \
+            --dmg-background "$GITHUB_WORKSPACE/assets/dmg/background.tiff"
       - name: Verify final signed package and create final checksums
         run: |
           umask 077

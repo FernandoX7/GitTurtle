@@ -113,9 +113,17 @@ class PackageFixtures(unittest.TestCase):
             plistlib.loads(Path(command[-1]).read_bytes())
             return ""
         if command[:2] == ["codesign", "--force"]:
-            app = Path(command[-1])
-            with (app / "Contents/MacOS/gitturtle").open("ab") as stream:
-                stream.write(b"simulated signature")
+            target = Path(command[-1])
+            if target.suffix == ".dmg":
+                with target.open("ab") as stream:
+                    stream.write(b"+adhoc-dmg-sig")
+            else:
+                with (target / "Contents/MacOS/gitturtle").open("ab") as stream:
+                    stream.write(b"simulated signature")
+            return ""
+        if any(item.endswith("build-dmg.py") for item in command):
+            out = Path(command[command.index("--output") + 1])
+            out.write_bytes(b"simulated-ulfo-dmg")
             return ""
         if command[:2] == ["codesign", "--verify"]:
             return ""
@@ -703,6 +711,41 @@ class PackageFixtures(unittest.TestCase):
         exe.chmod(0o4755)
         with self.assertRaisesRegex(package.PackageError, "special mode bits"):
             package.normalize_bundle_modes(setuid_app)
+
+    def test_dmg_flag_requires_archive_dir_and_builds_adhoc_dmg_with_sidecars(self):
+        args_no_archive = package.parser().parse_args(["--no-build", "--dmg", str(self.bundle)])
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaisesRegex(package.PackageError, "--archive-dir"):
+            package.package(args_no_archive, self.project)
+
+        outputs = self.invoke("--dmg")
+        self.assertEqual(len(outputs), 8)
+        dmg_name = package.dmg_archive_name("0.1.0", self.revision, "release")
+        dmg_path = self.archive_dir / dmg_name
+        self.assertTrue(dmg_path.is_file())
+        self.assertEqual(
+            Path(str(dmg_path) + ".sha256").read_text(),
+            f"{package.identity.digest(dmg_path)}  {dmg_name}\n",
+        )
+        dmg_manifest = json.loads(Path(str(dmg_path) + ".manifest.json").read_text())
+        self.assertEqual(dmg_manifest["archive"], dmg_name)
+        self.assertEqual(dmg_manifest["archive_sha256"], package.identity.digest(dmg_path))
+        self.assertEqual(dmg_manifest["package"]["signing"], "ad-hoc")
+        build_cmd = next(cmd for cmd in self.commands if any(item.endswith("build-dmg.py") for item in cmd))
+        self.assertIn("ULFO", build_cmd)
+        self.assertIn("-E", build_cmd)
+        self.assertIn("-s", build_cmd)
+        dmg_sign = next(cmd for cmd in self.commands if cmd[:2] == ["codesign", "--force"] and cmd[-1].endswith(".dmg"))
+        self.assertEqual(dmg_sign[dmg_sign.index("--identifier") + 1], "com.gitturtle.GitTurtle.dmg")
+
+        # Existing DMG or sidecar refuses without overwriting.
+        with self.assertRaisesRegex(package.PackageError, "Archive or archive sidecar exists"):
+            self.invoke("--dmg")
+
+    def test_dmg_build_failure_leaves_no_published_outputs(self):
+        self.fail = lambda cmd: any(item.endswith("build-dmg.py") for item in cmd)
+        with self.assertRaisesRegex(package.PackageError, "simulated Apple/tool failure"):
+            self.invoke("--dmg")
+        self.assert_no_published_output()
 
 
 class CatalogCommandTests(unittest.TestCase):
