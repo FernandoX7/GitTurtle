@@ -33772,3 +33772,18 @@ async fn sidebar_tags_and_stashes_collapse_by_default_and_expand_on_toggle_or_fi
         "sidebar search auto-expands matching tag"
     );
 }
+
+/// The navigation hint and tree name use the platform's Enter/Return key
+/// name (`shortcuts::ENTER`), matching the rest of the workspace.
+#[test]
+fn nav_copy_uses_platform_enter_key_name() {
+    let enter = crate::shortcuts::ENTER;
+    let [first, _second] = super::nav_hint_lines();
+    assert_eq!(first, format!("Arrows browse · {enter} filters or opens."));
+    let tree = super::nav_tree_label();
+    assert!(tree.contains(&format!("{enter} activates;")), "{tree}");
+    if cfg!(target_os = "macos") {
+        assert!(!first.contains("Enter"), "{first}");
+        assert!(!tree.contains("Enter"), "{tree}");
+    }
+}

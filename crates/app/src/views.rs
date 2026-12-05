@@ -1105,8 +1105,12 @@ impl GitTurtle {
                             )
                         } else {
                             mark_selected_mode(
-                                compact_control_name(button(name, "", symbol, selected), selector, name)
-                                    .tooltip(name),
+                                compact_control_name(
+                                    button(name, "", symbol, selected),
+                                    selector,
+                                    name,
+                                )
+                                .tooltip(name),
                                 selected,
                                 crate::ICON_INSET,
                                 "nav-mode-selected-bar",
@@ -1129,7 +1133,11 @@ impl GitTurtle {
                     .relative()
                     .px(crate::appearance::ui_size(crate::appearance::PANE_INSET))
                     .pb_3()
-                    .child(Input::new(&self.nav_search).aria_label(NAV_FILTER_NAME).text_size(crate::appearance::ui_text(11.)))
+                    .child(
+                        Input::new(&self.nav_search)
+                            .aria_label(NAV_FILTER_NAME)
+                            .text_size(crate::appearance::ui_text(11.)),
+                    )
                     // Painted after the field, it fits its placeholder.
                     .child(crate::workspace::placeholder_fit(
                         self.nav_search.clone(),
@@ -1138,8 +1146,8 @@ impl GitTurtle {
                         11.,
                     )),
             )
-            .child(
-                crate::native_accessibility::clips_children(div()
+            .child(crate::native_accessibility::clips_children(
+                div()
                     .id("repository-navigation")
                     .role(Role::Tree)
                     // On a marked tab, the mode's line and its way back, as
@@ -1147,50 +1155,108 @@ impl GitTurtle {
                     // worktrees unavailable", the line and the way back left
                     // on static text inside a tree with no items.
                     .aria_label(if marked {
-                        nav_unavailable_name(self.nav_mode)
+                        SharedString::from(nav_unavailable_name(self.nav_mode))
                     } else {
-                        "Branches and worktrees. Arrow keys browse; Left and Right collapse or expand; Enter activates; Shift F10 opens branch or worktree actions"
+                        SharedString::from(nav_tree_label())
                     })
                     .key_context("GitTurtleNavigation")
                     .tab_stop(true)
                     .track_focus(&self.nav_focus)
-                    .flex_1().min_h_0().relative()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
                     // Its keys browse and act on the rows it lists, none on a
                     // marked tab.
-                    .when(!marked, |tree| tree.on_action(cx.listener(|this, _: &native_accessibility::NextNavigation, window, cx| this.move_navigation(true, false, window, cx)))
-                    .on_action(cx.listener(|this, _: &native_accessibility::PreviousNavigation, window, cx| this.move_navigation(false, false, window, cx)))
-                    .on_action(cx.listener(|this, _: &native_accessibility::FirstNavigation, window, cx| this.move_navigation(false, true, window, cx)))
-                    .on_action(cx.listener(|this, _: &native_accessibility::LastNavigation, window, cx| this.move_navigation(true, true, window, cx)))
-                    .on_action(cx.listener(|this, _: &native_accessibility::ExpandNavigation, window, cx| this.expand_navigation(true, window, cx)))
-                    .on_action(cx.listener(|this, _: &native_accessibility::CollapseNavigation, window, cx| this.expand_navigation(false, window, cx)))
-                    .on_action(cx.listener(|this, _: &native_accessibility::ActivateNavigation, window, cx| { if let Some(index)=this.nav_cursor {this.activate_navigation(index, window, cx);} }))
-                    .on_action(cx.listener(|this, _: &native_accessibility::ManageNavigation, window, cx| this.manage_navigation(window, cx))))
-                    .map(|tree| if marked {
-                        // Its way back below the line, Refresh, refused at
-                        // once while a write runs, and for the whole of a
-                        // press that began refused (`way_back_key_down`);
-                        // the Refresh shortcut, unlike it, reads the
-                        // repository once even then, a passive read found
-                        // harmless (FU44-C). It says why as the
-                        // other refused controls do, dimmed with the busy
-                        // reason in its tooltip once the write looks busy, or
-                        // at once as a press is refused. It was drawn
-                        // enabled, its tooltip only its name and shortcut,
-                        // and a press did nothing. Focus goes there from a
-                        // menu the mark closed (`close_menus_for_the_mark`).
-                        static SHORTCUT: std::sync::LazyLock<SharedString> = std::sync::LazyLock::new(|| {
-                            shortcuts::label(shortcuts::ShortcutId::Refresh).into()
-                        });
-                        let refresh = crate::empty_state::action("navigation-refresh", "Refresh", "refresh")
+                    .when(!marked, |tree| {
+                        tree.on_action(cx.listener(
+                            |this, _: &native_accessibility::NextNavigation, window, cx| {
+                                this.move_navigation(true, false, window, cx)
+                            },
+                        ))
+                        .on_action(cx.listener(
+                            |this, _: &native_accessibility::PreviousNavigation, window, cx| {
+                                this.move_navigation(false, false, window, cx)
+                            },
+                        ))
+                        .on_action(cx.listener(
+                            |this, _: &native_accessibility::FirstNavigation, window, cx| {
+                                this.move_navigation(false, true, window, cx)
+                            },
+                        ))
+                        .on_action(cx.listener(
+                            |this, _: &native_accessibility::LastNavigation, window, cx| {
+                                this.move_navigation(true, true, window, cx)
+                            },
+                        ))
+                        .on_action(cx.listener(
+                            |this, _: &native_accessibility::ExpandNavigation, window, cx| {
+                                this.expand_navigation(true, window, cx)
+                            },
+                        ))
+                        .on_action(cx.listener(
+                            |this, _: &native_accessibility::CollapseNavigation, window, cx| {
+                                this.expand_navigation(false, window, cx)
+                            },
+                        ))
+                        .on_action(cx.listener(
+                            |this, _: &native_accessibility::ActivateNavigation, window, cx| {
+                                if let Some(index) = this.nav_cursor {
+                                    this.activate_navigation(index, window, cx);
+                                }
+                            },
+                        ))
+                        .on_action(cx.listener(
+                            |this, _: &native_accessibility::ManageNavigation, window, cx| {
+                                this.manage_navigation(window, cx)
+                            },
+                        ))
+                    })
+                    .map(|tree| {
+                        if marked {
+                            // Its way back below the line, Refresh, refused at
+                            // once while a write runs, and for the whole of a
+                            // press that began refused (`way_back_key_down`);
+                            // the Refresh shortcut, unlike it, reads the
+                            // repository once even then, a passive read found
+                            // harmless (FU44-C). It says why as the
+                            // other refused controls do, dimmed with the busy
+                            // reason in its tooltip once the write looks busy, or
+                            // at once as a press is refused. It was drawn
+                            // enabled, its tooltip only its name and shortcut,
+                            // and a press did nothing. Focus goes there from a
+                            // menu the mark closed (`close_menus_for_the_mark`).
+                            static SHORTCUT: std::sync::LazyLock<SharedString> =
+                                std::sync::LazyLock::new(|| {
+                                    shortcuts::label(shortcuts::ShortcutId::Refresh).into()
+                                });
+                            let refresh = crate::empty_state::action(
+                                "navigation-refresh",
+                                "Refresh",
+                                "refresh",
+                            )
                             .track_focus(&self.mark_way_back)
                             .capture_key_down(cx.listener(Self::way_back_key_down))
                             .capture_key_up(cx.listener(Self::way_back_key_up))
-                            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.way_back_pointer_down(cx)))
-                            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.way_back_pointer_up()))
-                            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.way_back_pointer_up()))
-                            .on_click(cx.listener(|this, event, window, cx| this.press_way_back(event, window, cx)));
-                        tree.child(
-                            EmptyState::new("navigation-unavailable", nav_unavailable_line(self.nav_mode))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| this.way_back_pointer_down(cx)),
+                            )
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, _| this.way_back_pointer_up()),
+                            )
+                            .on_mouse_up_out(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, _| this.way_back_pointer_up()),
+                            )
+                            .on_click(cx.listener(
+                                |this, event, window, cx| this.press_way_back(event, window, cx),
+                            ));
+                            tree.child(
+                                EmptyState::new(
+                                    "navigation-unavailable",
+                                    nav_unavailable_line(self.nav_mode),
+                                )
                                 .tooltip(crate::branch_actions::UNAVAILABLE_WAY_BACK)
                                 .action(self.refusing_with_reason(
                                     refresh,
@@ -1204,11 +1270,22 @@ impl GitTurtle {
                                     cx,
                                 ))
                                 .pane(cx),
-                        )
-                    } else {
-                        tree.child(uniform_list("navigation", self.nav_rows.len(), cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                            range.map(|i| this.render_nav_row(i, cx)).collect::<Vec<_>>()
-                        })).size_full().track_scroll(&self.nav_scroll))
+                            )
+                        } else {
+                            tree.child(
+                                uniform_list(
+                                    "navigation",
+                                    self.nav_rows.len(),
+                                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                                        range
+                                            .map(|i| this.render_nav_row(i, cx))
+                                            .collect::<Vec<_>>()
+                                    }),
+                                )
+                                .size_full()
+                                .track_scroll(&self.nav_scroll),
+                            )
+                        }
                     })
                     // Its keyboard ring on its own edge, over the rows, so
                     // none of them moves.
@@ -1218,8 +1295,8 @@ impl GitTurtle {
                     // none.
                     .children(self.nav_menu.as_ref().map(|menu| {
                         menu.render("navigation-menu-overlay", Self::dismiss_nav_menu, cx)
-                    }))),
-            )
+                    })),
+            ))
             // Each of its lines whole, or none of it: the tree's accessible
             // name keeps the keys. A marked tree takes none of them.
             .when(form.hint && !marked, |sidebar| {
@@ -9629,13 +9706,20 @@ struct StatusFit {
 
 /// The navigation's keyboard hint, line by line.
 pub(crate) fn nav_hint_lines() -> [String; 2] {
+    let enter = shortcuts::ENTER;
+    let menu = shortcuts::key_label("shift-f10");
     [
-        "Arrows browse · Enter filters or opens.".to_owned(),
-        format!(
-            "Left/Right folders · {} actions.",
-            shortcuts::key_label("shift-f10")
-        ),
+        format!("Arrows browse · {enter} filters or opens."),
+        format!("Left/Right folders · {menu} actions."),
     ]
+}
+
+/// The navigation tree's accessible name when the repository is open.
+fn nav_tree_label() -> String {
+    let enter = shortcuts::ENTER;
+    format!(
+        "Branches and worktrees. Arrow keys browse; Left and Right collapse or expand; {enter} activates; Shift F10 opens branch or worktree actions"
+    )
 }
 
 /// How the navigation lays out at the width it is drawn at, in the one
