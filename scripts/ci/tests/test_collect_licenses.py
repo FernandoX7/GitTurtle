@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -117,6 +118,30 @@ class SupplementTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("Supplemental notice checksum changed: fixture-1.0.0", result.stderr)
         self.assertFalse((self.output / "dependencies.json").exists())
+
+    def test_asset_notice_drops_executable_mode_bits(self):
+        text = b"OFL fixture notice\n"
+        asset = self.licenses / "assets/font-LICENSE.txt"
+        asset.write_bytes(text)
+        asset.chmod(0o755)
+        (self.licenses / "assets/sources.json").write_text(json.dumps([
+            dict(file="font-LICENSE.txt", sha256=hashlib.sha256(text).hexdigest()),
+        ]))
+        result = self.collect([], [])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        copied = self.output / "assets/font-LICENSE.txt"
+        self.assertEqual(copied.read_bytes(), text)
+        self.assertEqual(stat.S_IMODE(copied.lstat().st_mode) & 0o111, 0)
+
+    def test_tracked_asset_notices_are_non_executable(self):
+        assets_dir = Path(__file__).resolve().parents[3] / "docs/licenses/assets"
+        for path in sorted(assets_dir.rglob("*")):
+            if path.is_file():
+                self.assertEqual(
+                    stat.S_IMODE(path.lstat().st_mode) & 0o111,
+                    0,
+                    f"unexpected execute bit on {path.name}",
+                )
 
 
 if __name__ == "__main__":
