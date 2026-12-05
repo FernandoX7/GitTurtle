@@ -190,8 +190,17 @@ class SimulatedAppleCommands:
             self.submitted_dmg = out_dmg
         elif label == "sign-dmg":
             dmg_path = Path(argv[-1])
+            if dmg_path.suffix != ".dmg":
+                raise AssertionError(f"expected .dmg suffix for {label}: {dmg_path}")
             dmg_path.write_bytes(dmg_path.read_bytes() + b"+SIGNED")
+        elif label == "verify-dmg-signature":
+            dmg_path = Path(argv[-1])
+            if dmg_path.suffix != ".dmg":
+                raise AssertionError(f"expected .dmg suffix for {label}: {dmg_path}")
         elif label == "inspect-dmg-signature":
+            dmg_path = Path(argv[-1])
+            if dmg_path.suffix != ".dmg":
+                raise AssertionError(f"expected .dmg suffix for {label}: {dmg_path}")
             fields = {"Identifier": "com.gitturtle.GitTurtle.dmg", "Format": "disk image",
                       "TeamIdentifier": TEAM,
                       "Authority": f"Developer ID Application: Fixture ({TEAM})",
@@ -217,8 +226,17 @@ class SimulatedAppleCommands:
             Path(argv[-1]).write_text(json.dumps(data))
         elif label == "staple-dmg-ticket":
             dmg_path = Path(argv[-1])
+            if dmg_path.suffix != ".dmg":
+                raise signing.CommandFailure(label, 66, b"")
             dmg_path.write_bytes(dmg_path.read_bytes() + b"+STAPLED")
+        elif label == "validate-stapled-dmg-ticket":
+            dmg_path = Path(argv[-1])
+            if dmg_path.suffix != ".dmg":
+                raise signing.CommandFailure(label, 66, b"")
         elif label == "attach-final-dmg":
+            dmg_path = Path(argv[-1])
+            if dmg_path.suffix != ".dmg":
+                raise AssertionError(f"expected .dmg suffix for {label}: {dmg_path}")
             mnt = Path(argv[argv.index("-mountpoint") + 1])
             shutil.copytree(self.dmg_app_source, mnt / "GitTurtle.app")
             signing.normalize_bundle_modes(mnt / "GitTurtle.app")
@@ -287,7 +305,7 @@ class SigningSimulationTests(unittest.TestCase):
         self.assertFalse(list(self.args.output.glob("*-notarized.zip")))
         self.assertFalse(list(self.args.output.glob("*-notarized.dmg")))
         self.assertFalse((self.args.output / ".final.zip.partial").exists())
-        self.assertFalse((self.args.output / ".final.dmg.partial").exists())
+        self.assertFalse((self.args.output / ".final.partial.dmg").exists())
 
     def assert_cleanup(self):
         labels = [call[0] for call in self.commands.calls]
@@ -308,6 +326,9 @@ class SigningSimulationTests(unittest.TestCase):
         self.assertEqual(report["dmg_format"], "ULFO")
         self.assertEqual(report["dmg_staple_validation"], "passed")
         self.assertTrue(report["dmg_app_matches_zip"])
+        staple_calls = [call[1][-1] for call in self.commands.calls if call[0] == "staple-dmg-ticket"]
+        self.assertEqual(len(staple_calls), 1)
+        self.assertEqual(Path(staple_calls[0]).name, ".final.partial.dmg")
         self.assertEqual(report["dmg_detach_cleanup"], "passed")
         self.assertNotEqual(report["submitted_archive_sha256"], report["final_archive"]["sha256"])
         self.assertNotEqual(report["submitted_dmg_sha256"], report["final_dmg"]["sha256"])
@@ -840,8 +861,18 @@ class SigningSimulationTests(unittest.TestCase):
         shutil.rmtree(self.args.output)
 
         # If both regular and -force detach fail, final outputs are withheld.
+        real_mkdtemp = tempfile.mkdtemp
         self.behavior = {"failure": ["detach-final-dmg", "detach-final-dmg-force"]}
-        with self.assertRaisesRegex(signing.SigningError, "DMG detach cleanup failed"):
+        with (
+            patch.object(
+                tempfile,
+                "mkdtemp",
+                side_effect=lambda suffix=None, prefix=None, dir=None: real_mkdtemp(
+                    suffix=suffix, prefix=prefix, dir=self.root if dir is None else dir
+                ),
+            ),
+            self.assertRaisesRegex(signing.SigningError, "DMG detach cleanup failed"),
+        ):
             self.run_sign()
         self.assertEqual(self.report()["dmg_detach_cleanup"], "failed")
         self.assert_cleanup()

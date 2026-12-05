@@ -804,7 +804,9 @@ def sign(args, command_factory=Commands, environ=None, platform=None) -> dict:
     submitted = args.output / "notarization-input.zip"
     submitted_dmg = args.output / "notarization-input.dmg"
     partial = args.output / ".final.zip.partial"
-    partial_dmg = args.output / ".final.dmg.partial"
+    # Preserve the `.dmg` suffix so Apple's `xcrun stapler` recognizes
+    # `com.apple.disk-image-udif` instead of rejecting `.partial` with exit 66.
+    partial_dmg = args.output / ".final.partial.dmg"
     private = None
     final_name = f"{stem}.zip"
     final_dmg_name = f"{stem}.dmg"
