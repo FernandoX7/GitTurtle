@@ -1059,12 +1059,9 @@ impl GitTurtle {
             return;
         }
         let paths: Vec<_> = paths.into_iter().collect();
-        let title = format!(
-            "{} {count} selected files",
-            if staged { "Unstage" } else { "Stage" }
-        );
+        let (title, scope_sentence, action) = selection_confirm_copy(staged, count);
         let details = format!(
-            "Repository: {}\n\n{}\n\nOnly these visible selected files are included. Rename source paths are included with their destination. Other staged and working changes are preserved.",
+            "Repository: {}\n\n{}\n\n{scope_sentence} Rename source paths are included with their destination. Other staged and working changes are preserved.",
             self.path
                 .as_ref()
                 .map_or(String::new(), |p| p.display().to_string()),
@@ -1079,18 +1076,7 @@ impl GitTurtle {
         } else {
             WriteCommand::Stage { paths }
         };
-        self.confirm_git_write(
-            title,
-            details,
-            if staged {
-                "Unstage selected files"
-            } else {
-                "Stage selected files"
-            },
-            command,
-            window,
-            cx,
-        );
+        self.confirm_git_write(title, details, action, command, window, cx);
     }
     /// The selected staged and unstaged entries, which Unstage and Stage
     /// count.
@@ -1119,23 +1105,12 @@ impl GitTurtle {
         cx: &mut Context<Self>,
     ) -> Button {
         let (selected_staged, selected_unstaged) = self.selection_counts();
-        let (key, verb, icon, detail, count) = if staged {
-            (
-                "unstage-selection",
-                "Unstage",
-                "minus",
-                "Unstage the selected files",
-                selected_staged,
-            )
+        let (key, verb, icon, count) = if staged {
+            ("unstage-selection", "Unstage", "minus", selected_staged)
         } else {
-            (
-                "stage-selection",
-                "Stage",
-                "plus",
-                "Stage the selected files",
-                selected_unstaged,
-            )
+            ("stage-selection", "Stage", "plus", selected_unstaged)
         };
+        let detail = selection_action_detail(staged, count);
         let spell = self.operation_busy.is_some() || self.working_paths.pending;
         let unavailable = (spell && self.busy_shown()) || self.working_paths.error.is_some();
         let refused = spell || self.working_paths.error.is_some();
@@ -1280,6 +1255,33 @@ impl GitTurtle {
                 },
             )
             .into_any_element()
+    }
+}
+
+fn selection_confirm_copy(staged: bool, count: usize) -> (String, &'static str, &'static str) {
+    let verb = if staged { "Unstage" } else { "Stage" };
+    let counted = crate::counted(count, "selected file", "selected files");
+    let title = format!("{verb} {counted}");
+    let scope_sentence = if count == 1 {
+        "Only this visible selected file is included."
+    } else {
+        "Only these visible selected files are included."
+    };
+    let action = match (staged, count == 1) {
+        (false, true) => "Stage selected file",
+        (false, false) => "Stage selected files",
+        (true, true) => "Unstage selected file",
+        (true, false) => "Unstage selected files",
+    };
+    (title, scope_sentence, action)
+}
+
+fn selection_action_detail(staged: bool, count: usize) -> &'static str {
+    match (staged, count == 1) {
+        (false, true) => "Stage the selected file",
+        (false, false) => "Stage the selected files",
+        (true, true) => "Unstage the selected file",
+        (true, false) => "Unstage the selected files",
     }
 }
 
@@ -1531,6 +1533,62 @@ mod tests {
         assert_eq!(selection.selected.len(), 2);
         selection.retain_visible(std::slice::from_ref(&s));
         assert_eq!(selection.selected, [s].into_iter().collect());
+    }
+
+    #[test]
+    fn selection_confirm_copy_agrees_with_file_count() {
+        assert_eq!(
+            super::selection_confirm_copy(false, 1),
+            (
+                "Stage 1 selected file".to_owned(),
+                "Only this visible selected file is included.",
+                "Stage selected file",
+            )
+        );
+        assert_eq!(
+            super::selection_confirm_copy(false, 2),
+            (
+                "Stage 2 selected files".to_owned(),
+                "Only these visible selected files are included.",
+                "Stage selected files",
+            )
+        );
+        assert_eq!(
+            super::selection_confirm_copy(true, 1),
+            (
+                "Unstage 1 selected file".to_owned(),
+                "Only this visible selected file is included.",
+                "Unstage selected file",
+            )
+        );
+        assert_eq!(
+            super::selection_confirm_copy(true, 3),
+            (
+                "Unstage 3 selected files".to_owned(),
+                "Only these visible selected files are included.",
+                "Unstage selected files",
+            )
+        );
+        assert_eq!(
+            super::selection_action_detail(false, 1),
+            "Stage the selected file"
+        );
+        assert_eq!(
+            super::selection_action_detail(false, 0),
+            "Stage the selected files"
+        );
+        assert_eq!(
+            super::selection_action_detail(true, 1),
+            "Unstage the selected file"
+        );
+        assert_eq!(
+            super::selection_action_detail(true, 0),
+            "Unstage the selected files"
+        );
+        assert_eq!(
+            super::selection_action_detail(true, 2),
+            "Unstage the selected files"
+        );
     }
 }
 

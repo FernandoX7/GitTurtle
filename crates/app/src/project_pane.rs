@@ -1286,29 +1286,59 @@ impl GitTurtle {
                             })),
                     ),
             )
-            .child(
-                crate::native_accessibility::clips_children(div()
+            .child(crate::native_accessibility::clips_children(
+                div()
                     .id("project-pane-tree")
                     .role(Role::Tree)
-                    .aria_label("Projects. Arrow keys browse; Left and Right collapse or expand a group; Enter opens a project; Shift F10 opens project or group actions")
+                    .aria_label(project_tree_label())
                     .key_context("GitTurtleNavigation")
                     .tab_stop(true)
                     .track_focus(&self.project_pane.focus)
                     .flex_1()
                     .min_h_0()
                     .relative()
-                    .on_action(cx.listener(|this, _: &native_accessibility::NextNavigation, window, cx| this.move_project_cursor(true, false, window, cx)))
-                    .on_action(cx.listener(|this, _: &native_accessibility::PreviousNavigation, window, cx| this.move_project_cursor(false, false, window, cx)))
-                    .on_action(cx.listener(|this, _: &native_accessibility::FirstNavigation, window, cx| this.move_project_cursor(false, true, window, cx)))
-                    .on_action(cx.listener(|this, _: &native_accessibility::LastNavigation, window, cx| this.move_project_cursor(true, true, window, cx)))
-                    .on_action(cx.listener(|this, _: &native_accessibility::ExpandNavigation, window, cx| this.expand_project_row(true, window, cx)))
-                    .on_action(cx.listener(|this, _: &native_accessibility::CollapseNavigation, window, cx| this.expand_project_row(false, window, cx)))
-                    .on_action(cx.listener(|this, _: &native_accessibility::ActivateNavigation, window, cx| {
-                        if let Some(index) = this.project_pane.cursor {
-                            this.activate_project_row(index, window, cx);
-                        }
-                    }))
-                    .on_action(cx.listener(|this, _: &native_accessibility::ManageNavigation, window, cx| this.manage_project_row(window, cx)))
+                    .on_action(cx.listener(
+                        |this, _: &native_accessibility::NextNavigation, window, cx| {
+                            this.move_project_cursor(true, false, window, cx)
+                        },
+                    ))
+                    .on_action(cx.listener(
+                        |this, _: &native_accessibility::PreviousNavigation, window, cx| {
+                            this.move_project_cursor(false, false, window, cx)
+                        },
+                    ))
+                    .on_action(cx.listener(
+                        |this, _: &native_accessibility::FirstNavigation, window, cx| {
+                            this.move_project_cursor(false, true, window, cx)
+                        },
+                    ))
+                    .on_action(cx.listener(
+                        |this, _: &native_accessibility::LastNavigation, window, cx| {
+                            this.move_project_cursor(true, true, window, cx)
+                        },
+                    ))
+                    .on_action(cx.listener(
+                        |this, _: &native_accessibility::ExpandNavigation, window, cx| {
+                            this.expand_project_row(true, window, cx)
+                        },
+                    ))
+                    .on_action(cx.listener(
+                        |this, _: &native_accessibility::CollapseNavigation, window, cx| {
+                            this.expand_project_row(false, window, cx)
+                        },
+                    ))
+                    .on_action(cx.listener(
+                        |this, _: &native_accessibility::ActivateNavigation, window, cx| {
+                            if let Some(index) = this.project_pane.cursor {
+                                this.activate_project_row(index, window, cx);
+                            }
+                        },
+                    ))
+                    .on_action(cx.listener(
+                        |this, _: &native_accessibility::ManageNavigation, window, cx| {
+                            this.manage_project_row(window, cx)
+                        },
+                    ))
                     .child(if rows.is_empty() {
                         div()
                             .size_full()
@@ -1352,50 +1382,55 @@ impl GitTurtle {
                     })
                     // Its keyboard ring on its own edge, over the rows, so
                     // none of them moves.
-                    .children(self.focus_ring.edge(&self.project_pane.focus, rgb(colors.accent)))
-                    .children(self.render_keyboard_menu(cx))),
-            )
+                    .children(
+                        self.focus_ring
+                            .edge(&self.project_pane.focus, rgb(colors.accent)),
+                    )
+                    .children(self.render_keyboard_menu(cx)),
+            ))
             .children(self.project_pane.error.as_ref().map(|error| {
-                native_accessibility::recorded(div()
-                    .id("project-pane-error")
-                    .debug_selector(|| "project-pane-error".into())
-                    .alert(error.clone())
-                    .flex_shrink_0()
-                    .px_3()
-                    .py_2()
-                    .border_t_1()
-                    .border_color(rgb(colors.border))
-                    .bg(rgb(colors.removed_background))
-                    .text_color(rgb(colors.removed))
-                    .text_size(crate::appearance::ui_text(11.))
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(div().line_height(relative(1.4)).child(error.clone()))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                button("retry-project-list-save", "Retry", "", false)
-                                    .h(crate::appearance::ui_size(22.))
-                                    .text_size(crate::appearance::ui_text(11.))
-                                    .tooltip("Save the project list again")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.retry_project_library_save(window, cx)
-                                    })),
-                            )
-                            .child(
-                                button("dismiss-project-pane-error", "Dismiss", "", false)
-                                    .h(crate::appearance::ui_size(22.))
-                                    .text_size(crate::appearance::ui_text(11.))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.project_pane.error = None;
-                                        cx.notify();
-                                    })),
-                            ),
-                    ))
+                native_accessibility::recorded(
+                    div()
+                        .id("project-pane-error")
+                        .debug_selector(|| "project-pane-error".into())
+                        .alert(error.clone())
+                        .flex_shrink_0()
+                        .px_3()
+                        .py_2()
+                        .border_t_1()
+                        .border_color(rgb(colors.border))
+                        .bg(rgb(colors.removed_background))
+                        .text_color(rgb(colors.removed))
+                        .text_size(crate::appearance::ui_text(11.))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(div().line_height(relative(1.4)).child(error.clone()))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    button("retry-project-list-save", "Retry", "", false)
+                                        .h(crate::appearance::ui_size(22.))
+                                        .text_size(crate::appearance::ui_text(11.))
+                                        .tooltip("Save the project list again")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.retry_project_library_save(window, cx)
+                                        })),
+                                )
+                                .child(
+                                    button("dismiss-project-pane-error", "Dismiss", "", false)
+                                        .h(crate::appearance::ui_size(22.))
+                                        .text_size(crate::appearance::ui_text(11.))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.project_pane.error = None;
+                                            cx.notify();
+                                        })),
+                                ),
+                        ),
+                )
             }))
             .into_any_element()
     }
@@ -1954,6 +1989,13 @@ impl Render for GroupForm {
     }
 }
 
+fn project_tree_label() -> String {
+    let enter = crate::shortcuts::ENTER;
+    format!(
+        "Projects. Arrow keys browse; Left and Right collapse or expand a group; {enter} opens a project; Shift F10 opens project or group actions"
+    )
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -2110,5 +2152,18 @@ mod recent_save_tests {
         cx: &mut TestAppContext,
     ) {
         a_removal_since_the_refusal_stands(true, cx).await;
+    }
+
+    #[test]
+    fn project_tree_label_uses_platform_enter_key_name() {
+        let enter = crate::shortcuts::ENTER;
+        let label = super::project_tree_label();
+        assert!(
+            label.contains(&format!("{enter} opens a project;")),
+            "{label}"
+        );
+        if cfg!(target_os = "macos") {
+            assert!(!label.contains("Enter"), "{label}");
+        }
     }
 }
