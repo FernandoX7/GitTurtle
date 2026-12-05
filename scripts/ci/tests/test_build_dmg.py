@@ -70,6 +70,15 @@ class DmgLayoutAndPinTests(unittest.TestCase):
         )
         self.assertEqual(actual, expected)
 
+    def test_mounted_app_with_finderinfo_xattr_is_rejected(self):
+        mount = self.root / "mnt-xattr"
+        _make_valid_mount(mount)
+        with patch.object(dmg, "_list_xattrs_nofollow", return_value={"com.apple.FinderInfo"}):
+            with self.assertRaisesRegex(dmg.DmgError, "disallowed xattrs"):
+                dmg.verify_mounted_layout(mount)
+        with patch.object(dmg, "_list_xattrs_nofollow", return_value={"com.apple.provenance"}):
+            dmg.verify_mounted_layout(mount)
+
     def test_disallowed_symlinks_and_unexpected_entries_fail_closed(self):
         cases = (
             ("wrong-symlink-target", lambda m: (

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+import ctypes
 import hashlib
 import os
 from pathlib import Path
@@ -79,6 +80,39 @@ class DmgError(ValueError):
 
 class DmgCancelled(DmgError):
     """Raised on SIGINT/SIGTERM so signal-guarded cleanup executes deterministically."""
+
+
+FORBIDDEN_APP_XATTRS = frozenset({
+    "com.apple.FinderInfo",
+    "com.apple.ResourceFork",
+    "com.apple.quarantine",
+})
+
+
+def _list_xattrs_nofollow(path: Path) -> set[str]:
+    """Return extended attribute names on `path` without following symlinks."""
+    if hasattr(os, "listxattr"):
+        try:
+            return set(os.listxattr(path, follow_symlinks=False))
+        except OSError:
+            return set()
+    if sys.platform == "darwin":
+        try:
+            libc = ctypes.CDLL(None)
+            libc.listxattr.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int)
+            libc.listxattr.restype = ctypes.c_ssize_t
+            raw_path = os.fsencode(path)
+            size = libc.listxattr(raw_path, None, 0, 1)  # XATTR_NOFOLLOW = 1
+            if size <= 0 or size > 65536:
+                return set()
+            buf = ctypes.create_string_buffer(size)
+            got = libc.listxattr(raw_path, buf, size, 1)
+            if got <= 0:
+                return set()
+            return {name.decode("utf-8", errors="replace") for name in buf.raw[:got].split(b"\x00") if name}
+        except OSError:
+            return set()
+    return set()
 
 
 def _chmod_nofollow(path: Path, mode: int) -> None:
@@ -387,6 +421,12 @@ def verify_mounted_layout(
         raise DmgError("DMG .VolumeIcon.icns is missing, non-regular, mis-permissioned, or oversized")
 
     app = mountpoint / "GitTurtle.app"
+    # Apple QA1940: FinderInfo / ResourceFork detritus on a signed .app breaks
+    # `codesign --verify --deep --strict` and Apple notarization (e.g. SetFile -a E).
+    # Note: macOS kernel `com.apple.provenance` is expected and permitted by codesign.
+    forbidden_xattrs = _list_xattrs_nofollow(app) & FORBIDDEN_APP_XATTRS
+    if forbidden_xattrs:
+        raise DmgError(f"Mounted GitTurtle.app carries disallowed xattrs: {sorted(forbidden_xattrs)}")
     mounted_snapshot = app_snapshot(app)
     verify_app_modes(app)
     app_icon = app / "Contents/Resources/AppIcon.icns"
@@ -562,8 +602,10 @@ def build_dmg(
             if os.chmod in os.supports_follow_symlinks:
                 os.chmod(apps_link, 0o755, follow_symlinks=False)
 
-            # Hide .app extension in Finder for native polish and mark metadata invisible.
-            _run_checked(runner, ["/usr/bin/SetFile", "-a", "E", str(staged_app)], label="setfile-hide-ext", timeout=30)
+            # Mark hidden metadata invisible. Never run `SetFile -a E` on GitTurtle.app:
+            # that writes `com.apple.FinderInfo` onto the signed bundle, failing strict
+            # `codesign --verify --deep --strict` (Apple QA1940). Finder hides `.app`
+            # bundle extensions automatically without FinderInfo xattrs.
             _run_checked(
                 runner,
                 ["/usr/bin/SetFile", "-a", "V", str(bg_dir), str(vol_icon)],

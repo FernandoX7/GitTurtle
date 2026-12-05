@@ -25,7 +25,7 @@ The artwork therefore pairs GitTurtle's **Braden** (`Daylight`) light surface to
 
 ## Geometry (`660 × 400` logical pt; `660 × 428` window rect incl. 28 pt titlebar)
 
-- `GitTurtle.app` icon (`128 px`, hidden `.app` extension): `(180, 166)`
+- `GitTurtle.app` icon (`128 px`; no `com.apple.FinderInfo` xattr so `codesign --verify --deep --strict` passes): `(180, 166)`
 - `Applications` symlink (`128 px`, target `/Applications`): `(480, 166)`
 - Transfer arrow badge center: `(330, 166)`
 - Bottom cue capsule center: `(330, 308)` (`30 pt` height, `12.5 pt` text)
