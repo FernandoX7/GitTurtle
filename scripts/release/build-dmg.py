@@ -401,7 +401,7 @@ def verify_mounted_layout(
     bg_info = bg_file.lstat()
     if (not stat.S_ISREG(bg_info.st_mode) or stat.S_IMODE(bg_info.st_mode) != 0o644
             or bg_info.st_size == 0 or bg_info.st_size > MAX_BACKGROUND_BYTES):
-        raise DmgError("DMG background TIFF is missing, non-regular, mis-permissioned, or oversized")
+        raise DmgError("DMG background TIFF is missing, non-regular, has unexpected mode, or is oversized")
     with bg_file.open("rb") as stream:
         if stream.read(4) not in TIFF_MAGIC:
             raise DmgError("DMG background file is not a valid TIFF image")
@@ -412,13 +412,13 @@ def verify_mounted_layout(
     ds_info = ds_store_file.lstat()
     if (not stat.S_ISREG(ds_info.st_mode) or stat.S_IMODE(ds_info.st_mode) != 0o644
             or ds_info.st_size == 0 or ds_info.st_size > MAX_DS_STORE_BYTES):
-        raise DmgError("DMG .DS_Store is missing, non-regular, mis-permissioned, or oversized")
+        raise DmgError("DMG .DS_Store is missing, non-regular, has unexpected mode, or is oversized")
 
     vol_icon = mountpoint / ".VolumeIcon.icns"
     vol_info = vol_icon.lstat()
     if (not stat.S_ISREG(vol_info.st_mode) or stat.S_IMODE(vol_info.st_mode) != 0o644
             or vol_info.st_size == 0 or vol_info.st_size > MAX_VOLUME_ICON_BYTES):
-        raise DmgError("DMG .VolumeIcon.icns is missing, non-regular, mis-permissioned, or oversized")
+        raise DmgError("DMG .VolumeIcon.icns is missing, non-regular, has unexpected mode, or is oversized")
 
     app = mountpoint / "GitTurtle.app"
     # Apple QA1940: FinderInfo / ResourceFork detritus on a signed .app breaks

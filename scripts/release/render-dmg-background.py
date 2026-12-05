@@ -26,6 +26,7 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -293,6 +294,52 @@ def verify_font(font_path: Path) -> None:
         raise RuntimeError(f"Unexpected font SHA-256: expected {FONT_SHA256}, got {actual}")
 
 
+def _scrub_tiff_image_descriptions(data: bytes) -> bytes:
+    """Replace `@` with `-` in TIFF IFD `ImageDescription` tags (tag 270).
+
+    `tiffutil -cathidpicheck` requires a `@2x` input filename to stamp the 2x
+    directory at 144 DPI, then copies that basename (`background@2x.png`) into
+    `ImageDescription`, which looks like an email address to image-metadata
+    privacy scanners. Rewriting `@` -> `-` in-place preserves exact byte length,
+    offsets, DPI tags, ICC profiles, and pixel strips.
+    """
+    if len(data) < 8:
+        raise RuntimeError("TIFF output is truncated")
+    if data[:4] == b"II*\x00":
+        endian = "<"
+    elif data[:4] == b"MM\x00*":
+        endian = ">"
+    else:
+        raise RuntimeError("tiffutil did not emit a valid TIFF image")
+    buf = bytearray(data)
+    (ifd_offset,) = struct.unpack_from(f"{endian}I", buf, 4)
+    seen: set[int] = set()
+    while ifd_offset != 0:
+        if ifd_offset in seen or ifd_offset + 2 > len(buf):
+            raise RuntimeError("Invalid TIFF IFD chain")
+        seen.add(ifd_offset)
+        (entry_count,) = struct.unpack_from(f"{endian}H", buf, ifd_offset)
+        entries_end = ifd_offset + 2 + entry_count * 12
+        if entries_end + 4 > len(buf):
+            raise RuntimeError("Truncated TIFF IFD entries")
+        for idx in range(entry_count):
+            pos = ifd_offset + 2 + idx * 12
+            tag, field_type, count, value_offset = struct.unpack_from(
+                f"{endian}HHII", buf, pos
+            )
+            if tag == 270 and field_type == 2 and count > 0:
+                if count <= 4:
+                    span = bytes(buf[pos + 8 : pos + 8 + count]).replace(b"@", b"-")
+                    buf[pos + 8 : pos + 8 + count] = span
+                else:
+                    if value_offset + count > len(buf):
+                        raise RuntimeError("Invalid TIFF ImageDescription offset")
+                    span = bytes(buf[value_offset : value_offset + count]).replace(b"@", b"-")
+                    buf[value_offset : value_offset + count] = span
+        (ifd_offset,) = struct.unpack_from(f"{endian}I", buf, entries_end)
+    return bytes(buf)
+
+
 def render_tiff(output: Path, *, png_dir: Path | None = None) -> str:
     if sys.platform != "darwin":
         raise RuntimeError("Rendering the macOS DMG TIFF background requires macOS")
@@ -307,6 +354,8 @@ def render_tiff(output: Path, *, png_dir: Path | None = None) -> str:
             check=True,
             timeout=120,
         )
+        # Keep `@2x` so `tiffutil -cathidpicheck` tags the 2x representation at 144 DPI;
+        # `_scrub_tiff_image_descriptions` cleans `ImageDescription` in place afterward.
         png1 = tmp / "background.png"
         png2 = tmp / "background@2x.png"
         for scale, path in ((1, png1), (2, png2)):
@@ -326,9 +375,15 @@ def render_tiff(output: Path, *, png_dir: Path | None = None) -> str:
             check=True,
             timeout=60,
         )
-        header = combined.read_bytes()[:4]
-        if header not in (b"II*\x00", b"MM\x00*"):
-            raise RuntimeError("tiffutil did not emit a valid TIFF image")
+        scrubbed = _scrub_tiff_image_descriptions(combined.read_bytes())
+        combined.write_bytes(scrubbed)
+        info = subprocess.check_output(
+            ["/usr/bin/tiffutil", "-info", str(combined)],
+            text=True,
+            timeout=30,
+        )
+        if "Resolution: 72, 72" not in info or "Resolution: 144, 144" not in info:
+            raise RuntimeError("Rendered TIFF is missing expected 72/144 DPI HiDPI representations")
         output.parent.mkdir(parents=True, exist_ok=True)
         staged = None
         try:
@@ -338,8 +393,7 @@ def render_tiff(output: Path, *, png_dir: Path | None = None) -> str:
                 delete=False,
             ) as handle:
                 staged = Path(handle.name)
-                with combined.open("rb") as src:
-                    shutil.copyfileobj(src, handle)
+                handle.write(scrubbed)
             staged.chmod(0o644)
             staged.replace(output)
             staged = None
