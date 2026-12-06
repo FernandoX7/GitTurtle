@@ -58,3 +58,5 @@ unparseable = "unparseable"
 flate = "flate"
 # Makefile file extension (.mak).
 mak = "mak"
+# Yuta Mori's sais / sais-lite suffix-array notice embedded verbatim in Sparkle's LICENSE.
+sais = "sais"

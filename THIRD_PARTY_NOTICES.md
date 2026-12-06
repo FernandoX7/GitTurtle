@@ -69,6 +69,18 @@ decode both formats with ImageIO.
   converts an AVIF's or JPEG 2000's embedded RGB ICC profile to sRGB. It
   already reached every build through `image`, with the same features; on these
   Linux targets the confined image helper calls it directly.
+- Apple Silicon macOS (`aarch64-apple-darwin`) application bundles embed
+  [Sparkle](https://github.com/sparkle-project/Sparkle) `2.10.1`
+  (`Sparkle-2.10.1.tar.xz`, tag commit `ab7d71291238df6e0492143b120c9b696a35f603`,
+  SHA-256 `1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27`)
+  with unused sandbox `XPCServices/` and development headers stripped. Sparkle
+  is distributed under the MIT license and includes external permissive notices
+  for `bsdiff 4.3` (BSD-2-Clause), Yuta Mori's `sais-lite` 2010/08/07 (MIT),
+  `orlp/ed25519` (Zlib), and `SUSignatureVerifier.m` (BSD-2-Clause). The full
+  verbatim upstream notice text is preserved in
+  [docs/licenses/assets/sparkle-LICENSE](docs/licenses/assets/sparkle-LICENSE)
+  (SHA-256 `389a4e4e9a32f059775b13a06e25a591445ba229d2838d26dd3e7c0c45127cfe`).
+  Linux packages do not embed Sparkle.
 
 Some published crates omit their license files. [Supplemental notices](docs/licenses/README.md)
 preserve inspected upstream texts with immutable source URLs and hashes. With
