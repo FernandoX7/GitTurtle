@@ -1779,6 +1779,32 @@ directly, so the wrapper `dmgbuild` wheel itself is intentionally omitted.
 (its macOS release leg continues to package and verify the ad-hoc `.zip` only;
 `HOSTED_UPLOAD_PLATFORMS` remains `{"linux"}`).
 
+### Pinned Sparkle `2.10.1` and `minisign 2.0.0` downloads
+
+- **`Rust release · macos-26`** in [`quality.yml`](../.github/workflows/quality.yml)
+  (and the macOS `build` leg of [`release.yml`](../.github/workflows/release.yml))
+  fetches and SHA-256-verifies `Sparkle-2.10.1.tar.xz` (`16,346,336` B,
+  `sha256:1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27`) via
+  [`scripts/release/macos_bundle.py`](../scripts/release/macos_bundle.py)
+  `fetch-sparkle` and exports `GITTURTLE_SPARKLE_ARCHIVE` before packaging.
+  No Sparkle or Linux update-signing secrets are exposed to PRs or `quality.yml`.
+- **Optional update-signing jobs in `release.yml`** (`sign_updates: true`, with
+  `release_summary` hashed into `approval_sha256`) run in two separate
+  protected environments isolated from `gitturtle-macos-signing`:
+  - `sign-sparkle` (`environment: gitturtle-sparkle-signing`, `macos-26`, strictly
+    after `sign` appends `build-info.json`): extracts `bin/sign_update` from the
+    pinned `Sparkle-2.10.1.tar.xz` archive, signs the final post-staple `.zip`,
+    CSP-hardened HTML notes, and `appcast.xml`, and self-verifies without secrets
+    in `workflow.py finish-sparkle-signing`.
+  - `sign-linux-updates` (`environment: gitturtle-linux-signing`, `ubuntu-24.04`):
+    downloads and SHA-256-verifies `minisign-2.0.0-linux.tar.gz` (`364,119` B,
+    `sha256:4bd0249e44dd9859f90da0b01eff8b837b34f3986bc77db35310ad370790e14f`),
+    signs `linux.json` and both `.tar.gz` archives with `-S -H` (prehashed `ED`),
+    and self-verifies without secrets in `workflow.py finish-linux-signing`.
+  - `assemble` re-verifies all update-feed signatures against the final archives
+    and hashes the feed files and detached `.minisig` files into `SHA256SUMS` and
+    `release-manifest.json` so SLSA provenance covers them.
+
 ### Source validation evidence
 
 Validated September 15, 2026 on Linux x86_64 with Python 3.12.3, for the source
