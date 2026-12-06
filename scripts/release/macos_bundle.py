@@ -10,9 +10,12 @@ there is a single authoritative policy with zero drift:
 - `scripts/release/workflow.py`
 
 Every symlink check uses `lstat()` + `os.readlink()` (on disk) or exact UTF-8
-entry payload byte equality (`zipped.read(entry)`, inside ZIPs) and never calls
-`chmod` on a symlink. All Sparkle `2.10.1` constants below were audited directly
-against the SHA-256-verified `Sparkle-2.10.1.tar.xz` release archive.
+entry payload byte equality (`zipped.read(entry)`, inside ZIPs) and never
+follows a symlink with `chmod` (normalizing symlink inode mode to `0o755` only
+via `follow_symlinks=False` when supported, so `umask 077` builds on macOS do
+not pack `0o120700` framework symlinks). All Sparkle `2.10.1` constants below
+were audited directly against the SHA-256-verified `Sparkle-2.10.1.tar.xz`
+release archive.
 """
 from __future__ import annotations
 
@@ -251,6 +254,15 @@ def chmod_nofollow(path: Path, mode: int) -> None:
         os.chmod(path, mode)
 
 
+def normalize_symlink_mode(path: Path, mode: int = 0o755) -> None:
+    """Normalize a symlink inode's own mode via `lchmod` without ever following the target."""
+    info = path.lstat()
+    if not stat.S_ISLNK(info.st_mode):
+        return
+    if os.chmod in os.supports_follow_symlinks:
+        os.chmod(path, mode, follow_symlinks=False)
+
+
 def has_sparkle(app: Path) -> bool:
     return os.path.lexists(app / "Contents/Frameworks")
 
@@ -308,7 +320,7 @@ def normalize_app_modes(
     max_entries: int = MAX_BUNDLE_ENTRIES,
     require_sparkle: bool = False,
 ) -> None:
-    """Set `0755`/`0644` modes inside `GitTurtle.app`, skipping allowlisted symlinks."""
+    """Set `0755`/`0644` modes inside `GitTurtle.app` and normalize allowlisted symlink modes without following targets."""
     root_info = app.lstat()
     if not stat.S_ISDIR(root_info.st_mode):
         raise error_cls("Expected a regular app directory")
@@ -334,6 +346,7 @@ def normalize_app_modes(
                 raise error_cls("Bundle exceeds entry limit")
             if stat.S_ISLNK(info.st_mode):
                 _check_allowed_symlink(rel, os.readlink(path), error_cls)
+                normalize_symlink_mode(path, 0o755)
                 seen_symlinks.add(rel)
             elif stat.S_ISDIR(info.st_mode):
                 if path.suffix.lower() in NESTED_BUNDLE_SUFFIXES:
@@ -1115,6 +1128,7 @@ def stage_sparkle_framework(
             if os.path.lexists(link_path):
                 raise error_cls(f"Sparkle symlink collides with extracted entry: {rel_in_app}")
             os.symlink(link_target, link_path)
+            normalize_symlink_mode(link_path, 0o755)
 
         # Thin universal Mach-O binaries strictly to arm64 (Apple Silicon only).
         run_lipo = lipo_runner or _default_lipo_runner

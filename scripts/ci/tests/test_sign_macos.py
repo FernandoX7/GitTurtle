@@ -85,7 +85,7 @@ def _zip_app_with_symlinks(app: Path, output: Path, overrides: dict, extra_entri
                 if stat.S_ISLNK(st.st_mode):
                     info = zipfile.ZipInfo(rel)
                     info.create_system = 3
-                    info.external_attr = overrides.get(rel, stat.S_IFLNK | 0o755) << 16
+                    info.external_attr = overrides.get(rel, stat.S_IFLNK | stat.S_IMODE(st.st_mode)) << 16
                     archive.writestr(info, os.readlink(path).encode("utf-8"))
                 elif stat.S_ISDIR(st.st_mode):
                     dname = rel + "/"
@@ -805,6 +805,8 @@ class SigningSimulationTests(unittest.TestCase):
                 rel = path.relative_to(self.app).as_posix()
                 st = path.lstat()
                 if stat.S_ISLNK(st.st_mode):
+                    if os.chmod in os.supports_follow_symlinks:
+                        os.chmod(path, 0o700, follow_symlinks=False)
                     original_modes[rel] = ("symlink", os.readlink(path))
                 elif stat.S_ISDIR(st.st_mode):
                     path.chmod(0o700)
@@ -913,6 +915,7 @@ class SigningSimulationTests(unittest.TestCase):
                 ("inline-appledouble", {"extra_zip_entries": {stage: [("GitTurtle.app/Contents/._Info.plist", stat.S_IFREG | 0o644, b"ad")]}}),
                 ("private-dir", {"override_zip_modes": {stage: {"GitTurtle.app/Contents/": stat.S_IFDIR | 0o700}}}),
                 ("private-file", {"override_zip_modes": {stage: {"GitTurtle.app/Contents/Info.plist": stat.S_IFREG | 0o600}}}),
+                ("private-symlink", {"override_zip_modes": {stage: {"GitTurtle.app/Contents/Frameworks/Sparkle.framework/Resources": stat.S_IFLNK | 0o700}}}),
                 ("exec-resource", {"override_zip_modes": {stage: {"GitTurtle.app/Contents/Info.plist": stat.S_IFREG | 0o755}}}),
             )
             for label, behavior in cases:

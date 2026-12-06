@@ -69,7 +69,7 @@ def _zip_tree_with_symlinks(root: Path, output: Path) -> None:
                 if stat.S_ISLNK(st.st_mode):
                     info = zipfile.ZipInfo(rel)
                     info.create_system = 3
-                    info.external_attr = (stat.S_IFLNK | 0o755) << 16
+                    info.external_attr = (stat.S_IFLNK | stat.S_IMODE(st.st_mode)) << 16
                     zipped.writestr(info, os.readlink(path).encode("utf-8"))
                 elif stat.S_ISDIR(st.st_mode):
                     info = zipfile.ZipInfo(rel + "/")
@@ -735,6 +735,8 @@ class PackageFixtures(unittest.TestCase):
                 st = path.lstat()
                 if stat.S_ISLNK(st.st_mode):
                     self.assertEqual(os.readlink(path), allowed_links[rel], rel)
+                    if os.chmod in os.supports_follow_symlinks:
+                        self.assertEqual(stat.S_IMODE(st.st_mode), 0o755, rel)
                 elif stat.S_ISDIR(st.st_mode) or rel in allowed_execs:
                     self.assertEqual(stat.S_IMODE(st.st_mode), 0o755, rel)
                 else:

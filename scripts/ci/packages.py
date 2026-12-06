@@ -342,9 +342,11 @@ def extract(archive, destination):
                 if cursor.is_symlink():
                     raise Error("Archive extraction refuses to traverse a symlink")
                 cursor.mkdir(exist_ok=True)
+                macos_bundle.chmod_nofollow(cursor, 0o755)
             if os.path.lexists(link_path):
                 raise Error("Archive symlink collides with existing entry")
             os.symlink(link_target, link_path)
+            macos_bundle.normalize_symlink_mode(link_path, 0o755)
     else:
         raise Error("Unsupported archive format")
 
