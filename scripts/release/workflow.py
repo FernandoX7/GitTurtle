@@ -36,6 +36,8 @@ github = load("release_github", ROOT / "scripts/release/github.py")
 identity = load("release_identity", ROOT / "scripts/release/identity.py")
 packages = load("release_packages", ROOT / "scripts/ci/packages.py")
 dmg_builder = load("release_build_dmg", ROOT / "scripts/release/build-dmg.py")
+macos_bundle = dmg_builder.macos_bundle
+update_feed = load("release_update_feed", ROOT / "scripts/release/update_feed.py")
 package_id = packages.identity
 Error = github.Error
 MAC = "aarch64-apple-darwin"
@@ -89,7 +91,24 @@ def context_from_env(environ=None):
 def approval_context(context):
     # Run IDs are provenance, not the owner's enduring release choice. A retry
     # of the same approved source/context cannot silently change that choice.
-    return {key: context[key] for key in ("identity", "macos_signing", "signing_identity", "quality")}
+    keys = ("identity", "build_number", "macos_signing", "signing_identity", "sign_updates", "quality")
+    if any(key not in context for key in keys):
+        raise Error("Release context is missing required approval fields")
+    build = macos_bundle.validate_build_number(context["build_number"], Error)
+    if type(context["build_number"]) is not int or build != context["build_number"]:
+        raise Error("Release context build_number must be a positive integer")
+    if type(context["sign_updates"]) is not bool:
+        raise Error("Release context sign_updates must be a boolean")
+    approved = {key: context[key] for key in keys}
+    if context["sign_updates"]:
+        summary = context.get("release_summary")
+        if not isinstance(summary, str) or not summary.strip():
+            raise Error("Release context requires a validated release_summary when sign_updates is true")
+        update_feed.validate_plain_text(summary, max_bytes=update_feed.MAX_SUMMARY_BYTES, label="release_summary")
+        approved["release_summary"] = summary
+    elif "release_summary" in context and context["release_summary"] not in ("", None):
+        raise Error("release_summary applies only when sign_updates is true")
+    return approved
 
 
 def api():
@@ -104,10 +123,36 @@ def preflight(args):
     signing = env.get("RELEASE_MACOS_SIGNING")
     if signing not in ("ad-hoc", "notarized") or (MAC not in values and signing != "ad-hoc"):
         raise Error("Notarization requires an explicitly promised macOS platform")
+    raw_sign_updates = env.get("RELEASE_SIGN_UPDATES", "false")
+    if raw_sign_updates not in ("true", "false"):
+        raise Error("Update feed signing must be explicitly true or false")
+    sign_updates = raw_sign_updates == "true"
+    if sign_updates and MAC in values and signing != "notarized":
+        raise Error("Signed macOS update feeds require notarized macOS signing")
     selected = asdict(identity.verify_release_identity(ROOT, tag=env.get("RELEASE_TAG"),
         version=env.get("RELEASE_VERSION"), commit=env.get("RELEASE_COMMIT"), platforms=values,
         expected_tag_object=env.get("RELEASE_TAG_OBJECT")))
     selected["platforms"] = list(selected["platforms"])
+    updater_cfg = macos_bundle.read_updater_config(ROOT, Error)
+    build_number = updater_cfg["build_number"]
+    raw_summary = env.get("RELEASE_SUMMARY", "")
+    release_summary = ""
+    if sign_updates:
+        if not raw_summary.strip():
+            raise Error("release_summary is required when sign_updates is true")
+        release_summary = update_feed.validate_plain_text(
+            raw_summary, max_bytes=update_feed.MAX_SUMMARY_BYTES, label="release_summary",
+        )
+        if MAC in values:
+            macos_bundle.validate_public_ed_key(
+                updater_cfg.get("macos", {}).get("sparkle_public_ed_key", ""), Error,
+            )
+        if set(LINUX_TARGETS) <= set(values):
+            update_feed.parse_minisign_public_keys(
+                updater_cfg.get("linux", {}).get("minisign_public_keys", []),
+            )
+    elif raw_summary.strip():
+        raise Error("release_summary applies only when sign_updates is true")
     signing_identity = None
     if signing == "notarized":
         certificate = env.get("RELEASE_CERTIFICATE", "").upper()
@@ -117,9 +162,13 @@ def preflight(args):
         signing_identity = {"certificate_sha1": certificate, "team_id": team}
     elif env.get("RELEASE_CERTIFICATE") or env.get("RELEASE_TEAM"):
         raise Error("Certificate identity applies only to an explicitly notarized macOS release")
-    context = {"format": 1, "identity": selected, "macos_signing": signing, "signing_identity": signing_identity,
+    context = {"format": 1, "identity": selected, "build_number": build_number,
+               "macos_signing": signing, "signing_identity": signing_identity,
+               "sign_updates": sign_updates,
                "run_id": github.positive(env.get("GITHUB_RUN_ID")),
                "run_attempt": github.positive(env.get("GITHUB_RUN_ATTEMPT"))}
+    if sign_updates:
+        context["release_summary"] = release_summary
     github.validate_context(context, env)
     service = api()
     github.remote_identity(service, selected)
@@ -132,6 +181,9 @@ def preflight(args):
         output.write("context=" + github.canonical(context).decode().strip() + "\n")
         output.write("linux=" + str(set(LINUX_TARGETS) <= set(values)).lower() + "\n")
         output.write("macos=" + str(MAC in values).lower() + "\n")
+        output.write(f"build_number={build_number}\n")
+        output.write(f"sign_updates={str(sign_updates).lower()}\n")
+        output.write(f"release_summary={release_summary}\n")
         matrix = {"include": [{"target": target, "os": RUNNERS[target]} for target in values]}
         output.write("matrix=" + github.canonical(matrix).decode().strip() + "\n")
     print("Release context approval SHA-256: " + context["approval_sha256"])
@@ -209,6 +261,15 @@ def notarized_dmg_name(context):
     return f"GitTurtle-{context['identity']['version']}-{MAC}-{context['identity']['commit'][:12]}-notarized.dmg"
 
 
+def macos_notes_asset_name(context):
+    return f"GitTurtle-{context['identity']['version']}-macos-notes.html"
+
+
+def context_build_number(context):
+    value = context.get("build_number", 1)
+    return macos_bundle.validate_build_number(value, Error)
+
+
 def prepare(args, context):
     """Package this job's fresh release build; strict notices fail before upload."""
     local_identity(context)
@@ -225,6 +286,11 @@ def prepare(args, context):
                "--expected-revision", context["identity"]["commit"],
                "--expected-version", context["identity"]["version"], "--expected-sha256", original]
     if args.target == MAC:
+        if "build_number" in context:
+            command.extend(("--build-number", str(context_build_number(context))))
+        sparkle_archive = os.environ.get("GITTURTLE_SPARKLE_ARCHIVE")
+        if sparkle_archive:
+            command.extend(("--sparkle-archive", sparkle_archive))
         command.extend(("--archive-dir", output, args.directory / "GitTurtle.app"))
     else:
         command.append(args.directory / stem)
@@ -340,8 +406,12 @@ def signing_report(report, context, package=None):
             or type(final_dmg.get("bytes")) is not int
             or not 1 <= final_dmg["bytes"] <= github.MAX_ASSET):
         raise Error("Signing report is missing valid final DMG metadata")
+    expected_build = context_build_number(context)
+    if type(report.get("build_number")) is not int or report.get("build_number") != expected_build:
+        raise Error("Signing report build_number does not match the approved release context")
     expected_identity = dict(application="GitTurtle", source_revision=context["identity"]["commit"],
-                             version=context["identity"]["version"], target=MAC, source_tree="clean", profile="release")
+                             version=context["identity"]["version"], build=expected_build,
+                             target=MAC, source_tree="clean", profile="release")
     signature = report.get("signature")
     dmg_signature = report.get("dmg_signature")
     if (context.get("signing_identity") is None
@@ -354,6 +424,13 @@ def signing_report(report, context, package=None):
             or dmg_signature.get("secure_timestamp") is not True
             or report.get("compiled_identity") != expected_identity):
         raise Error("Signing report does not match the approved certificate or compiled identity")
+    expected_components = [
+        {"path": rel, "identifier": expected_id, "team_id": context["signing_identity"]["team_id"],
+         "hardened_runtime": True, "entitlements": {}, "secure_timestamp": True}
+        for _step, rel, expected_id, _explicit in macos_bundle.INSIDE_OUT_SIGNING_PLAN
+    ]
+    if signature.get("components") != expected_components:
+        raise Error("Signing report nested Sparkle component signatures are incomplete or mismatched")
     if package is not None and (package.get("binary_sha256") != report["post_staple_executable_sha256"]
                                or not isinstance(package.get("compiled_identity"), dict)
                                or any(package["compiled_identity"].get(k) != v for k, v in expected_identity.items())):
@@ -373,50 +450,19 @@ def signed_validator(report, context):
 
 
 def app_snapshot(app):
-    result = {}
-    if not app.is_dir() or app.is_symlink():
-        raise Error("Expected a regular app directory")
-    for directory, dirs, files in os.walk(app, followlinks=False):
-        for name in dirs + files:
-            path = Path(directory) / name
-            mode = path.lstat().st_mode
-            if stat.S_ISLNK(mode) or not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
-                raise Error("Restored app contains a link or special file")
-            if len(result) >= packages.MAX_ENTRIES:
-                raise Error("Restored app exceeds the entry bound")
-            result[path.relative_to(app).as_posix()] = ("directory" if stat.S_ISDIR(mode)
-                else (package_id.digest(path), bool(mode & 0o111)))
-    return result
+    return macos_bundle.snapshot_app(Path(app), Error, max_entries=packages.MAX_ENTRIES)
 
 
 def verify_restored_modes(restored):
-    """Require 0755 on dirs and Contents/MacOS/gitturtle, 0644 on all other restored files."""
+    """Require 0755/0644 modes and exact allowlisted Sparkle symlinks on restored archive."""
     if set(p.name for p in restored.iterdir()) != {"GitTurtle.app", "build-info.json"}:
         raise Error("Unexpected restored macOS archive root")
     info_mode = (restored / "build-info.json").lstat().st_mode
     if not stat.S_ISREG(info_mode) or stat.S_IMODE(info_mode) != 0o644:
         raise Error("Restored build-info.json does not have mode 0644")
-    app = restored / "GitTurtle.app"
-    app_mode = app.lstat().st_mode
-    if not stat.S_ISDIR(app_mode) or stat.S_IMODE(app_mode) != 0o755:
-        raise Error("Restored app directory does not have mode 0755")
-    executable = app / "Contents/MacOS/gitturtle"
-    count = 0
-    for directory, dirs, files in os.walk(app, followlinks=False):
-        for name in dirs + files:
-            path = Path(directory) / name
-            raw_mode = path.lstat().st_mode
-            count += 1
-            if count > packages.MAX_ENTRIES or not (stat.S_ISDIR(raw_mode) or stat.S_ISREG(raw_mode)):
-                raise Error("Restored app contains a link, special file, or too many entries")
-            mode = stat.S_IMODE(raw_mode)
-            if stat.S_ISDIR(raw_mode):
-                if mode != 0o755:
-                    raise Error("Restored app directory does not have mode 0755")
-            else:
-                expected = 0o755 if path == executable else 0o644
-                if mode != expected:
-                    raise Error("Restored app file does not have expected mode")
+    macos_bundle.verify_app_modes(
+        restored / "GitTurtle.app", Error, max_entries=packages.MAX_ENTRIES, require_sparkle=False,
+    )
 
 
 def verify_signed_dmg_native(final_dmg, mountpoint, expected_app_snapshot, *, expected_background_sha256=None):
@@ -612,6 +658,152 @@ def finish_signing(args, context):
         "signing_report_sha256": package_id.digest(args.output / "signing-result.json")})
 
 
+def sign_sparkle_input(args, context):
+    """Verify post-staple, post-build-info.json macOS archive before exposing Sparkle EdDSA key."""
+    local_identity(context)
+    if not context.get("sign_updates") or context["macos_signing"] != "notarized" or MAC not in context["identity"]["platforms"]:
+        raise Error("Signed macOS update feed generation was not selected")
+    github.remote_identity(api(), context["identity"])
+    github.verify_checks(api(), context)
+    record = receipt(args.directory, context, MAC, signed=True)
+    report_file = args.directory / "signing-result.json"
+    if package_id.digest(report_file) != record.get("signing_report_sha256"):
+        raise Error("Signing record differs from its same-run receipt")
+    report = package_id.read_json(report_file)
+    signing_report(report, context)
+    zip_path = args.directory / record["expected"]["archive"]
+    dmg_path = args.directory / record["dmg"]["archive"]
+    zip_rec = github.file_record(zip_path)
+    if report.get("release_archive") != zip_rec:
+        raise Error("macOS ZIP differs from verified post-staple release_archive")
+    helper_archive = report.get("final_archive")
+    if (not isinstance(helper_archive, dict)
+            or not isinstance(helper_archive.get("sha256"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", helper_archive["sha256"])):
+        raise Error("Signing record is missing valid pre-append final_archive SHA-256")
+    if helper_archive["sha256"] == zip_rec["sha256"]:
+        raise Error("macOS ZIP lacks detached build-info.json append; refusing pre-append EdDSA signing")
+    if report.get("release_dmg") != github.file_record(dmg_path):
+        raise Error("macOS DMG differs from verified stapled release_dmg")
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+        output.write(f"zip={zip_path}\n")
+        output.write(f"dmg={dmg_path}\n")
+        output.write(f"signing_result={report_file}\n")
+        output.write(f"zip_sha256={zip_rec['sha256']}\n")
+        output.write(f"notes_name={macos_notes_asset_name(context)}\n")
+
+
+def finish_sparkle_signing(args, context):
+    """Independently verify generated appcast.xml and notes against final post-staple ZIP (zero secrets)."""
+    local_identity(context)
+    record = receipt(args.directory, context, MAC, signed=True)
+    zip_path = args.directory / record["expected"]["archive"]
+    cfg = update_feed.load_config(ROOT / "scripts/release/updater-config.json", require_keys=False)
+    pub_key = cfg["macos"]["sparkle_public_ed_key"]
+    notes_name = macos_notes_asset_name(context)
+    expected_files = {"appcast.xml", notes_name, "macos-update-signing-result.json"}
+    if {p.name for p in args.signing.iterdir()} != expected_files:
+        raise Error("macOS update signing output contains missing or unexpected files")
+    update_feed.verify_macos_feed(
+        args.signing / "appcast.xml",
+        [pub_key],
+        zip_path=zip_path,
+        notes_file=args.signing / notes_name,
+        expected_version=context["identity"]["version"],
+        expected_build=context_build_number(context),
+        expected_commit=context["identity"]["commit"],
+    )
+    args.output.mkdir(mode=0o700)
+    records = {}
+    for name in sorted(expected_files):
+        shutil.copyfile(args.signing / name, args.output / name)
+        records[name] = github.file_record(args.output / name)
+    write_json(args.output / "receipt.json", {
+        "format": 1,
+        "producer": "signed-macos-update-feed",
+        "context": context,
+        "files": records,
+    })
+
+
+def sign_linux_input(args, context):
+    """Verify both same-run Linux archives before exposing the Linux minisign secret key."""
+    local_identity(context)
+    if not context.get("sign_updates") or not set(LINUX_TARGETS) <= set(context["identity"]["platforms"]):
+        raise Error("Signed Linux update manifest generation was not selected")
+    github.remote_identity(api(), context["identity"])
+    github.verify_checks(api(), context)
+    outputs = {}
+    for target in LINUX_TARGETS:
+        directory = args.directory / f"release-package-{target}-{context['run_id']}-{context['run_attempt']}"
+        record = receipt(directory, context, target, signed=False)
+        archive = record["expected"]["archive"]
+        if archive != archive_name(context, target):
+            raise Error("Linux archive is not named for its target")
+        packages.verify_payload(directory, record["expected"], complete=True, probe=False)
+        shutil.rmtree(directory / "extracted")
+        key = "x86_64" if target == LINUX_X86 else "aarch64"
+        outputs[f"{key}_archive"] = str(directory / archive)
+        outputs[f"{key}_sha256"] = record["expected"]["archive_sha256"]
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+        for key, value in outputs.items():
+            output.write(f"{key}={value}\n")
+
+
+def finish_linux_signing(args, context):
+    """Independently verify generated linux.json and all three .minisig files (zero secrets)."""
+    local_identity(context)
+    cfg = update_feed.load_config(ROOT / "scripts/release/updater-config.json", require_keys=False)
+    pub_keys = cfg["linux"]["minisign_public_keys"]
+    archives = {}
+    sig_names = []
+    for target in LINUX_TARGETS:
+        directory = args.directory / f"release-package-{target}-{context['run_id']}-{context['run_attempt']}"
+        record = receipt(directory, context, target, signed=False)
+        tar_name = record["expected"]["archive"]
+        sig_name = tar_name + ".minisig"
+        archives[target] = (directory / tar_name, args.signing / sig_name)
+        sig_names.append(sig_name)
+    expected_files = {"linux.json", "linux.json.minisig", "linux-update-signing-result.json", *sig_names}
+    if {p.name for p in args.signing.iterdir()} != expected_files:
+        raise Error("Linux update signing output contains missing or unexpected files")
+    update_feed.verify_linux_feed(
+        args.signing / "linux.json",
+        args.signing / "linux.json.minisig",
+        pub_keys,
+        archives=archives,
+        expected_version=context["identity"]["version"],
+        expected_build=context_build_number(context),
+        expected_commit=context["identity"]["commit"],
+    )
+    args.output.mkdir(mode=0o700)
+    records = {}
+    for name in sorted(expected_files):
+        shutil.copyfile(args.signing / name, args.output / name)
+        records[name] = github.file_record(args.output / name)
+    write_json(args.output / "receipt.json", {
+        "format": 1,
+        "producer": "signed-linux-update-feed",
+        "context": context,
+        "files": records,
+    })
+
+
+def _verify_update_receipt(directory, context, producer, expected_names):
+    value = package_id.read_json(directory / "receipt.json")
+    if value.get("format") != 1 or value.get("producer") != producer or value.get("context") != context:
+        raise Error("Update feed artifact receipt is not the expected same-run producer")
+    files = value.get("files")
+    if not isinstance(files, dict) or set(files) != set(expected_names):
+        raise Error("Update feed receipt file inventory mismatch")
+    if {p.name for p in directory.iterdir()} != (set(expected_names) | {"receipt.json"}):
+        raise Error("Update feed artifact contains missing or unexpected files")
+    for name in expected_names:
+        if github.file_record(directory / name) != files[name]:
+            raise Error(f"Update feed artifact file changed from its receipt: {name}")
+    return files
+
+
 def assemble(args, context):
     local_identity(context)
     args.output.mkdir(mode=0o700)
@@ -663,6 +855,62 @@ def assemble(args, context):
     # The original Mac package may be present beside its signed transformation.
     allowed = required_artifacts | ({f"release-package-{MAC}-{context['run_id']}-{context['run_attempt']}"}
                                     if MAC in actual and context["macos_signing"] == "notarized" else set())
+    sign_updates = bool(context.get("sign_updates", False))
+    update_records = {}
+    if sign_updates:
+        cfg = update_feed.load_config(ROOT / "scripts/release/updater-config.json", require_keys=False)
+        if MAC in actual:
+            if context["macos_signing"] != "notarized":
+                raise Error("Signed macOS update feeds require notarized macOS signing")
+            mac_upd_name = f"release-update-macos-{context['run_id']}-{context['run_attempt']}"
+            allowed.add(mac_upd_name)
+            mac_upd_dir = args.directory / mac_upd_name
+            notes_name = macos_notes_asset_name(context)
+            mac_upd_files = {"appcast.xml", notes_name, "macos-update-signing-result.json"}
+            update_records["macos"] = _verify_update_receipt(
+                mac_upd_dir, context, "signed-macos-update-feed", mac_upd_files,
+            )
+            mac_entry = next(item for item in platform_records if item["target"] == MAC)
+            zip_in_output = args.output / mac_entry["expected"]["archive"]
+            update_feed.verify_macos_feed(
+                mac_upd_dir / "appcast.xml",
+                [cfg["macos"]["sparkle_public_ed_key"]],
+                zip_path=zip_in_output,
+                notes_file=mac_upd_dir / notes_name,
+                expected_version=context["identity"]["version"],
+                expected_build=context_build_number(context),
+                expected_commit=context["identity"]["commit"],
+            )
+            for name in sorted(mac_upd_files):
+                if (args.output / name).exists():
+                    raise Error("Update feed asset collides with platform package asset")
+                shutil.copyfile(mac_upd_dir / name, args.output / name)
+        if set(LINUX_TARGETS) <= set(actual):
+            lin_upd_name = f"release-update-linux-{context['run_id']}-{context['run_attempt']}"
+            allowed.add(lin_upd_name)
+            lin_upd_dir = args.directory / lin_upd_name
+            sig_names = {archive_name(context, target) + ".minisig" for target in LINUX_TARGETS}
+            lin_upd_files = {"linux.json", "linux.json.minisig", "linux-update-signing-result.json", *sig_names}
+            update_records["linux"] = _verify_update_receipt(
+                lin_upd_dir, context, "signed-linux-update-feed", lin_upd_files,
+            )
+            archives_map = {
+                target: (args.output / archive_name(context, target), lin_upd_dir / (archive_name(context, target) + ".minisig"))
+                for target in LINUX_TARGETS
+            }
+            update_feed.verify_linux_feed(
+                lin_upd_dir / "linux.json",
+                lin_upd_dir / "linux.json.minisig",
+                cfg["linux"]["minisign_public_keys"],
+                archives=archives_map,
+                expected_version=context["identity"]["version"],
+                expected_build=context_build_number(context),
+                expected_commit=context["identity"]["commit"],
+            )
+            for name in sorted(lin_upd_files):
+                if (args.output / name).exists():
+                    raise Error("Update feed asset collides with platform package asset")
+                shutil.copyfile(lin_upd_dir / name, args.output / name)
     if not set(p.name for p in args.directory.iterdir()) <= allowed:
         raise Error("Unexpected platform artifacts were downloaded")
     source = context["identity"]
@@ -677,6 +925,12 @@ def assemble(args, context):
             notes.append(f"- `{item['expected']['archive']}` — `{item['target']}`, {item['signing']}.")
     notes += ["", "Every archive includes complete target-specific license notices. Verify its SHA-256 before extraction.",
               "Provenance and checksums identify these exact bytes; automated package checks do not establish a desktop launch."]
+    if update_records:
+        notes += ["", "## Signed update metadata", ""]
+        if "macos" in update_records:
+            notes.append(f"- macOS Sparkle feed: `appcast.xml` and `{macos_notes_asset_name(context)}` (EdDSA signed over the exact final post-staple archive).")
+        if "linux" in update_records:
+            notes.append("- Linux update manifest: `linux.json`, `linux.json.minisig`, and detached `.tar.gz.minisig` prehashed Ed25519 signatures.")
     if MAC in actual:
         notes += ["", "macOS Gatekeeper, quarantine and native launch evidence remains a separate release-owner requirement.",
                   "Ad-hoc packages are developer test builds and are not Developer ID signed or notarized."]
@@ -697,8 +951,10 @@ def assemble(args, context):
     assets = [github.file_record(p) for p in sorted(args.output.iterdir())]
     (args.output / "SHA256SUMS").write_text("".join(f"{item['sha256']}  {item['name']}\n" for item in assets))
     assets.append(github.file_record(args.output / "SHA256SUMS"))
-    write_json(args.output / "release-manifest.json", {"format": 1, "context": context,
-               "platforms": platform_records, "assets": assets})
+    manifest_payload = {"format": 1, "context": context, "platforms": platform_records, "assets": assets}
+    if update_records:
+        manifest_payload["update_feeds"] = update_records
+    write_json(args.output / "release-manifest.json", manifest_payload)
     print("Assembled release manifest SHA-256: " + package_id.digest(args.output / "release-manifest.json"))
     print("Assembly is ready for review; publication and downloaded native verification are separate actions.")
 
@@ -720,6 +976,18 @@ def main():
     p.add_argument("--directory", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
     p = sub.add_parser("activate-signing")
+    p = sub.add_parser("activate-sparkle-signing")
+    p = sub.add_parser("activate-linux-signing")
+    p = sub.add_parser("sign-sparkle-input")
+    p.add_argument("--directory", type=Path, required=True)
+    p = sub.add_parser("finish-sparkle-signing")
+    for name in ("directory", "signing", "output"):
+        p.add_argument("--" + name, type=Path, required=True)
+    p = sub.add_parser("sign-linux-input")
+    p.add_argument("--directory", type=Path, required=True)
+    p = sub.add_parser("finish-linux-signing")
+    for name in ("directory", "signing", "output"):
+        p.add_argument("--" + name, type=Path, required=True)
     p = sub.add_parser("publish")
     p.add_argument("--directory", type=Path, required=True)
     p.add_argument("--report", type=Path, required=True)
@@ -736,6 +1004,10 @@ def main():
             context = context_from_env()
             if args.command == "activate-signing":
                 github.require_activation(context, os.environ, "GITTURTLE_SIGNING_CONTEXT")
+            elif args.command == "activate-sparkle-signing":
+                github.require_activation(context, os.environ, "GITTURTLE_SPARKLE_SIGNING_CONTEXT")
+            elif args.command == "activate-linux-signing":
+                github.require_activation(context, os.environ, "GITTURTLE_LINUX_SIGNING_CONTEXT")
             elif args.command == "publish":
                 if os.environ.get("RELEASE_PUBLISH") != "true":
                     raise Error("Publication was not explicitly requested")
@@ -745,9 +1017,9 @@ def main():
                 print("Release publication status: " + result["status"])
             else:
                 globals()[args.command.replace("-", "_")](args, context)
-    except (Error, identity.IdentityError, package_id.PackageError, OSError, ValueError, KeyError) as error:
+    except (Error, identity.IdentityError, package_id.PackageError, update_feed.FeedError, OSError, ValueError, KeyError) as error:
         # Never print raw network response bodies or environment values.
-        reason = str(error) if isinstance(error, (Error, identity.IdentityError, package_id.PackageError)) else "Malformed or unavailable release input"
+        reason = str(error) if isinstance(error, (Error, identity.IdentityError, package_id.PackageError, update_feed.FeedError)) else "Malformed or unavailable release input"
         print("Release operation refused: " + reason, file=sys.stderr)
         return 2
     return 0

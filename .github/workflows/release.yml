@@ -44,6 +44,16 @@ on:
         description: Exact Apple Team ID (notarized macOS only)
         required: false
         type: string
+      sign_updates:
+        description: Sign Sparkle appcast.xml and Linux minisign manifest in dedicated protected environments
+        required: true
+        default: false
+        type: boolean
+      release_summary:
+        description: Short plain-text summary for signed update notes/manifest (required when sign_updates is true)
+        required: false
+        default: ''
+        type: string
       publish:
         description: Request publication after assembly and protected environment approval
         required: true
@@ -76,6 +86,9 @@ jobs:
       context: ${{ steps.identity.outputs.context }}
       linux: ${{ steps.identity.outputs.linux }}
       macos: ${{ steps.identity.outputs.macos }}
+      build_number: ${{ steps.identity.outputs.build_number }}
+      sign_updates: ${{ steps.identity.outputs.sign_updates }}
+      release_summary: ${{ steps.identity.outputs.release_summary }}
       matrix: ${{ steps.identity.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -113,6 +126,8 @@ jobs:
           RELEASE_MACOS_SIGNING: ${{ inputs.macos_signing }}
           RELEASE_CERTIFICATE: ${{ inputs.certificate }}
           RELEASE_TEAM: ${{ inputs.team_id }}
+          RELEASE_SIGN_UPDATES: ${{ inputs.sign_updates }}
+          RELEASE_SUMMARY: ${{ inputs.release_summary }}
         run: python3 scripts/release/workflow.py preflight
 
   build:
@@ -160,6 +175,23 @@ jobs:
           rustup target add "$RELEASE_TARGET"
           python3 scripts/ci/metrics.py measure --name release --directory "$RUNNER_TEMP/release-metrics" -- \
             cargo build --locked --release -p gitturtle --target "$RELEASE_TARGET" --timings
+      - name: Download and SHA-256-verify pinned Sparkle 2.10.1 archive
+        if: runner.os == 'macOS'
+        run: |
+          umask 077
+          sparkle_dir="$RUNNER_TEMP/sparkle-2.10.1"
+          mkdir -p "$sparkle_dir"
+          curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' \
+            --connect-timeout 15 --max-time 300 \
+            --write-out '%{onerror}%{stderr}::error::Sparkle download failed at %{urle.host}: %{errormsg} (curl exit %{exitcode})\n' \
+            https://github.com/sparkle-project/Sparkle/releases/download/2.10.1/Sparkle-2.10.1.tar.xz \
+            --output "$sparkle_dir/Sparkle-2.10.1.tar.xz"
+          printf '%s  %s\n' '1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27' \
+            "$sparkle_dir/Sparkle-2.10.1.tar.xz" | shasum -a 256 --check --status || {
+            echo "::error::Sparkle-2.10.1.tar.xz SHA-256 is not the pinned one"
+            exit 1
+          }
+          printf 'GITTURTLE_SPARKLE_ARCHIVE=%s\n' "$sparkle_dir/Sparkle-2.10.1.tar.xz" >> "$GITHUB_ENV"
       - name: Package, verify full notices and exercise extracted package
         env:
           RELEASE_TARGET: ${{ matrix.target }}
@@ -241,10 +273,12 @@ jobs:
           SIGNING_TEAM: ${{ inputs.team_id }}
           RELEASE_SOURCE: ${{ inputs.commit }}
           RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_BUILD_NUMBER: ${{ needs.context.outputs.build_number }}
         run: |
           umask 077
           python3 scripts/release/sign-macos.py --app "$SIGNING_APP" --output "$RUNNER_TEMP/release-signing" \
-            --source "$RELEASE_SOURCE" --version "$RELEASE_VERSION" --target aarch64-apple-darwin \
+            --source "$RELEASE_SOURCE" --version "$RELEASE_VERSION" --build-number "$RELEASE_BUILD_NUMBER" \
+            --target aarch64-apple-darwin \
             --executable-sha256 "$SIGNING_INPUT_SHA256" --identity "$SIGNING_CERTIFICATE" --team-id "$SIGNING_TEAM" \
             --dmg-python "$RUNNER_TEMP/dmgbuild-venv/bin/python3" \
             --dmg-background "$GITHUB_WORKSPACE/assets/dmg/background.tiff"
@@ -273,12 +307,241 @@ jobs:
           retention-days: 3
           include-hidden-files: false
 
+  sign-sparkle:
+    name: Sign macOS Sparkle update feed (post-staple)
+    needs: [context, sign]
+    if: inputs.sign_updates && needs.context.outputs.macos == 'true' && inputs.macos_signing == 'notarized'
+    runs-on: macos-26
+    timeout-minutes: 15
+    # Isolated from gitturtle-macos-signing (Apple Developer ID .p12) per ADR 0005.
+    environment: gitturtle-sparkle-signing
+    env:
+      RELEASE_CONTEXT: ${{ needs.context.outputs.context }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Require this exact Sparkle signing context to be activated
+        env:
+          GITTURTLE_SPARKLE_SIGNING_CONTEXT: ${{ vars.GITTURTLE_SPARKLE_SIGNING_CONTEXT }}
+        run: python3 scripts/release/workflow.py activate-sparkle-signing
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-signed-aarch64-apple-darwin-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-signed-macos
+          digest-mismatch: error
+      - name: Verify final post-staple ZIP before exposing Sparkle EdDSA key
+        id: sparkle_input
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          python3 scripts/release/workflow.py sign-sparkle-input --directory "$RUNNER_TEMP/release-signed-macos"
+      - name: Download and SHA-256-verify Sparkle 2.10.1 sign_update tool
+        run: |
+          umask 077
+          sparkle_dir="$RUNNER_TEMP/sparkle-tools"
+          mkdir -p "$sparkle_dir"
+          curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' \
+            --connect-timeout 15 --max-time 300 \
+            --write-out '%{onerror}%{stderr}::error::Sparkle download failed at %{urle.host}: %{errormsg} (curl exit %{exitcode})\n' \
+            https://github.com/sparkle-project/Sparkle/releases/download/2.10.1/Sparkle-2.10.1.tar.xz \
+            --output "$sparkle_dir/Sparkle-2.10.1.tar.xz"
+          printf '%s  %s\n' '1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27' \
+            "$sparkle_dir/Sparkle-2.10.1.tar.xz" | shasum -a 256 --check --status || {
+            echo "::error::Sparkle-2.10.1.tar.xz SHA-256 is not the pinned one"
+            exit 1
+          }
+          python3 - "$sparkle_dir/Sparkle-2.10.1.tar.xz" "$sparkle_dir/sign_update" <<'PY'
+          import importlib.util, sys
+          from pathlib import Path
+          spec = importlib.util.spec_from_file_location("macos_bundle", "scripts/release/macos_bundle.py")
+          mod = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(mod)
+          mod.extract_sparkle_cli_tool(Path(sys.argv[1]), "sign_update", Path(sys.argv[2]))
+          PY
+      - name: Render CSP-hardened release notes HTML
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_SUMMARY: ${{ needs.context.outputs.release_summary }}
+        run: |
+          umask 077
+          python3 scripts/release/update_feed.py render-notes-html \
+            --version "$RELEASE_VERSION" \
+            --summary="$RELEASE_SUMMARY" \
+            --output "$RUNNER_TEMP/macos-notes.html"
+      - name: Sign final post-staple ZIP, notes, and appcast.xml with Sparkle EdDSA key
+        env:
+          SPARKLE_EDDSA_PRIVATE_KEY: ${{ secrets.SPARKLE_EDDSA_PRIVATE_KEY }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_BUILD_NUMBER: ${{ needs.context.outputs.build_number }}
+          RELEASE_SOURCE: ${{ inputs.commit }}
+          FINAL_ZIP: ${{ steps.sparkle_input.outputs.zip }}
+          FINAL_DMG: ${{ steps.sparkle_input.outputs.dmg }}
+          SIGNING_RESULT: ${{ steps.sparkle_input.outputs.signing_result }}
+          NOTES_NAME: ${{ steps.sparkle_input.outputs.notes_name }}
+        run: |
+          umask 077
+          published_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          extra_args=()
+          if [ -f "website/public/updates/macos/appcast.xml" ]; then
+            extra_args+=(--existing-appcast "$GITHUB_WORKSPACE/website/public/updates/macos/appcast.xml")
+          fi
+          python3 scripts/release/update_feed.py sign-macos \
+            --version "$RELEASE_VERSION" \
+            --build "$RELEASE_BUILD_NUMBER" \
+            --commit "$RELEASE_SOURCE" \
+            --published-at "$published_at" \
+            --zip "$FINAL_ZIP" \
+            --dmg "$FINAL_DMG" \
+            --signing-result "$SIGNING_RESULT" \
+            --notes-html "$RUNNER_TEMP/macos-notes.html" \
+            --flat-notes-name "$NOTES_NAME" \
+            --sign-update "$RUNNER_TEMP/sparkle-tools/sign_update" \
+            --output-dir "$RUNNER_TEMP/sparkle-feed-out" \
+            ${extra_args[@]+"${extra_args[@]}"}
+      - name: Independently self-verify signed macOS feed without secret access
+        run: |
+          umask 077
+          python3 scripts/release/workflow.py finish-sparkle-signing \
+            --directory "$RUNNER_TEMP/release-signed-macos" \
+            --signing "$RUNNER_TEMP/sparkle-feed-out" \
+            --output "$RUNNER_TEMP/release-update-macos-upload"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-update-macos-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-update-macos-upload/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+          include-hidden-files: false
+          overwrite: false
+      - name: Clean temporary Sparkle signing workspaces
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/sparkle-tools" "$RUNNER_TEMP/sparkle-feed-out" "$RUNNER_TEMP/macos-notes.html"
+          find /private/tmp -maxdepth 1 -name 'gitturtle-sparkle-sign-*' -user "$(id -u)" -exec rm -rf {} + 2>/dev/null || true
+
+  sign-linux-updates:
+    name: Sign Linux minisign manifest and tarballs
+    needs: [context, build]
+    if: inputs.sign_updates && needs.context.outputs.linux == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Isolated from macOS Developer ID and Sparkle EdDSA environments per ADR 0005.
+    environment: gitturtle-linux-signing
+    env:
+      RELEASE_CONTEXT: ${{ needs.context.outputs.context }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Require this exact Linux update signing context to be activated
+        env:
+          GITTURTLE_LINUX_SIGNING_CONTEXT: ${{ vars.GITTURTLE_LINUX_SIGNING_CONTEXT }}
+        run: python3 scripts/release/workflow.py activate-linux-signing
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-package-*-linux-gnu-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-linux-inputs
+          digest-mismatch: error
+      - name: Verify both Linux archives before exposing minisign secret key
+        id: linux_input
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          python3 scripts/release/workflow.py sign-linux-input --directory "$RUNNER_TEMP/release-linux-inputs"
+      - name: Download and SHA-256-verify pinned minisign 2.0.0 binary
+        run: |
+          umask 077
+          ms_dir="$RUNNER_TEMP/minisign-2.0.0"
+          mkdir -p "$ms_dir"
+          curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' \
+            --connect-timeout 15 --max-time 60 \
+            --write-out '%{onerror}%{stderr}::error::minisign download failed at %{urle.host}: %{errormsg} (curl exit %{exitcode})\n' \
+            https://github.com/jedisct1/minisign/releases/download/2.0.0/minisign-2.0.0-linux.tar.gz \
+            --output "$ms_dir/minisign.tar.gz"
+          printf '%s  %s\n' '4bd0249e44dd9859f90da0b01eff8b837b34f3986bc77db35310ad370790e14f' \
+            "$ms_dir/minisign.tar.gz" | sha256sum --check --status || {
+            echo "::error::minisign-2.0.0-linux.tar.gz SHA-256 is not the pinned one"
+            exit 1
+          }
+          tar -xzf "$ms_dir/minisign.tar.gz" -C "$ms_dir" --strip-components=2 minisign-linux/x86_64/minisign
+          chmod 0755 "$ms_dir/minisign"
+          "$ms_dir/minisign" -v
+      - name: Sign linux.json and both Linux tarballs with prehashed minisign (ED)
+        env:
+          LINUX_MINISIGN_PRIVATE_KEY: ${{ secrets.LINUX_MINISIGN_PRIVATE_KEY }}
+          LINUX_MINISIGN_KEY_PASSWORD: ${{ secrets.LINUX_MINISIGN_KEY_PASSWORD }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_BUILD_NUMBER: ${{ needs.context.outputs.build_number }}
+          RELEASE_SOURCE: ${{ inputs.commit }}
+          RELEASE_SUMMARY: ${{ needs.context.outputs.release_summary }}
+          X86_ARCHIVE: ${{ steps.linux_input.outputs.x86_64_archive }}
+          X86_SHA256: ${{ steps.linux_input.outputs.x86_64_sha256 }}
+          ARM_ARCHIVE: ${{ steps.linux_input.outputs.aarch64_archive }}
+          ARM_SHA256: ${{ steps.linux_input.outputs.aarch64_sha256 }}
+        run: |
+          umask 077
+          published_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          extra_args=()
+          if [ -f "website/public/updates/linux.json" ] || [ -f "website/public/updates/linux.json.minisig" ]; then
+            extra_args+=(
+              --existing-manifest "$GITHUB_WORKSPACE/website/public/updates/linux.json"
+              --existing-signature "$GITHUB_WORKSPACE/website/public/updates/linux.json.minisig"
+            )
+          fi
+          python3 scripts/release/update_feed.py sign-linux \
+            --version "$RELEASE_VERSION" \
+            --build "$RELEASE_BUILD_NUMBER" \
+            --commit "$RELEASE_SOURCE" \
+            --published-at "$published_at" \
+            --summary="$RELEASE_SUMMARY" \
+            --x86-64 "$X86_ARCHIVE" \
+            --expected-x86-64-sha256 "$X86_SHA256" \
+            --aarch64 "$ARM_ARCHIVE" \
+            --expected-aarch64-sha256 "$ARM_SHA256" \
+            --minisign "$RUNNER_TEMP/minisign-2.0.0/minisign" \
+            --output-dir "$RUNNER_TEMP/linux-feed-out" \
+            ${extra_args[@]+"${extra_args[@]}"}
+      - name: Independently self-verify signed Linux manifest without secret access
+        run: |
+          umask 077
+          python3 scripts/release/workflow.py finish-linux-signing \
+            --directory "$RUNNER_TEMP/release-linux-inputs" \
+            --signing "$RUNNER_TEMP/linux-feed-out" \
+            --output "$RUNNER_TEMP/release-update-linux-upload"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-update-linux-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-update-linux-upload/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+          include-hidden-files: false
+          overwrite: false
+      - name: Clean temporary Linux signing workspaces
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/minisign-2.0.0" "$RUNNER_TEMP/linux-feed-out"
+          find /tmp -maxdepth 1 -name 'gitturtle-linux-sign-*' -user "$(id -u)" -exec rm -rf {} + 2>/dev/null || true
+          if [ -n "${TMPDIR:-}" ] && [ -d "${TMPDIR}" ] && [ "${TMPDIR%/}" != "/tmp" ]; then
+            find "${TMPDIR}" -maxdepth 1 -name 'gitturtle-linux-sign-*' -user "$(id -u)" -exec rm -rf {} + 2>/dev/null || true
+          fi
+
   assemble:
     name: Assemble and verify the complete promised release
-    needs: [context, build, sign]
+    needs: [context, build, sign, sign-sparkle, sign-linux-updates]
     if: >-
       always() && needs.context.result == 'success' && needs.build.result == 'success' &&
-      (needs.sign.result == 'success' || (needs.sign.result == 'skipped' && inputs.macos_signing == 'ad-hoc'))
+      (needs.sign.result == 'success' || (needs.sign.result == 'skipped' && inputs.macos_signing == 'ad-hoc')) &&
+      (needs.sign-sparkle.result == 'success' || (needs.sign-sparkle.result == 'skipped' && (!inputs.sign_updates || needs.context.outputs.macos != 'true'))) &&
+      (needs.sign-linux-updates.result == 'success' || (needs.sign-linux-updates.result == 'skipped' && (!inputs.sign_updates || needs.context.outputs.linux != 'true')))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
@@ -300,6 +563,12 @@ jobs:
         if: inputs.macos_signing == 'notarized'
         with:
           pattern: release-signed-*-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-inputs
+          digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.sign_updates
+        with:
+          pattern: release-update-*-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release-inputs
           digest-mismatch: error
       - name: Require every promised package and write exact release asset plan

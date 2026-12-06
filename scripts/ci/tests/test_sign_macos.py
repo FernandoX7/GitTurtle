@@ -32,13 +32,96 @@ DMG_SUBMISSION = "2b77f8e0-1d44-4d6f-9c8a-8c345a4f6601"
 TEAM = "01234ABCDE"
 IDENTITY = "A" * 40
 SAMPLE_TIFF = b"II*\x00" + b"\x08\x00\x00\x00" + b"SIMULATED-RETINA-TIFF"
+TEST_PUB_KEY = "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="
+ARM64_MACHO = b"\xcf\xfa\xed\xfe" + (0x0100000C).to_bytes(4, "little") + b"\x00" * 24
+DEFAULT_RPATH = (
+    b"Load command 12\n"
+    b"          cmd LC_RPATH\n"
+    b"      cmdsize 48\n"
+    b"         path @executable_path/../Frameworks (offset 12)\n"
+)
+
+
+def _add_fake_sparkle(app: Path) -> None:
+    fw = app / "Contents/Frameworks/Sparkle.framework"
+    vb = fw / "Versions/B"
+    (vb / "Resources/en.lproj").mkdir(parents=True)
+    (vb / "Updater.app/Contents/MacOS").mkdir(parents=True)
+    (vb / "Updater.app/Contents/Resources").mkdir(parents=True)
+    for rel in ("Sparkle", "Autoupdate", "Updater.app/Contents/MacOS/Updater"):
+        p = vb / rel
+        p.write_bytes(ARM64_MACHO + rel.encode("ascii"))
+        p.chmod(0o755)
+    (vb / "Resources/Info.plist").write_bytes(plistlib.dumps({
+        "CFBundleIdentifier": "org.sparkle-project.Sparkle",
+        "CFBundleShortVersionString": signing.macos_bundle.SPARKLE_VERSION,
+        "CFBundleVersion": signing.macos_bundle.SPARKLE_BUNDLE_VERSION,
+        "LSMinimumSystemVersion": signing.macos_bundle.MIN_MACOS_VERSION,
+    }))
+    (vb / "Updater.app/Contents/Info.plist").write_bytes(plistlib.dumps({
+        "CFBundleIdentifier": "org.sparkle-project.Sparkle.Updater",
+        "CFBundleShortVersionString": signing.macos_bundle.SPARKLE_VERSION,
+        "CFBundleVersion": signing.macos_bundle.SPARKLE_BUNDLE_VERSION,
+        "LSMinimumSystemVersion": signing.macos_bundle.MIN_MACOS_VERSION,
+    }))
+    os.symlink("B", fw / "Versions/Current")
+    for name in ("Sparkle", "Resources", "Autoupdate", "Updater.app"):
+        os.symlink(f"Versions/Current/{name}", fw / name)
+
+
+def _zip_app_with_symlinks(app: Path, output: Path, overrides: dict, extra_entries) -> None:
+    with zipfile.ZipFile(output, "x") as archive:
+        root_info = zipfile.ZipInfo("GitTurtle.app/")
+        root_info.create_system = 3
+        root_mode = overrides.get("GitTurtle.app/", stat.S_IFDIR | stat.S_IMODE(app.lstat().st_mode))
+        root_info.external_attr = root_mode << 16
+        archive.writestr(root_info, b"")
+        for directory, folders, files in os.walk(app, followlinks=False):
+            folders.sort()
+            for name in sorted(folders + files):
+                path = Path(directory) / name
+                rel = (Path("GitTurtle.app") / path.relative_to(app)).as_posix()
+                st = path.lstat()
+                if stat.S_ISLNK(st.st_mode):
+                    info = zipfile.ZipInfo(rel)
+                    info.create_system = 3
+                    info.external_attr = overrides.get(rel, stat.S_IFLNK | stat.S_IMODE(st.st_mode)) << 16
+                    archive.writestr(info, os.readlink(path).encode("utf-8"))
+                elif stat.S_ISDIR(st.st_mode):
+                    dname = rel + "/"
+                    info = zipfile.ZipInfo(dname)
+                    info.create_system = 3
+                    info.external_attr = overrides.get(dname, stat.S_IFDIR | stat.S_IMODE(st.st_mode)) << 16
+                    archive.writestr(info, b"")
+                else:
+                    info = zipfile.ZipInfo(rel)
+                    info.create_system = 3
+                    info.external_attr = overrides.get(rel, stat.S_IFREG | stat.S_IMODE(st.st_mode)) << 16
+                    archive.writestr(info, path.read_bytes())
+        for name, raw_mode, data in extra_entries:
+            info = zipfile.ZipInfo(name)
+            info.create_system = 3
+            info.external_attr = raw_mode << 16
+            archive.writestr(info, data)
+
+
+def _component_id_for(target: Path) -> str:
+    if target.name == "Autoupdate":
+        return "org.sparkle-project.Sparkle.Autoupdate"
+    if target.name in ("Updater", "Updater.app"):
+        return "org.sparkle-project.Sparkle.Updater"
+    if target.name == "Sparkle.framework":
+        return "org.sparkle-project.Sparkle"
+    return "com.gitturtle.GitTurtle"
 
 
 class SimulatedAppleCommands:
     """A fake protocol peer. No command in this class calls macOS or Apple."""
 
     def __init__(self, report, *, failure=None, identity=None, architecture="arm64",
+                 rpath_output=None, sparkle_architecture="arm64",
                  response=None, log_changes=None, signature_changes=None,
+                 component_signature_changes=None, component_entitlements=None,
                  dmg_response=None, dmg_log_changes=None, dmg_signature_changes=None,
                  dmg_mount_mutator=None, dmg_submission_response=None,
                  entitlements=None, cancel=None, nonzero_response=None, corrupt_copy=False,
@@ -50,9 +133,13 @@ class SimulatedAppleCommands:
         self.failure = failure
         self.identity = identity
         self.architecture = architecture
+        self.rpath_output = DEFAULT_RPATH if rpath_output is None else rpath_output
+        self.sparkle_architecture = sparkle_architecture
         self.response = response
         self.log_changes = log_changes or {}
         self.signature_changes = signature_changes or {}
+        self.component_signature_changes = component_signature_changes or {}
+        self.component_entitlements = component_entitlements or {}
         self.dmg_response = dmg_response
         self.dmg_log_changes = dmg_log_changes or {}
         self.dmg_signature_changes = dmg_signature_changes or {}
@@ -92,17 +179,21 @@ class SimulatedAppleCommands:
         if label == "copy-trusted-app":
             source, target = map(Path, argv[-2:])
             self.private = target.parent
-            shutil.copytree(source, target)
+            shutil.copytree(source, target, symlinks=True)
             if self.corrupt_copy:
                 (target / "Contents/Resources/Assets.car").write_bytes(b"unexpected-replacement")
         elif label == "verify-compiled-identity":
             return json.dumps(self.identity or {
                 "application": "GitTurtle", "source_revision": "b" * 40,
-                "version": "0.1.0", "source_tree": "clean",
+                "version": "0.1.0", "build": 1, "source_tree": "clean",
                 "target": "aarch64-apple-darwin", "profile": "release",
             }).encode(), b""
         elif label == "verify-mach-o-architecture":
             return (self.architecture + "\n").encode(), b""
+        elif label == "verify-mach-o-rpath":
+            return self.rpath_output, b""
+        elif label == "verify-sparkle-architecture":
+            return (self.sparkle_architecture + "\n").encode(), b""
         elif label == "read-keychain-search-list":
             return b'    "/Users/test/Library/Keychains/login.keychain-db"\n', b""
         elif label == "create-signing-keychain":
@@ -133,27 +224,27 @@ class SimulatedAppleCommands:
                       "CodeDirectory": "v=20500 size=500 flags=0x10000(runtime) hashes=10+2 location=embedded"}
             fields.update(self.signature_changes)
             return b"", "\n".join(f"{key}={value}" for key, value in fields.items() if value is not None).encode()
+        elif label == "inspect-component-signature":
+            target = Path(argv[-1])
+            fields = {"Identifier": _component_id_for(target), "TeamIdentifier": TEAM,
+                      "Authority": f"Developer ID Application: Fixture ({TEAM})",
+                      "Timestamp": "Sep 15, 2026 at 12:00:00 PM",
+                      "CodeDirectory": "v=20500 size=500 flags=0x10000(runtime) hashes=10+2 location=embedded"}
+            fields.update(self.component_signature_changes.get(target.name, {}))
+            return b"", "\n".join(f"{key}={value}" for key, value in fields.items() if value is not None).encode()
         elif label == "inspect-entitlements":
             return plistlib.dumps(self.entitlements), b""
+        elif label == "inspect-component-entitlements":
+            target = Path(argv[-1])
+            return plistlib.dumps(self.component_entitlements.get(target.name, {})), b""
         elif label in {"archive-notarization-input", "archive-stapled-app"}:
             app, output = map(Path, argv[-2:])
-            overrides = self.override_zip_modes.get(label, {})
-            with zipfile.ZipFile(output, "x") as archive:
-                for path in (app, *sorted(app.rglob("*"))):
-                    rel = "GitTurtle.app" if path == app else (Path("GitTurtle.app") / path.relative_to(app)).as_posix()
-                    info = zipfile.ZipInfo.from_file(path, rel)
-                    info.create_system = 3
-                    if info.filename in overrides:
-                        info.external_attr = overrides[info.filename] << 16
-                    if path.is_dir():
-                        archive.writestr(info, b"")
-                    else:
-                        archive.writestr(info, path.read_bytes())
-                for name, raw_mode, data in self.extra_zip_entries.get(label, ()):
-                    info = zipfile.ZipInfo(name)
-                    info.create_system = 3
-                    info.external_attr = raw_mode << 16
-                    archive.writestr(info, data)
+            _zip_app_with_symlinks(
+                app,
+                output,
+                self.override_zip_modes.get(label, {}),
+                self.extra_zip_entries.get(label, ()),
+            )
             if label == "archive-notarization-input":
                 self.submitted = output
         elif label == "submit-notarization":
@@ -238,7 +329,7 @@ class SimulatedAppleCommands:
             if dmg_path.suffix != ".dmg":
                 raise AssertionError(f"expected .dmg suffix for {label}: {dmg_path}")
             mnt = Path(argv[argv.index("-mountpoint") + 1])
-            shutil.copytree(self.dmg_app_source, mnt / "GitTurtle.app")
+            shutil.copytree(self.dmg_app_source, mnt / "GitTurtle.app", symlinks=True)
             signing.normalize_bundle_modes(mnt / "GitTurtle.app")
             os.symlink("/Applications", mnt / "Applications")
             bg_dir = mnt / ".background"
@@ -269,18 +360,26 @@ class SigningSimulationTests(unittest.TestCase):
         resources.mkdir(parents=True)
         executable = self.app / "Contents/MacOS/gitturtle"
         executable.parent.mkdir()
-        executable.write_bytes(b"\xcf\xfa\xed\xfeSIMULATED-MACHO")
+        executable.write_bytes(ARM64_MACHO + b"SIMULATED-MACHO")
         executable.chmod(0o755)
         for resource in ("AppIcon.icns", "Assets.car"):
             (resources / resource).write_bytes(b"SIMULATED-RESOURCE")
-        plist = {"CFBundleIdentifier": "com.gitturtle.GitTurtle", "CFBundleExecutable": "gitturtle",
-                 "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "0.1.0",
-                 "CFBundleVersion": "0.1.0"}
+        _add_fake_sparkle(self.app)
+        plist = {
+            "CFBundleIdentifier": "com.gitturtle.GitTurtle",
+            "CFBundleExecutable": "gitturtle",
+            "CFBundlePackageType": "APPL",
+            "CFBundleShortVersionString": "0.1.0",
+            "CFBundleVersion": "1",
+            "SUPublicEDKey": TEST_PUB_KEY,
+            **signing.macos_bundle.REQUIRED_UPDATER_PLIST_VALUES,
+        }
         (self.app / "Contents/Info.plist").write_bytes(plistlib.dumps(plist))
         self.background = self.root / "background.tiff"
         self.background.write_bytes(SAMPLE_TIFF)
         self.args = Namespace(app=self.app, output=self.root / "signed", source="b" * 40,
-                              version="0.1.0", target="aarch64-apple-darwin",
+                              version="0.1.0", build_number=1, sparkle_public_key=TEST_PUB_KEY,
+                              target="aarch64-apple-darwin",
                               executable_sha256=signing.digest(executable),
                               identity=IDENTITY, team_id=TEAM, notary_timeout_seconds=60,
                               dmg_python=Path(sys.executable), dmg_background=self.background)
@@ -314,10 +413,11 @@ class SigningSimulationTests(unittest.TestCase):
         self.assertFalse(self.commands.private.exists())
 
     def test_success_records_exact_final_bytes_but_retains_native_requirement(self):
-        original = {str(path.relative_to(self.app)): path.read_bytes()
-                    for path in self.app.rglob("*") if path.is_file()}
+        original = signing.content_snapshot(self.app)
         report = self.run_sign()
         self.assertEqual(report["status"], "signed-notarized-stapled")
+        self.assertEqual(report["build_number"], 1)
+        self.assertEqual(len(report["signature"]["components"]), 5)
         self.assertEqual(report["downloaded_package_gatekeeper_and_launch"], "pending")
         archive = self.args.output / report["final_archive"]["name"]
         dmg_file = self.args.output / report["final_dmg"]["name"]
@@ -336,8 +436,7 @@ class SigningSimulationTests(unittest.TestCase):
             self.assertIn("GitTurtle.app/Contents/CodeResources", shipped.namelist())
             binary = shipped.read("GitTurtle.app/Contents/MacOS/gitturtle")
             self.assertEqual(hashlib.sha256(binary).hexdigest(), report["post_staple_executable_sha256"])
-        self.assertEqual(original, {str(path.relative_to(self.app)): path.read_bytes()
-                                  for path in self.app.rglob("*") if path.is_file()})
+        self.assertEqual(original, signing.content_snapshot(self.app))
         self.assertNotEqual(report["pre_sign_executable_sha256"], report["signed_executable_sha256"])
         self.assertEqual(
             (self.args.output / "SHA256SUMS").read_text(),
@@ -346,10 +445,23 @@ class SigningSimulationTests(unittest.TestCase):
         self.assert_cleanup()
         self.assertEqual(sorted(path.name for path in self.args.output.iterdir()),
                          sorted([archive.name, dmg_file.name, "SHA256SUMS", "signing-result.json"]))
-        command = next(argv for label, argv, _ in self.commands.calls if label == "sign-app")
-        self.assertNotIn("--deep", command)
-        self.assertNotEqual(command[command.index("--sign") + 1], "-")
-        self.assertNotIn("--preserve-metadata", command)
+        sign_steps = [(label, argv) for label, argv, _ in self.commands.calls if label.startswith("sign-") and label != "sign-dmg"]
+        self.assertEqual(
+            [label for label, _ in sign_steps],
+            [step for step, _, _, _ in signing.macos_bundle.INSIDE_OUT_SIGNING_PLAN],
+        )
+        for label, argv in sign_steps:
+            self.assertNotIn("--deep", argv, label)
+            self.assertIn("--timestamp", argv, label)
+            self.assertIn("--options", argv, label)
+            self.assertIn("runtime", argv, label)
+            self.assertIn("--entitlements", argv, label)
+            self.assertNotEqual(argv[argv.index("--sign") + 1], "-", label)
+            self.assertNotIn("--preserve-metadata", argv, label)
+        self.assertEqual(
+            sign_steps[0][1][sign_steps[0][1].index("--identifier") + 1],
+            "org.sparkle-project.Sparkle.Autoupdate",
+        )
         dmg_cmd = next(argv for label, argv, _ in self.commands.calls if label == "sign-dmg")
         self.assertNotIn("--deep", dmg_cmd)
         self.assertIn("--timestamp", dmg_cmd)
@@ -431,11 +543,11 @@ class SigningSimulationTests(unittest.TestCase):
 
     def test_compiled_identity_and_architecture_must_match(self):
         base = {"application": "GitTurtle", "source_revision": "b" * 40,
-                "version": "0.1.0", "source_tree": "clean", "profile": "release",
+                "version": "0.1.0", "build": 1, "source_tree": "clean", "profile": "release",
                 "target": "aarch64-apple-darwin"}
         for key, value in (("source_revision", "c" * 40), ("source_tree", "modified"),
                            ("source_tree", "unknown"), ("profile", "debug"),
-                           ("version", "0.2.0"), ("application", "Other"),
+                           ("version", "0.2.0"), ("build", 2), ("build", "1"), ("application", "Other"),
                            ("target", "x86_64-apple-darwin")):
             self.behavior = {"identity": {**base, key: value}}
             with self.subTest(key=key, value=value), self.assertRaisesRegex(signing.SigningError, "Compiled identity"):
@@ -447,6 +559,14 @@ class SigningSimulationTests(unittest.TestCase):
             with self.subTest(architecture=value), self.assertRaisesRegex(signing.SigningError, "architecture"):
                 self.run_sign()
             shutil.rmtree(self.args.output)
+        self.behavior = {"sparkle_architecture": "arm64 x86_64"}
+        with self.assertRaisesRegex(signing.SigningError, "Sparkle Mach-O architecture"):
+            self.run_sign()
+        shutil.rmtree(self.args.output)
+        self.behavior = {"rpath_output": b"Load command 0\n"}
+        with self.assertRaisesRegex(signing.SigningError, "LC_RPATH"):
+            self.run_sign()
+        shutil.rmtree(self.args.output)
 
     def test_existing_or_dangling_output_is_never_replaced(self):
         self.args.output.mkdir()
@@ -498,7 +618,7 @@ class SigningSimulationTests(unittest.TestCase):
         value = plistlib.loads(path.read_bytes())
         value["CFBundleIdentifier"] = "other.application"
         path.write_bytes(plistlib.dumps(value))
-        with self.assertRaisesRegex(signing.SigningError, "property list"):
+        with self.assertRaisesRegex(signing.SigningError, r"property list|Info\.plist"):
             self.run_sign()
 
     def test_every_keychain_and_service_failure_cleans_and_never_succeeds(self):
@@ -675,17 +795,27 @@ class SigningSimulationTests(unittest.TestCase):
         previous_umask = os.umask(0o077)
         self.addCleanup(os.umask, previous_umask)
         # Simulate a legacy umask-077 ad-hoc input bundle (0700 dirs, 0600 files).
-        executable = self.app / "Contents/MacOS/gitturtle"
+        allowed_execs = signing.macos_bundle.ALLOWED_EXECUTABLES
+        allowed_links = signing.macos_bundle.ALLOWED_SYMLINKS
         self.app.chmod(0o700)
-        for path in self.app.rglob("*"):
-            if path.is_dir():
-                path.chmod(0o700)
-            elif path != executable:
-                path.chmod(0o600)
-        original_modes = {
-            path.relative_to(self.app).as_posix(): stat.S_IMODE(path.lstat().st_mode)
-            for path in self.app.rglob("*")
-        }
+        original_modes = {}
+        for directory, folders, files in os.walk(self.app, followlinks=False):
+            for name in sorted(folders + files):
+                path = Path(directory) / name
+                rel = path.relative_to(self.app).as_posix()
+                st = path.lstat()
+                if stat.S_ISLNK(st.st_mode):
+                    if os.chmod in os.supports_follow_symlinks:
+                        os.chmod(path, 0o700, follow_symlinks=False)
+                    original_modes[rel] = ("symlink", os.readlink(path))
+                elif stat.S_ISDIR(st.st_mode):
+                    path.chmod(0o700)
+                    original_modes[rel] = ("dir", 0o700)
+                elif rel not in allowed_execs:
+                    path.chmod(0o600)
+                    original_modes[rel] = ("file", 0o600)
+                else:
+                    original_modes[rel] = ("file", stat.S_IMODE(st.st_mode))
         observed = {}
 
         def observe(label, argv, private):
@@ -735,10 +865,19 @@ class SigningSimulationTests(unittest.TestCase):
 
         # Input app stays completely unchanged on disk.
         self.assertEqual(stat.S_IMODE(self.app.lstat().st_mode), 0o700)
-        self.assertEqual(
-            {path.relative_to(self.app).as_posix(): stat.S_IMODE(path.lstat().st_mode) for path in self.app.rglob("*")},
-            original_modes,
-        )
+        after_modes = {}
+        for directory, folders, files in os.walk(self.app, followlinks=False):
+            for name in sorted(folders + files):
+                path = Path(directory) / name
+                rel = path.relative_to(self.app).as_posix()
+                st = path.lstat()
+                if stat.S_ISLNK(st.st_mode):
+                    after_modes[rel] = ("symlink", os.readlink(path))
+                elif stat.S_ISDIR(st.st_mode):
+                    after_modes[rel] = ("dir", stat.S_IMODE(st.st_mode))
+                else:
+                    after_modes[rel] = ("file", stat.S_IMODE(st.st_mode))
+        self.assertEqual(after_modes, original_modes)
 
         # Private signing output directory and outer files stay 0700/0600.
         archive = self.args.output / report["final_archive"]["name"]
@@ -748,6 +887,7 @@ class SigningSimulationTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(item.lstat().st_mode), 0o600, item.name)
 
         # Every entry inside the shipped ZIP has normalized 0755/0644 modes and zero ._* sidecars.
+        allowed_zip_execs = {f"GitTurtle.app/{rel}" for rel in allowed_execs}
         with zipfile.ZipFile(archive) as shipped:
             names = shipped.namelist()
             self.assertIn("GitTurtle.app/Contents/_CodeSignature/CodeResources", names)
@@ -756,8 +896,13 @@ class SigningSimulationTests(unittest.TestCase):
                 parts = entry.filename.rstrip("/").split("/")
                 self.assertEqual(parts[0], "GitTurtle.app")
                 self.assertFalse(any(part.startswith("._") for part in parts), entry.filename)
-                mode = stat.S_IMODE(entry.external_attr >> 16)
-                if entry.is_dir() or entry.filename == "GitTurtle.app/Contents/MacOS/gitturtle":
+                full_mode = entry.external_attr >> 16
+                mode = stat.S_IMODE(full_mode)
+                if stat.S_ISLNK(full_mode):
+                    self.assertIn(mode, signing.macos_bundle.ALLOWED_ZIP_SYMLINK_MODES, entry.filename)
+                    rel = entry.filename.removeprefix("GitTurtle.app/")
+                    self.assertEqual(shipped.read(entry).decode("utf-8"), allowed_links[rel], entry.filename)
+                elif entry.is_dir() or entry.filename in allowed_zip_execs:
                     self.assertEqual(mode, 0o755, entry.filename)
                 else:
                     self.assertEqual(mode, 0o644, entry.filename)
@@ -770,6 +915,7 @@ class SigningSimulationTests(unittest.TestCase):
                 ("inline-appledouble", {"extra_zip_entries": {stage: [("GitTurtle.app/Contents/._Info.plist", stat.S_IFREG | 0o644, b"ad")]}}),
                 ("private-dir", {"override_zip_modes": {stage: {"GitTurtle.app/Contents/": stat.S_IFDIR | 0o700}}}),
                 ("private-file", {"override_zip_modes": {stage: {"GitTurtle.app/Contents/Info.plist": stat.S_IFREG | 0o600}}}),
+                ("private-symlink", {"override_zip_modes": {stage: {"GitTurtle.app/Contents/Frameworks/Sparkle.framework/Resources": stat.S_IFLNK | 0o700}}}),
                 ("exec-resource", {"override_zip_modes": {stage: {"GitTurtle.app/Contents/Info.plist": stat.S_IFREG | 0o755}}}),
             )
             for label, behavior in cases:
@@ -916,6 +1062,57 @@ class SigningSimulationTests(unittest.TestCase):
         with self.assertRaisesRegex(signing.SigningError, "DMG Python"):
             self.run_sign()
         self.assertIsNone(self.commands)
+
+    def test_sparkle_allowlist_and_inner_component_signature_refusals(self):
+        # Inner component wrong Team ID, missing runtime, or non-empty entitlements fail closed.
+        for label, behavior in (
+            ("wrong-team", {"component_signature_changes": {"Autoupdate": {"TeamIdentifier": "OTHERTEAMX"}}}),
+            ("wrong-id", {"component_signature_changes": {"Autoupdate": {"Identifier": "Autoupdate-random"}}}),
+            ("no-runtime", {"component_signature_changes": {"Sparkle.framework": {"CodeDirectory": "v=20500 flags=0x0(none)"}}}),
+            ("nonempty-ent", {"component_entitlements": {"Updater.app": {"com.apple.security.cs.allow-jit": True}}}),
+        ):
+            self.behavior = behavior
+            with self.subTest(case=label), self.assertRaises(signing.SigningError):
+                self.run_sign()
+            self.assert_cleanup()
+            self.assert_failed_without_final()
+            shutil.rmtree(self.args.output)
+        self.behavior = {}
+        self.commands = None
+
+        # Unexpected nested binary / stripped XPCServices / extra symlink fail before any command.
+        vb = self.app / "Contents/Frameworks/Sparkle.framework/Versions/B"
+        evil_bin = vb / "evil"
+        evil_bin.write_bytes(ARM64_MACHO + b"evil")
+        evil_bin.chmod(0o755)
+        with self.assertRaises(signing.SigningError):
+            self.run_sign()
+        self.assertIsNone(self.commands)
+        evil_bin.unlink()
+
+        xpc = vb / "XPCServices/Downloader.xpc"
+        xpc.mkdir(parents=True)
+        with self.assertRaises(signing.SigningError):
+            self.run_sign()
+        self.assertIsNone(self.commands)
+        shutil.rmtree(vb / "XPCServices")
+
+        stray_link = vb / "Resources/escape"
+        os.symlink("/etc/passwd", stray_link)
+        with self.assertRaises(signing.SigningError):
+            self.run_sign()
+        self.assertIsNone(self.commands)
+        stray_link.unlink()
+
+        shutil.rmtree(self.app / "Contents/Frameworks")
+        with self.assertRaisesRegex(signing.SigningError, "Sparkle.framework"):
+            self.run_sign()
+        self.assertIsNone(self.commands)
+
+    def test_content_snapshot_records_symlinks_without_following(self):
+        snap = signing.content_snapshot(self.app)
+        for rel, target in signing.macos_bundle.ALLOWED_SYMLINKS.items():
+            self.assertEqual(snap[rel], ("symlink", target))
 
 
 class LocalSubprocessTests(unittest.TestCase):

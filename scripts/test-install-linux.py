@@ -250,7 +250,7 @@ class BundlePayloadTests(unittest.TestCase):
         header[:6] = b"\x7fELF\x02\x01"
         header[18:20] = elf_machine.to_bytes(2, "little")
         (self.bundle / "bin/gitturtle").write_bytes(header)
-        self.compiled = dict(application="GitTurtle", version="0.1.0", source_revision="a" * 40,
+        self.compiled = dict(application="GitTurtle", version="0.1.0", build=1, source_revision="a" * 40,
                              source_tree="clean", target=target, profile="release",
                              rustc="rustc 1.98.0", build_unix_seconds="1789492155")
         inventory = dict(target=target, cargo_lock_sha256="b" * 64,

@@ -67,19 +67,43 @@ trusted-ref policy. It never creates or moves a tag.
    the platform package checks before upload. License gaps fail before upload;
    development packages cannot become release inputs.
 3. **Optional signing** consumes only the macOS package created by this workflow
-   run and attempt. Archive and manifest digests, source, version, target, original
-   executable digest, full notices and the ad-hoc signature are checked before
-   the credential-bearing step. The constant `gitturtle-macos-signing`
-   environment must authorize the precise context. The signing helper handles
+   run and attempt. Archive and manifest digests, source, version, monotonic
+   integer `build_number`, target, original executable digest, `@executable_path/../Frameworks`
+   `LC_RPATH`, exact thinned `arm64` `Sparkle.framework` (`2.10.1`, stripped of
+   `XPCServices/`, `Headers/`, `Modules/`, and `PrivateHeaders/`), full notices
+   and the ad-hoc signature are checked before the credential-bearing step. The
+   constant `gitturtle-macos-signing` environment must authorize the precise
+   context (`GITTURTLE_SIGNING_CONTEXT`). The signing helper executes the
+   explicit 5-step inside-out `codesign` plan without `--deep`, handles
    credentials and cleanup; no signing step builds Rust or runs PR code.
+   - **Optional signed update feeds (`sign_updates: true`, with required
+     `release_summary` hashed into `approval_sha256`):** run in **two separate**
+     protected GitHub environments — `gitturtle-sparkle-signing`
+     (`GITTURTLE_SPARKLE_SIGNING_CONTEXT`, `SPARKLE_EDDSA_PRIVATE_KEY`, on
+     `macos-26`, strictly after `sign` appends `build-info.json` so EdDSA
+     signatures cover the exact final post-staple `release_archive` bytes and
+     never pre-append `final_archive`) and `gitturtle-linux-signing`
+     (`GITTURTLE_LINUX_SIGNING_CONTEXT`, `LINUX_MINISIGN_PRIVATE_KEY`,
+     `LINUX_MINISIGN_KEY_PASSWORD`, on `ubuntu-24.04`, using pinned
+     `minisign 2.0.0` `-S -H` prehashed `ED` signatures). Neither key is ever
+     co-located with the Apple Developer ID `.p12`. Each job independently
+     self-verifies all emitted signatures against the committed public keys in
+     [`scripts/release/updater-config.json`](../scripts/release/updater-config.json)
+     in a secret-free step before uploading its artifact.
 4. **Assembly** downloads same-run packages with artifact digest mismatch set to
    `error`, then independently checks package bytes and every inventory notice
    digest. Missing or extra promised platforms fail: a Linux release needs both
    Linux archives, so one without the other fails, and so does an archive that
    the selection did not promise. Cross-platform assembly
    parses and hashes archives; it does not execute downloaded binaries. A signed
-   Mac package additionally needs the accepted signing report, selected
-   certificate/Team ID, final executable digest and final archive digest.
+   Mac package additionally needs the accepted signing report (including
+   `build_number` and all 5 verified inside-out component signatures), selected
+   certificate/Team ID, final executable digest and final archive digest. When
+   `sign_updates` is `true`, assembly also cryptographically re-verifies
+   `appcast.xml`, `GitTurtle-<VERSION>-macos-notes.html`, `linux.json`,
+   `linux.json.minisig`, and both `.tar.gz.minisig` files against the exact
+   copied final archives and includes them (plus receipts) in `SHA256SUMS` and
+   `release-manifest.json` so SLSA provenance covers them.
 5. **Publication** is a separate Ubuntu job with `contents: write`,
    `id-token: write`, and `attestations: write`, selected only by an explicit
    `publish: true`. The constant `gitturtle-release` environment must authorize
@@ -106,7 +130,8 @@ live settings.
 
 Before dispatch, retain a reviewed input record containing all workflow inputs:
 `tag`, `version`, `commit`, `tag_object`, `quality_run`, `platforms`,
-`macos_signing`, `certificate`, `team_id` and `publish`. The certificate is the
+`macos_signing`, `certificate`, `team_id`, `sign_updates`, `release_summary`
+(required plain-text summary when `sign_updates` is `true`) and `publish`. The certificate is the
 exact Developer ID Application SHA-1 fingerprint; the Team ID is also explicit.
 Both must be empty for ad-hoc or Linux-only runs. Choose `publish: false` for
 assembly rehearsal; this is the default. No example here invents a release tag
@@ -394,6 +419,7 @@ python3 scripts/release/sign-macos.py \
   --output "$NEW_SIGNING_OUTPUT" \
   --source "$RELEASE_SOURCE_SHA" \
   --version "$RELEASE_VERSION" \
+  --build-number "$RELEASE_BUILD_NUMBER" \
   --target aarch64-apple-darwin \
   --executable-sha256 "$EXPECTED_INPUT_EXECUTABLE_SHA256" \
   --identity "$EXPECTED_CERTIFICATE_SHA1" \
@@ -406,25 +432,45 @@ certificate name. The imported keychain must expose exactly one valid signing
 identity with that fingerprint and the expected Developer ID Application Team
 ID. The input app stays unchanged. Existing outputs, including dangling
 symlinks, are refused. The helper copies into a private workspace, compares
-every input file's bytes/mode with the copy and checks compiled clean source,
-version, release profile, physical Mach-O architecture, bundle identifier and
-version fields. It rejects symlinks, special files, additional executable
-resources, hidden Mach-O files and nested code bundles. Future helper executables
-or frameworks need an explicit signing plan before this boundary is extended.
+every input file's bytes/mode and exact symlink targets (without following
+symlinks) with the copy and checks compiled clean source, version, monotonic
+integer `build`, release profile, physical `arm64` Mach-O architecture (on the
+main executable and all 3 thinned Sparkle `2.10.1` Mach-Os), `@executable_path/../Frameworks`
+`LC_RPATH`, bundle identifier, `LSMinimumSystemVersion = 12.0`, monotonic
+`CFBundleVersion`, `SUPublicEDKey`, and required Sparkle `Info.plist` keys
+(leaving `SUEnableAutomaticChecks` unset). It enforces the closed allowlist in
+[`scripts/release/macos_bundle.py`](../scripts/release/macos_bundle.py) and
+rejects any other symlink, special file, stripped `XPCServices/`/`Headers/`/`Modules/`/`PrivateHeaders/`
+entry, `.dylib`/`.so`/`.a`, extra executable, hidden Mach-O, or nested bundle.
 
-The current bundle has one main executable and no nested code. `codesign` signs
-the app bundle to seal that executable and its resources, with a secure
-timestamp, hardened runtime and an empty entitlement dictionary. There is no
-`--deep` signing, inherited debugging entitlement, speculative JIT allowance or
-disabled library validation. Strict deep verification is a separate operation.
-If future code adds nested components, sign them from the inside out with their
-own reviewed options before sealing the app, as described in Apple's
-[distribution-signing guide](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac/).
-The empty entitlement set requires actual GPUI/native verification; add an
-exception only for a reproduced requirement. Apple's
+`codesign` executes the explicit 5-step **inside-out** plan (never `--deep`
+when signing) with `--force --timestamp --options runtime` and an empty
+entitlement dictionary (`{}`):
+1. `Contents/Frameworks/Sparkle.framework/Versions/B/Autoupdate` (with explicit `--identifier org.sparkle-project.Sparkle.Autoupdate`)
+2. `Contents/Frameworks/Sparkle.framework/Versions/B/Updater.app/Contents/MacOS/Updater`
+3. `Contents/Frameworks/Sparkle.framework/Versions/B/Updater.app`
+4. `Contents/Frameworks/Sparkle.framework`
+5. `GitTurtle.app`
+
+There is no `--deep` signing, inherited debugging entitlement, speculative JIT
+allowance or disabled library validation. Post-sign verification runs
+`codesign --verify --deep --strict --verbose=2` on `GitTurtle.app` **plus**
+individual `--verify --strict`, `--display --verbose=4` (`Identifier`,
+`TeamIdentifier`, `Authority`, `Timestamp`, `runtime`), and
+`--entitlements - --xml` (`{}`) across all 5 components. Apple's
+[distribution-signing guide](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac/),
 [Hardened Runtime reference](https://developer.apple.com/documentation/security/hardened-runtime)
 and [notarization diagnostics](https://developer.apple.com/documentation/security/resolving-common-notarization-issues)
 describe those constraints.
+
+Offline/CI update feed generation uses [`scripts/release/update_feed.py`](../scripts/release/update_feed.py)
+(requiring `--signing-result` on `sign-macos` to enforce post-staple,
+post-`build-info.json` signing order, and prehashed `ED` signatures on
+`sign-linux`), with pure-stdlib RFC 8032 prime-order public-key verification in
+[`scripts/release/_ed25519.py`](../scripts/release/_ed25519.py) and committed
+public keys in [`scripts/release/updater-config.json`](../scripts/release/updater-config.json).
+When generating a new Linux minisign keypair with `minisign 2.0.0`, always pass
+`-E` (`minisign -G -E`) because `2.0.0` defaults to SLH-DSA otherwise.
 
 The signing helper performs these sequential state transitions (two distinct
 `notarytool` submissions with zero blind retries so **both** the outer `.dmg`

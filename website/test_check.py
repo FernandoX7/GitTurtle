@@ -164,6 +164,103 @@ class PageChecks(unittest.TestCase):
                 self.install.write_text(original)
                 self.assertTrue(any("GitHub link" in issue for issue in errors), errors)
 
+    def test_updates_directory_strict_allowlist_and_signature_verification(self):
+        import importlib.util
+        import json
+        import os
+        from unittest.mock import patch
+
+        repo_root = Path(__file__).resolve().parents[1]
+        helper_spec = importlib.util.spec_from_file_location(
+            "gt_web_test_feed_helpers", repo_root / "scripts/ci/tests/test_update_feed.py",
+        )
+        helpers = importlib.util.module_from_spec(helper_spec)
+        helper_spec.loader.exec_module(helpers)
+        uf = helpers.update_feed
+
+        site_parent = self.root / "repo"
+        site_root = site_parent / "website"
+        pub = site_root / "public"
+        pub.mkdir(parents=True)
+        (site_root / "asset-provenance.json").write_text('{"assets": []}')
+        (pub / "_headers").write_text("/*\n  X-Content-Type-Options: nosniff\n")
+        (pub / "robots.txt").write_text(f"User-agent: *\nAllow: /\nSitemap: {ORIGIN}/sitemap.xml\n")
+        (pub / "404.html").write_text('<meta name="robots" content="noindex"><a href="/">Home</a>')
+        (pub / "index.html").write_text(
+            '<title>Home</title><meta name="description" content="Home information">'
+            f'<link rel="canonical" href="{ORIGIN}/">'
+            '<script type="application/ld+json">{"@context":"https://schema.org",'
+            '"@type":"SoftwareApplication","name":"GitTurtle","url":"https://gitturtle.com/"}</script>'
+        )
+
+        mac_seed = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+        mac_priv, mac_pub = helpers._make_sparkle_keypair(mac_seed)
+        lin_seed = bytes.fromhex("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb")
+        lin_key_text, lin_pub = helpers._make_minisign_keypair(lin_seed, b"\xaa\xbb\xcc\xdd\xee\xff\x01\x02", encrypted=True)
+        fake_sign = helpers._write_fake_sign_update(self.root)
+        fake_mini = helpers._write_fake_minisign(self.root, expected_password="pw")
+        commit = "a" * 40
+        zpath = helpers._make_macos_zip(self.root, "0.1.0", 1, commit, mac_pub)
+        sres = helpers._make_signing_result(self.root, "0.1.0", commit, zpath, build=1, public_key=mac_pub)
+        notes_src = self.root / "notes.html"
+        notes_src.write_bytes(uf.render_release_notes_html("0.1.0", "Signed web fixture.", []))
+        mac_out = self.root / "mac-out"
+        uf.sign_macos(
+            version="0.1.0", build=1, commit=commit, published_at="2026-12-05T18:00:00Z",
+            zip_path=zpath, dmg_path=None, signing_result_path=sres, notes_html_path=notes_src,
+            output_dir=mac_out, public_key=mac_pub, private_key_env_value=mac_priv, sign_update_bin=fake_sign,
+        )
+        tx = helpers._make_linux_tarball(self.root, "x86_64-unknown-linux-gnu", "0.1.0", commit)
+        ta = helpers._make_linux_tarball(self.root, "aarch64-unknown-linux-gnu", "0.1.0", commit)
+        lin_out = self.root / "lin-out"
+        uf.sign_linux(
+            version="0.1.0", build=1, commit=commit, published_at="2026-12-05T18:00:00Z",
+            x86_64_path=tx, aarch64_path=ta, summary="Linux release.",
+            output_dir=lin_out, public_keys=[lin_pub],
+            private_key_env_value=lin_key_text, password_env_value="pw", minisign_bin=fake_mini,
+        )
+        cfg_path = site_parent / "scripts/release/updater-config.json"
+        cfg_path.parent.mkdir(parents=True)
+        cfg_obj = json.loads((repo_root / "scripts/release/updater-config.json").read_text(encoding="utf-8"))
+        cfg_obj["macos"]["sparkle_public_ed_key"] = mac_pub
+        cfg_obj["linux"]["minisign_public_keys"] = [lin_pub]
+        cfg_path.write_text(json.dumps(cfg_obj), encoding="utf-8")
+
+        (pub / "updates/macos/notes").mkdir(parents=True)
+        (pub / "updates/macos/appcast.xml").write_bytes((mac_out / "appcast.xml").read_bytes())
+        (pub / "updates/macos/notes/0.1.0.html").write_bytes((mac_out / "notes/0.1.0.html").read_bytes())
+        (pub / "updates/linux.json").write_bytes((lin_out / "linux.json").read_bytes())
+        (pub / "updates/linux.json.minisig").write_bytes((lin_out / "linux.json.minisig").read_bytes())
+        self.assertEqual(check_site(site_root, write_sitemap=True), [])
+        self.assertNotIn("/updates/", (pub / "sitemap.xml").read_text())
+
+        # Stray file & secret suffix refused.
+        stray = pub / "updates/secret.key"
+        stray.write_text("nope")
+        self.assertTrue(check_site(site_root))
+        stray.unlink()
+
+        # Orphaned notes file refused.
+        orphan = pub / "updates/macos/notes/0.0.9.html"
+        orphan.write_bytes((pub / "updates/macos/notes/0.1.0.html").read_bytes())
+        self.assertTrue(check_site(site_root))
+        orphan.unlink()
+
+        # Unpaired linux.json (missing .minisig) refused.
+        saved_sig = (pub / "updates/linux.json.minisig").read_bytes()
+        (pub / "updates/linux.json.minisig").unlink()
+        self.assertTrue(check_site(site_root))
+        (pub / "updates/linux.json.minisig").write_bytes(saved_sig)
+
+        # 1-bit tamper in appcast.xml refused.
+        saved_xml = (pub / "updates/macos/appcast.xml").read_bytes()
+        tampered = bytearray(saved_xml)
+        tampered[5] ^= 0x01
+        (pub / "updates/macos/appcast.xml").write_bytes(bytes(tampered))
+        self.assertTrue(check_site(site_root))
+        (pub / "updates/macos/appcast.xml").write_bytes(saved_xml)
+        self.assertEqual(check_site(site_root), [])
+
 
 if __name__ == "__main__":
     unittest.main()

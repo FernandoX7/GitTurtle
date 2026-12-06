@@ -70,5 +70,11 @@
     "file": "ibm-plex-sans-LICENSE.txt",
     "url": "https://raw.githubusercontent.com/IBM/plex/1da12f02587b630c07e92692d21492d722f53614/LICENSE.txt",
     "sha256": "7e6b2818edbd8f6a01ae80641cc8f16a51080d08fb4e532be3a0b6f74adb07da"
+  },
+  {
+    "name": "sparkle",
+    "file": "sparkle-LICENSE",
+    "url": "https://raw.githubusercontent.com/sparkle-project/Sparkle/ab7d71291238df6e0492143b120c9b696a35f603/LICENSE",
+    "sha256": "389a4e4e9a32f059775b13a06e25a591445ba229d2838d26dd3e7c0c45127cfe"
   }
 ]

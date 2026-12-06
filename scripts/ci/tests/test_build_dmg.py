@@ -244,6 +244,33 @@ class DmgLayoutAndPinTests(unittest.TestCase):
         dmg.normalize_app_modes(app)
         self.assertEqual(stat.S_IMODE(stray.lstat().st_mode), 0o644)
 
+    def test_valid_sparkle_framework_in_dmg_passes_and_stray_nested_rejected(self):
+        mount = self.root / "mnt-sparkle"
+        app = _make_valid_mount(mount)
+        fw = app / "Contents/Frameworks/Sparkle.framework"
+        vb = fw / "Versions/B"
+        (vb / "Resources").mkdir(parents=True)
+        (vb / "Updater.app/Contents/MacOS").mkdir(parents=True)
+        (vb / "Updater.app/Contents/Resources").mkdir(parents=True)
+        for rel in ("Sparkle", "Autoupdate", "Updater.app/Contents/MacOS/Updater"):
+            p = vb / rel
+            p.write_bytes(b"\xcf\xfa\xed\xfefixture")
+            p.chmod(0o755)
+        (vb / "Resources/Info.plist").write_bytes(b"<plist/>")
+        (vb / "Updater.app/Contents/Info.plist").write_bytes(b"<plist/>")
+        os.symlink("B", fw / "Versions/Current")
+        for name in ("Sparkle", "Resources", "Autoupdate", "Updater.app"):
+            os.symlink(f"Versions/Current/{name}", fw / name)
+        dmg.normalize_app_modes(app)
+        expected = dmg.app_snapshot(app)
+        actual = dmg.verify_mounted_layout(mount, expected_app=expected)
+        self.assertEqual(actual, expected)
+        # Re-introducing stripped sandbox XPCServices must fail closed.
+        xpc = vb / "XPCServices/Downloader.xpc"
+        xpc.mkdir(parents=True)
+        with self.assertRaises(dmg.DmgError):
+            dmg.verify_mounted_layout(mount)
+
 
 if __name__ == "__main__":
     unittest.main()

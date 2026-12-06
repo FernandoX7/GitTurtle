@@ -55,6 +55,7 @@ def _load_build_dmg():
 
 
 dmg_builder = _load_build_dmg()
+macos_bundle = dmg_builder.macos_bundle
 
 APP_ID = "com.gitturtle.GitTurtle"
 MAX_OUTPUT = 2 * 1024 * 1024
@@ -150,6 +151,14 @@ def validate_options(args) -> None:
         raise SigningError("Output already exists; refusing to replace it")
     if args.output.is_relative_to(args.app):
         raise SigningError("Output cannot be inside the input app")
+    build_number = getattr(args, "build_number", None)
+    if build_number is None:
+        build_number = macos_bundle.read_updater_config(ROOT, SigningError)["build_number"]
+    args.build_number = macos_bundle.validate_build_number(build_number, SigningError)
+    pub_key = getattr(args, "sparkle_public_key", None)
+    if pub_key is None:
+        pub_key = macos_bundle.read_updater_config(ROOT, SigningError).get("macos", {}).get("sparkle_public_ed_key", "")
+    args.sparkle_public_key = macos_bundle.validate_public_ed_key(pub_key, SigningError)
 
     dmg_background = getattr(args, "dmg_background", None)
     if dmg_background is None:
@@ -188,156 +197,66 @@ def validate_options(args) -> None:
 
 
 def validate_bundle(app: Path, args) -> Path:
-    """Only the current one-executable bundle is supported, never unknown code."""
+    """Enforce the exact closed Sparkle 2.10.1 layout, arm64 Mach-Os, symlinks, and Info.plist."""
+    macos_bundle.validate_app_structure(
+        app, SigningError, max_entries=MAX_BUNDLE_ENTRIES, require_sparkle=True,
+    )
     executable = app / "Contents/MacOS/gitturtle"
-    count = 0
-    for directory, folders, files in os.walk(app, followlinks=False):
-        for name in folders + files:
-            path = Path(directory) / name
-            mode = path.lstat().st_mode
-            count += 1
-            if count > MAX_BUNDLE_ENTRIES or not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
-                raise SigningError("Unsupported bundle entry or excessive entry count")
-            if stat.S_ISDIR(mode):
-                if path.suffix in {".app", ".framework", ".appex", ".xpc", ".bundle"}:
-                    raise SigningError("Nested code bundles require an explicit signing plan")
-            else:
-                with path.open("rb") as stream:
-                    magic = stream.read(4)
-                if path != executable and (mode & 0o111 or magic in MACHO):
-                    raise SigningError("Unexpected executable bundle content")
     regular_file(executable)
-    with executable.open("rb") as stream:
-        if stream.read(4) not in MACHO or not executable.stat().st_mode & 0o111:
-            raise SigningError("Main executable is not an executable Mach-O file")
     try:
         info = plistlib.loads(regular_file(app / "Contents/Info.plist", 256 * 1024))
     except (ValueError, plistlib.InvalidFileException):
         raise SigningError("Invalid app property list") from None
-    expected = {"CFBundleIdentifier": APP_ID,
-                "CFBundleExecutable": "gitturtle", "CFBundlePackageType": "APPL",
-                "CFBundleShortVersionString": args.version, "CFBundleVersion": args.version}
-    if not isinstance(info, dict) or any(info.get(k) != v for k, v in expected.items()):
-        raise SigningError("App property list does not match the release identity")
+    macos_bundle.validate_info_plist(
+        info,
+        SigningError,
+        version=args.version,
+        build_number=args.build_number,
+        expected_public_ed_key=args.sparkle_public_key,
+        require_updater_keys=True,
+    )
     for resource in ("AppIcon.icns", "Assets.car"):
         regular_file(app / "Contents/Resources" / resource)
     return executable
 
 
 def _chmod_nofollow(path: Path, mode: int) -> None:
-    if os.chmod in os.supports_follow_symlinks:
-        os.chmod(path, mode, follow_symlinks=False)
-    else:
-        os.chmod(path, mode)
+    macos_bundle.chmod_nofollow(path, mode)
 
 
 def normalize_bundle_modes(app: Path) -> None:
-    """Normalize staged .app modes to 0755/0644 without masking unexpected execute bits."""
-    root_mode = app.lstat().st_mode
-    if not stat.S_ISDIR(root_mode):
-        raise SigningError("Expected a regular app directory")
-    executable = app / "Contents/MacOS/gitturtle"
-    count = 0
-    _chmod_nofollow(app, 0o755)
-    for directory, folders, files in os.walk(app, followlinks=False):
-        folders.sort()
-        for name in sorted(folders + files):
-            path = Path(directory) / name
-            mode = path.lstat().st_mode
-            count += 1
-            if count > MAX_BUNDLE_ENTRIES or not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
-                raise SigningError("Unsupported bundle entry or excessive entry count")
-            if stat.S_ISDIR(mode):
-                _chmod_nofollow(path, 0o755)
-            elif mode & 0o7000:
-                raise SigningError("Unexpected special mode bits on bundle file")
-            elif path == executable:
-                if not (mode & 0o111):
-                    raise SigningError("Main executable is not executable")
-                _chmod_nofollow(path, 0o755)
-            else:
-                if mode & 0o111:
-                    raise SigningError("Unexpected executable bundle content")
-                _chmod_nofollow(path, 0o644)
+    """Normalize staged .app modes to 0755/0644, skipping allowlisted Sparkle symlinks."""
+    macos_bundle.normalize_app_modes(app, SigningError, max_entries=MAX_BUNDLE_ENTRIES, require_sparkle=True)
 
 
 def verify_bundle_modes(app: Path) -> None:
-    """Require 0755 on bundle dirs and Contents/MacOS/gitturtle, 0644 on all other files."""
-    root_mode = app.lstat().st_mode
-    if not stat.S_ISDIR(root_mode) or stat.S_IMODE(root_mode) != 0o755:
-        raise SigningError("Bundle directory has unexpected mode")
-    executable = app / "Contents/MacOS/gitturtle"
-    count = 0
-    for directory, folders, files in os.walk(app, followlinks=False):
-        folders.sort()
-        for name in sorted(folders + files):
-            path = Path(directory) / name
-            raw_mode = path.lstat().st_mode
-            count += 1
-            if count > MAX_BUNDLE_ENTRIES or not (stat.S_ISREG(raw_mode) or stat.S_ISDIR(raw_mode)):
-                raise SigningError("Unsupported bundle entry or excessive entry count")
-            mode = stat.S_IMODE(raw_mode)
-            if stat.S_ISDIR(raw_mode):
-                if mode != 0o755:
-                    raise SigningError("Bundle directory has unexpected mode")
-            else:
-                expected = 0o755 if path == executable else 0o644
-                if mode != expected:
-                    raise SigningError("Bundle file has unexpected mode")
+    """Require strict 0755/0644 modes and exact allowlisted Sparkle symlinks."""
+    macos_bundle.verify_app_modes(app, SigningError, max_entries=MAX_BUNDLE_ENTRIES, require_sparkle=True)
 
 
 def verify_archive_hygiene(archive: Path) -> None:
-    """Reject AppleDouble sidecars, unexpected roots, unsafe paths, and non-0755/0644 modes."""
+    """Reject AppleDouble sidecars, unexpected roots, unsafe paths, bad symlinks, and wrong modes."""
     regular_file(archive)
     if archive.lstat().st_size > MAX_ARCHIVE_BYTES:
         raise SigningError("Archive exceeds size limit")
     try:
-        with zipfile.ZipFile(archive) as zipped:
-            entries = zipped.infolist()
-            if len(entries) > MAX_BUNDLE_ENTRIES:
-                raise SigningError("Archive exceeds entry limit")
-            names = set()
-            folded = set()
-            total = 0
-            for entry in entries:
-                name = entry.filename
-                pieces = name.rstrip("/").split("/")
-                key = name.rstrip("/").casefold()
-                raw_mode = entry.external_attr >> 16
-                kind = stat.S_IFMT(raw_mode)
-                mode = stat.S_IMODE(raw_mode)
-                if (name in names or key in folded or name.startswith("/") or "\\" in name
-                        or any(part in ("", ".", "..") or part.startswith("._") for part in pieces)
-                        or pieces[0] != "GitTurtle.app"
-                        or stat.S_ISLNK(raw_mode) or entry.flag_bits & 1):
-                    raise SigningError("Archive contains unsafe or unexpected entry")
-                if entry.create_system != 3:
-                    raise SigningError("Archive entry lacks Unix mode metadata")
-                if entry.is_dir():
-                    if kind != stat.S_IFDIR or mode != 0o755:
-                        raise SigningError("Archive directory has unexpected mode")
-                else:
-                    expected = 0o755 if name == "GitTurtle.app/Contents/MacOS/gitturtle" else 0o644
-                    if kind != stat.S_IFREG or mode != expected:
-                        raise SigningError("Archive file has unexpected mode")
-                total += entry.file_size
-                if entry.file_size < 0 or total > MAX_EXPANDED_BYTES:
-                    raise SigningError("Expanded archive exceeds size limit")
-                names.add(name)
-                folded.add(key)
-            if "GitTurtle.app/Contents/MacOS/gitturtle" not in names:
-                raise SigningError("Archive is missing main executable")
-            if zipped.testzip() is not None:
-                raise SigningError("Archive CRC verification failed")
+        macos_bundle.verify_zip_entries(
+            archive,
+            SigningError,
+            roots=("GitTurtle.app",),
+            max_entries=MAX_BUNDLE_ENTRIES,
+            max_expanded=MAX_EXPANDED_BYTES,
+            require_sparkle=True,
+            require_build_info=False,
+            check_crc=True,
+        )
     except (zipfile.BadZipFile, zlib.error, RuntimeError, EOFError):
         raise SigningError("Archive is not a valid ZIP") from None
 
 
 def content_snapshot(app: Path) -> dict:
-    """Bind the private copy to all input bytes/modes, not only its executable."""
-    return {str(path.relative_to(app)): (stat.S_IMODE(path.stat().st_mode),
-            digest(path) if path.is_file() else None)
-            for path in app.rglob("*")}
+    """Non-following lstat snapshot binding dirs, file SHA-256/modes, and exact symlink targets."""
+    return macos_bundle.snapshot_app(app, SigningError, max_entries=MAX_BUNDLE_ENTRIES)
 
 
 def load_credentials(environ) -> dict:
@@ -451,15 +370,43 @@ def cancellation_handler():
             signal.signal(sig, handler)
 
 
+def _write_all_fd(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    written = 0
+    while written < len(view):
+        step = os.write(fd, view[written:])
+        if step <= 0:
+            break
+        written += step
+
+
 def _shred_secret_file(path: Path) -> None:
-    """Best-effort zero-overwrite and unlink of a temporary decoded secret file."""
+    """Best-effort random + zero overwrite, fsync, truncate, and unlink without following symlinks."""
     try:
-        info = path.lstat()
-        if stat.S_ISREG(info.st_mode) and info.st_size > 0:
-            with path.open("r+b") as stream:
-                stream.write(b"\x00" * info.st_size)
-                stream.flush()
-                os.fsync(stream.fileno())
+        fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(fd)
+            if stat.S_ISREG(info.st_mode):
+                size = info.st_size
+                if size > 0:
+                    remaining = size
+                    while remaining > 0:
+                        chunk = os.urandom(min(remaining, 65536))
+                        _write_all_fd(fd, chunk)
+                        remaining -= len(chunk)
+                    os.fsync(fd)
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    zeros = b"\x00" * 65536
+                    remaining = size
+                    while remaining > 0:
+                        n = min(remaining, len(zeros))
+                        _write_all_fd(fd, zeros[:n])
+                        remaining -= n
+                    os.fsync(fd)
+                os.ftruncate(fd, 0)
+                os.fsync(fd)
+        finally:
+            os.close(fd)
     except OSError:
         pass
     path.unlink(missing_ok=True)
@@ -526,16 +473,24 @@ def signing_keychain(command, private: Path, credentials: dict, report: dict):
             raise SigningError("Keychain cleanup failed; release output withheld")
 
 
-def verify_identity(command, executable: Path, args) -> dict:
+def verify_identity(command, executable: Path, args, app: Path | None = None) -> dict:
     output, _ = command("verify-compiled-identity", [str(executable), "--build-info"], 15)
     identity = read_json(output, "compiled identity")
     expected = {"application": "GitTurtle", "source_revision": args.source, "version": args.version,
-                "target": args.target, "source_tree": "clean", "profile": "release"}
-    if any(identity.get(key) != value for key, value in expected.items()):
+                "build": args.build_number, "target": args.target, "source_tree": "clean", "profile": "release"}
+    if any(type(identity.get(key)) is not type(value) or identity.get(key) != value for key, value in expected.items()):
         raise SigningError("Compiled identity does not match the clean release input")
     output, _ = command("verify-mach-o-architecture", ["/usr/bin/lipo", "-archs", str(executable)])
     if output.decode("ascii", errors="replace").split() != [TARGETS[args.target]]:
         raise SigningError("Mach-O architecture does not match the expected single target")
+    rpath_out, _ = command("verify-mach-o-rpath", ["/usr/bin/otool", "-l", str(executable)])
+    macos_bundle.verify_macho_rpaths(rpath_out.decode("utf-8", errors="replace"), SigningError)
+    bundle_root = app if app is not None else executable.parents[2]
+    for rel_exec in sorted(macos_bundle.SPARKLE_EXECUTABLES):
+        helper = bundle_root / rel_exec
+        helper_arch, _ = command("verify-sparkle-architecture", ["/usr/bin/lipo", "-archs", str(helper)])
+        if helper_arch.decode("ascii", errors="replace").split() != [TARGETS[args.target]]:
+            raise SigningError("Sparkle Mach-O architecture does not match the expected single target")
     return expected
 
 
@@ -549,11 +504,13 @@ def _parse_codesign_fields(output: bytes) -> tuple[list[str], dict[str, list[str
     return lines, fields
 
 
-def verify_signature(command, app: Path, args) -> dict:
-    command("verify-strict-signature", ["/usr/bin/codesign", "--verify", "--deep", "--strict", "--verbose=2", str(app)])
-    _, output = command("inspect-signature", ["/usr/bin/codesign", "--display", "--verbose=4", str(app)])
+def _inspect_component_signature(command, target: Path, expected_identifier: str, args, *, is_root: bool) -> dict:
+    if not is_root:
+        command("verify-component-signature", ["/usr/bin/codesign", "--verify", "--strict", "--verbose=2", str(target)])
+    inspect_label = "inspect-signature" if is_root else "inspect-component-signature"
+    _, output = command(inspect_label, ["/usr/bin/codesign", "--display", "--verbose=4", str(target)])
     lines, fields = _parse_codesign_fields(output)
-    if fields.get("TeamIdentifier") != [args.team_id] or fields.get("Identifier") != [APP_ID]:
+    if fields.get("TeamIdentifier") != [args.team_id] or fields.get("Identifier") != [expected_identifier]:
         raise SigningError("Signature identity mismatch")
     authority = fields.get("Authority", [""])[0]
     if not authority.startswith("Developer ID Application: ") or not authority.endswith(f"({args.team_id})"):
@@ -563,15 +520,28 @@ def verify_signature(command, app: Path, args) -> dict:
         raise SigningError("Signature lacks a secure timestamp")
     if not any(re.search(r"flags=0x[0-9a-fA-F]+\([^)]*\bruntime\b", line) for line in lines):
         raise SigningError("Signature lacks hardened runtime")
-    entitlements, _ = command("inspect-entitlements", ["/usr/bin/codesign", "--display", "--entitlements", "-", "--xml", str(app)])
+    ent_label = "inspect-entitlements" if is_root else "inspect-component-entitlements"
+    entitlements, _ = command(ent_label, ["/usr/bin/codesign", "--display", "--entitlements", "-", "--xml", str(target)])
     try:
         if entitlements.strip() and plistlib.loads(entitlements) != {}:
             raise SigningError("Unexpected entitlement; review before distributing")
     except (ValueError, plistlib.InvalidFileException):
         raise SigningError("Malformed signed entitlements") from None
+    return {"identifier": expected_identifier, "team_id": args.team_id,
+            "hardened_runtime": True, "entitlements": {}, "secure_timestamp": True}
+
+
+def verify_signature(command, app: Path, args) -> dict:
+    command("verify-strict-signature", ["/usr/bin/codesign", "--verify", "--deep", "--strict", "--verbose=2", str(app)])
+    components = []
+    for _step, rel, expected_id, _explicit_id in macos_bundle.INSIDE_OUT_SIGNING_PLAN:
+        is_root = rel == "."
+        target = app if is_root else app / rel
+        summary = _inspect_component_signature(command, target, expected_id, args, is_root=is_root)
+        components.append({"path": rel, **summary})
     return {"type": "Developer ID Application", "team_id": args.team_id,
             "certificate_sha1": args.identity.upper(), "hardened_runtime": True,
-            "entitlements": {}, "secure_timestamp": True}
+            "entitlements": {}, "secure_timestamp": True, "components": components}
 
 
 def verify_dmg_signature(command, dmg: Path, args) -> dict:
@@ -796,7 +766,10 @@ def sign(args, command_factory=Commands, environ=None, platform=None) -> dict:
     expected_bg_sha = digest(args.dmg_background)
     args.output.mkdir(mode=0o700)
     report = {"schema_version": 1, "status": "failed", "commands": [],
-              "source_revision": args.source, "version": args.version, "target": args.target,
+              "source_revision": args.source, "version": args.version, "build_number": args.build_number,
+              "target": args.target,
+              "sparkle_version": macos_bundle.SPARKLE_VERSION,
+              "sparkle_public_ed_key": args.sparkle_public_key,
               "pre_sign_executable_sha256": args.executable_sha256,
               "downloaded_package_gatekeeper_and_launch": "pending"}
     command = command_factory(report)
@@ -836,14 +809,21 @@ def sign(args, command_factory=Commands, environ=None, platform=None) -> dict:
                     matches[0][1].startswith("Developer ID Application: ") and matches[0][1].endswith(f"({args.team_id})")
                 ):
                     raise SigningError("Imported identity does not match the expected certificate and team")
-                # Current package has one main executable and no nested code.
-                # Signing the app seals that executable and its resources together.
-                command("sign-app", ["/usr/bin/codesign", "--force", "--sign", args.identity,
+                # Explicit allowlisted inside-out signing plan for Sparkle 2.10.1 + GitTurtle.app.
+                # NEVER pass `--deep` when signing (ADR 0005 / docs/updater.md Section 6.4).
+                for step_label, rel, expected_id, explicit_id in macos_bundle.INSIDE_OUT_SIGNING_PLAN:
+                    target_path = app if rel == "." else app / rel
+                    argv = ["/usr/bin/codesign", "--force", "--sign", args.identity]
+                    if explicit_id:
+                        argv.extend(["--identifier", expected_id])
+                    argv.extend([
                         "--keychain", str(keychain), "--timestamp", "--options", "runtime",
-                        "--entitlements", str(entitlements), str(app)], 180)
+                        "--entitlements", str(entitlements), str(target_path),
+                    ])
+                    command(step_label, argv, 180)
                 normalize_bundle_modes(app)
                 report["signature"] = verify_signature(command, app, args)
-                if verify_identity(command, staged_executable, args) != report["compiled_identity"]:
+                if verify_identity(command, staged_executable, args, app=app) != report["compiled_identity"]:
                     raise SigningError("Signed executable identity changed")
                 report["signed_executable_sha256"] = digest(staged_executable)
                 verify_bundle_modes(app)
@@ -871,8 +851,9 @@ def sign(args, command_factory=Commands, environ=None, platform=None) -> dict:
                 verify_signature(command, app, args)
                 validate_bundle(app, args)
                 verify_bundle_modes(app)
-                verify_identity(command, staged_executable, args)
+                verify_identity(command, staged_executable, args, app=app)
                 report["post_staple_executable_sha256"] = digest(staged_executable)
+                report["sparkle_executable_bytes"] = (app / macos_bundle.SPARKLE_BIN).lstat().st_size
                 report["staple_validation"] = "passed"
                 command("archive-stapled-app", ["/usr/bin/ditto", "-c", "-k", *DITTO_NO_METADATA, "--keepParent", str(app), str(partial)], 300)
                 regular_file(partial)
@@ -979,6 +960,10 @@ def main() -> int:
     parser.add_argument("--output", type=Path, required=True, help="New private directory; never replaces outputs")
     parser.add_argument("--source", required=True, help="Expected full lowercase commit SHA")
     parser.add_argument("--version", required=True, help="Expected numeric major.minor.patch version")
+    parser.add_argument("--build-number", type=int, default=None,
+                        help="Expected monotonic positive integer CFBundleVersion (default: updater-config.json)")
+    parser.add_argument("--sparkle-public-key", default=None,
+                        help="Expected base64 32-byte SUPublicEDKey (default: updater-config.json)")
     parser.add_argument("--target", required=True, choices=sorted(TARGETS))
     parser.add_argument("--executable-sha256", required=True, help="Expected pre-sign executable SHA-256")
     parser.add_argument("--identity", required=True, help="Expected Developer ID Application certificate SHA-1 fingerprint")

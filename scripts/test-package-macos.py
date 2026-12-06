@@ -18,6 +18,89 @@ import zipfile
 _spec = importlib.util.spec_from_file_location("package_macos", Path(__file__).with_name("package-macos.py"))
 package = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(package)
+TEST_PUB_KEY = "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="
+ARM64_MACHO = b"\xcf\xfa\xed\xfe" + (0x0100000C).to_bytes(4, "little") + b"\0" * 24
+
+
+def _populate_fake_sparkle(dest: Path) -> dict:
+    vb = dest / "Versions/B"
+    (vb / "Resources/en.lproj").mkdir(parents=True)
+    (vb / "Updater.app/Contents/MacOS").mkdir(parents=True)
+    (vb / "Updater.app/Contents/Resources").mkdir(parents=True)
+    for rel in ("Sparkle", "Autoupdate", "Updater.app/Contents/MacOS/Updater"):
+        bin_path = vb / rel
+        bin_path.write_bytes(ARM64_MACHO + rel.encode("ascii"))
+        bin_path.chmod(0o755)
+    (vb / "Resources/Info.plist").write_bytes(plistlib.dumps({
+        "CFBundleIdentifier": "org.sparkle-project.Sparkle",
+        "CFBundleShortVersionString": package.macos_bundle.SPARKLE_VERSION,
+        "CFBundleVersion": package.macos_bundle.SPARKLE_BUNDLE_VERSION,
+        "LSMinimumSystemVersion": package.macos_bundle.MIN_MACOS_VERSION,
+    }))
+    (vb / "Updater.app/Contents/Info.plist").write_bytes(plistlib.dumps({
+        "CFBundleIdentifier": "org.sparkle-project.Sparkle.Updater",
+        "CFBundleShortVersionString": package.macos_bundle.SPARKLE_VERSION,
+        "CFBundleVersion": package.macos_bundle.SPARKLE_BUNDLE_VERSION,
+        "LSMinimumSystemVersion": package.macos_bundle.MIN_MACOS_VERSION,
+    }))
+    os.symlink("B", dest / "Versions/Current")
+    for name in ("Sparkle", "Resources", "Autoupdate", "Updater.app"):
+        os.symlink(f"Versions/Current/{name}", dest / name)
+    return {
+        "version": package.macos_bundle.SPARKLE_VERSION,
+        "bundle_version": package.macos_bundle.SPARKLE_BUNDLE_VERSION,
+        "archive_sha256": package.macos_bundle.SPARKLE_ARCHIVE_SHA256,
+        "arch": "arm64",
+        "stripped": sorted(package.macos_bundle.SPARKLE_STRIP_NAMES),
+        "executable_bytes": {"Autoupdate": 42, "Sparkle": 39, "Updater": 63},
+        "sparkle_executable_bytes": 39,
+        "locales": ["en"],
+    }
+
+
+def _zip_tree_with_symlinks(root: Path, output: Path) -> None:
+    with zipfile.ZipFile(output, "x") as zipped:
+        for directory, folders, files in os.walk(root, followlinks=False):
+            folders.sort()
+            for name in sorted(folders + files):
+                path = Path(directory) / name
+                rel = path.relative_to(root).as_posix()
+                st = path.lstat()
+                if stat.S_ISLNK(st.st_mode):
+                    info = zipfile.ZipInfo(rel)
+                    info.create_system = 3
+                    info.external_attr = (stat.S_IFLNK | stat.S_IMODE(st.st_mode)) << 16
+                    zipped.writestr(info, os.readlink(path).encode("utf-8"))
+                elif stat.S_ISDIR(st.st_mode):
+                    info = zipfile.ZipInfo(rel + "/")
+                    info.create_system = 3
+                    info.external_attr = (stat.S_IFDIR | stat.S_IMODE(st.st_mode)) << 16
+                    zipped.writestr(info, b"")
+                else:
+                    info = zipfile.ZipInfo(rel)
+                    info.create_system = 3
+                    info.external_attr = (stat.S_IFREG | stat.S_IMODE(st.st_mode)) << 16
+                    zipped.writestr(info, path.read_bytes())
+
+
+def _unzip_tree_with_symlinks(zipped: Path, output: Path) -> None:
+    deferred = []
+    with zipfile.ZipFile(zipped) as archive:
+        for entry in archive.infolist():
+            mode_full = entry.external_attr >> 16
+            dest = output / entry.filename
+            if stat.S_ISLNK(mode_full):
+                deferred.append((dest, archive.read(entry).decode("utf-8")))
+            elif entry.is_dir():
+                dest.mkdir(parents=True, exist_ok=True)
+                dest.chmod(stat.S_IMODE(mode_full))
+            else:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(archive.read(entry))
+                dest.chmod(stat.S_IMODE(mode_full))
+    for dest, target in deferred:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        os.symlink(target, dest)
 
 
 class PackageFixtures(unittest.TestCase):
@@ -37,19 +120,35 @@ class PackageFixtures(unittest.TestCase):
         icon = self.project / "assets/AppIcon.icon"
         icon.mkdir(parents=True)
         (icon / "icon.json").write_text('{"groups": []}')
+        updater_cfg = self.project / "scripts/release/updater-config.json"
+        updater_cfg.parent.mkdir(parents=True)
+        updater_cfg.write_text(json.dumps({
+            "schema_version": 1,
+            "build_number": 1,
+            "macos": {"sparkle_public_ed_key": TEST_PUB_KEY},
+            "linux": {"minisign_public_keys": []},
+        }))
         subprocess.run(["git", "init", "-q", str(self.project)], check=True, env=self.git_env)
         self.git("add", ".")
         self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture")
         self.revision = self.git("rev-parse", "HEAD").strip()
         self.binary = self.project / f"target/{package.TARGET}/release/gitturtle"
         self.binary.parent.mkdir(parents=True)
-        self.binary.write_bytes(b"\xcf\xfa\xed\xfe" + (0x0100000C).to_bytes(4, "little") + b"\0" * 24 + b"fixture executable")
+        self.binary.write_bytes(ARM64_MACHO + b"fixture executable")
         self.binary.chmod(0o755)
-        self.compiled = dict(application="GitTurtle", version="0.1.0", source_revision=self.revision,
+        self.compiled = dict(application="GitTurtle", version="0.1.0", build=1, source_revision=self.revision,
                              source_tree="clean", target=package.TARGET, profile="release",
                              rustc="rustc 1.98.0 (fixture)", build_unix_seconds="1789490000")
         self.bundle = self.root / "output/GitTurtle.app"
         self.archive_dir = self.root / "archives"
+        self.sparkle_archive = self.root / "Sparkle-2.10.1.tar.xz"
+        self.sparkle_archive.write_bytes(b"fixture-sparkle-archive")
+        self.rpath = (
+            "Load command 42\n"
+            "          cmd LC_RPATH\n"
+            "      cmdsize 48\n"
+            "         path @executable_path/../Frameworks (offset 12)\n"
+        )
         self.commands = []
         self.fail = None
         self.reviews = []
@@ -60,6 +159,23 @@ class PackageFixtures(unittest.TestCase):
         self.probe = mock.patch.object(package.identity, "probe", side_effect=lambda path: dict(self.compiled))
         self.probe.start()
         self.addCleanup(self.probe.stop)
+        self.sparkle_verify = mock.patch.object(
+            package.macos_bundle, "verify_sparkle_archive_file", return_value=self.sparkle_archive,
+        )
+        self.sparkle_verify.start()
+        self.addCleanup(self.sparkle_verify.stop)
+        self.sparkle_fetch = mock.patch.object(
+            package.macos_bundle, "fetch_or_load_sparkle_archive", return_value=self.sparkle_archive,
+        )
+        self.sparkle_fetch.start()
+        self.addCleanup(self.sparkle_fetch.stop)
+        self.sparkle_stage = mock.patch.object(
+            package.macos_bundle,
+            "stage_sparkle_framework",
+            side_effect=lambda archive, dest, error_cls=ValueError, **kw: _populate_fake_sparkle(dest),
+        )
+        self.sparkle_stage.start()
+        self.addCleanup(self.sparkle_stage.stop)
         self.run = mock.patch.object(package, "run", side_effect=self.fake_run)
         self.run.start()
         self.addCleanup(self.run.stop)
@@ -112,12 +228,14 @@ class PackageFixtures(unittest.TestCase):
         if command[0] == "plutil":
             plistlib.loads(Path(command[-1]).read_bytes())
             return ""
+        if command[:2] == ["otool", "-l"]:
+            return self.rpath
         if command[:2] == ["codesign", "--force"]:
             target = Path(command[-1])
             if target.suffix == ".dmg":
                 with target.open("ab") as stream:
                     stream.write(b"+adhoc-dmg-sig")
-            else:
+            elif target.name == "GitTurtle.app":
                 with (target / "Contents/MacOS/gitturtle").open("ab") as stream:
                     stream.write(b"simulated signature")
             return ""
@@ -131,19 +249,14 @@ class PackageFixtures(unittest.TestCase):
             return self.signature
         if command[:2] == ["ditto", "-c"]:
             root, output = map(Path, command[-2:])
-            with zipfile.ZipFile(output, "x") as zipped:
-                for path in sorted(root.rglob("*")):
-                    zipped.write(path, path.relative_to(root).as_posix())
+            _zip_tree_with_symlinks(root, output)
             return ""
         if command[:2] == ["ditto", "-x"]:
             zipped, output = map(Path, command[-2:])
-            with zipfile.ZipFile(zipped) as archive:
-                archive.extractall(output)
-                for entry in archive.infolist():
-                    (output / entry.filename).chmod((entry.external_attr >> 16) & 0o777)
+            _unzip_tree_with_symlinks(zipped, output)
             return ""
         if command[0] == "ditto":
-            shutil.copytree(command[-2], command[-1])
+            shutil.copytree(command[-2], command[-1], symlinks=True)
             return ""
         if command[0] == "cargo":
             return ""
@@ -310,7 +423,7 @@ class PackageFixtures(unittest.TestCase):
         self.bundle.unlink()
         self.legacy_bundle()
         (self.bundle / "Contents/Resources/link").symlink_to(marker)
-        with self.assertRaisesRegex(package.PackageError, "link or special"):
+        with self.assertRaisesRegex(package.PackageError, "symlink"):
             self.invoke()
         self.assertEqual(marker.read_text(), "preserve")
 
@@ -449,7 +562,7 @@ class PackageFixtures(unittest.TestCase):
                 path = self.root / "bad.zip"
                 with zipfile.ZipFile(path, "w") as archive:
                     archive.writestr(name, "bad")
-                with self.assertRaisesRegex(package.PackageError, "Unsafe or unexpected"):
+                with self.assertRaises(package.PackageError):
                     package.inspect_zip(path)
 
     def test_app_change_during_backup_capture_restored_with_diagnostics(self):
@@ -575,7 +688,7 @@ class PackageFixtures(unittest.TestCase):
                 lock = self.bundle.with_name("." + self.bundle.name + ".package-lock")
                 observed["lock"] = stat.S_IMODE(lock.lstat().st_mode)
             result = real_run(command, **kwargs)
-            if parts[:2] == ["codesign", "--force"]:
+            if parts[:2] == ["codesign", "--force"] and Path(parts[-1]).name == "GitTurtle.app":
                 app = Path(parts[-1])
                 sig_dir = app / "Contents/_CodeSignature"
                 sig_dir.mkdir(mode=0o700)
@@ -612,21 +725,31 @@ class PackageFixtures(unittest.TestCase):
                 self.assertIn(flag, cmd)
             self.assertNotIn("--sequesterRsrc", cmd)
 
-        executable = self.bundle / "Contents/MacOS/gitturtle"
         self.assertEqual(stat.S_IMODE(self.bundle.lstat().st_mode), 0o755)
-        for path in self.bundle.rglob("*"):
-            mode = stat.S_IMODE(path.lstat().st_mode)
-            if path.is_dir() or path == executable:
-                self.assertEqual(mode, 0o755, path)
-            else:
-                self.assertEqual(mode, 0o644, path)
-                self.assertEqual(mode & 0o111, 0, path)
+        allowed_execs = package.macos_bundle.ALLOWED_EXECUTABLES
+        allowed_links = package.macos_bundle.ALLOWED_SYMLINKS
+        for directory, folders, files in os.walk(self.bundle, followlinks=False):
+            for name in sorted(folders + files):
+                path = Path(directory) / name
+                rel = path.relative_to(self.bundle).as_posix()
+                st = path.lstat()
+                if stat.S_ISLNK(st.st_mode):
+                    self.assertEqual(os.readlink(path), allowed_links[rel], rel)
+                    if os.chmod in os.supports_follow_symlinks:
+                        self.assertEqual(stat.S_IMODE(st.st_mode), 0o755, rel)
+                elif stat.S_ISDIR(st.st_mode) or rel in allowed_execs:
+                    self.assertEqual(stat.S_IMODE(st.st_mode), 0o755, rel)
+                else:
+                    mode = stat.S_IMODE(st.st_mode)
+                    self.assertEqual(mode, 0o644, rel)
+                    self.assertEqual(mode & 0o111, 0, rel)
 
         sidecar = self.bundle.with_name("GitTurtle.app.build-info.json")
         archive = self.archive_dir / package.archive_name("0.1.0", self.revision, "release")
         for private_file in (sidecar, archive, Path(str(archive) + ".sha256"), Path(str(archive) + ".manifest.json")):
             self.assertEqual(stat.S_IMODE(private_file.lstat().st_mode), 0o600, private_file.name)
 
+        allowed_zip_execs = {f"GitTurtle.app/{rel}" for rel in allowed_execs}
         with zipfile.ZipFile(archive) as zipped:
             entries = zipped.infolist()
             self.assertTrue(entries)
@@ -634,8 +757,13 @@ class PackageFixtures(unittest.TestCase):
                 parts = entry.filename.rstrip("/").split("/")
                 self.assertNotEqual(parts[0], "__MACOSX")
                 self.assertFalse(any(part.startswith("._") for part in parts), entry.filename)
-                mode = stat.S_IMODE(entry.external_attr >> 16)
-                if entry.is_dir() or entry.filename == "GitTurtle.app/Contents/MacOS/gitturtle":
+                full_mode = entry.external_attr >> 16
+                mode = stat.S_IMODE(full_mode)
+                if stat.S_ISLNK(full_mode):
+                    self.assertIn(mode, package.macos_bundle.ALLOWED_ZIP_SYMLINK_MODES, entry.filename)
+                    rel = entry.filename.removeprefix("GitTurtle.app/")
+                    self.assertEqual(zipped.read(entry).decode("utf-8"), allowed_links[rel], entry.filename)
+                elif entry.is_dir() or entry.filename in allowed_zip_execs:
                     self.assertEqual(mode, 0o755, entry.filename)
                 else:
                     self.assertEqual(mode, 0o644, entry.filename)
@@ -745,6 +873,45 @@ class PackageFixtures(unittest.TestCase):
         self.fail = lambda cmd: any(item.endswith("build-dmg.py") for item in cmd)
         with self.assertRaisesRegex(package.PackageError, "simulated Apple/tool failure"):
             self.invoke("--dmg")
+        self.assert_no_published_output()
+
+    def test_sparkle_plist_min_os_rpath_and_inside_out_adhoc_signing(self):
+        self.invoke("--distribution")
+        actool = next(cmd for cmd in self.commands if cmd[:2] == ["xcrun", "actool"] and "--compile" in cmd)
+        self.assertEqual(actool[actool.index("--minimum-deployment-target") + 1], "12.0")
+        info = plistlib.loads((self.bundle / "Contents/Info.plist").read_bytes())
+        self.assertEqual(info["CFBundleShortVersionString"], "0.1.0")
+        self.assertEqual(info["CFBundleVersion"], "1")
+        self.assertEqual(info["SUPublicEDKey"], TEST_PUB_KEY)
+        for key, expected in package.macos_bundle.REQUIRED_UPDATER_PLIST_VALUES.items():
+            self.assertEqual(info[key], expected, key)
+            self.assertIs(type(info[key]), type(expected), key)
+        for forbidden in package.macos_bundle.FORBIDDEN_PLIST_KEYS:
+            self.assertNotIn(forbidden, info, forbidden)
+        sign_cmds = [cmd for cmd in self.commands if cmd[:2] == ["codesign", "--force"]]
+        self.assertEqual(len(sign_cmds), 5)
+        for cmd in sign_cmds:
+            self.assertNotIn("--deep", cmd)
+        self.assertTrue(sign_cmds[0][-1].endswith("/Versions/B/Autoupdate"))
+        self.assertIn("--identifier", sign_cmds[0])
+        self.assertEqual(sign_cmds[0][sign_cmds[0].index("--identifier") + 1], "org.sparkle-project.Sparkle.Autoupdate")
+        self.assertTrue(sign_cmds[1][-1].endswith("/Updater.app/Contents/MacOS/Updater"))
+        self.assertTrue(sign_cmds[2][-1].endswith("/Updater.app"))
+        self.assertTrue(sign_cmds[3][-1].endswith("/Sparkle.framework"))
+        self.assertTrue(sign_cmds[4][-1].endswith("/GitTurtle.app"))
+        meta = package.identity.read_json(self.bundle.with_name("GitTurtle.app.build-info.json"))["macos_package"]
+        self.assertEqual(meta["minimum_deployment_target"], "12.0")
+        self.assertEqual(meta["build_number"], 1)
+        self.assertEqual(meta["rpath"], "@executable_path/../Frameworks")
+        self.assertEqual(meta["sparkle_public_ed_key"], TEST_PUB_KEY)
+
+        # Missing LC_RPATH must fail before creating any output.
+        shutil.rmtree(self.bundle)
+        self.bundle.with_name("GitTurtle.app.build-info.json").unlink()
+        shutil.rmtree(self.archive_dir)
+        self.rpath = "Load command 0\n          cmd LC_SEGMENT_64\n"
+        with self.assertRaisesRegex(package.PackageError, "LC_RPATH"):
+            self.invoke("--distribution")
         self.assert_no_published_output()
 
 

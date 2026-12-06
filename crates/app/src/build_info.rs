@@ -3,7 +3,37 @@
 
 use serde_json::{Value, json};
 
+const fn parse_build_number(raw: &str) -> u64 {
+    let bytes = raw.as_bytes();
+    assert!(
+        !bytes.is_empty(),
+        "GITTURTLE_BUILD_NUMBER must not be empty"
+    );
+    assert!(
+        bytes[0] != b'0',
+        "GITTURTLE_BUILD_NUMBER must not have a leading zero"
+    );
+    let mut acc: u64 = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let digit = bytes[i];
+        assert!(
+            digit.is_ascii_digit(),
+            "GITTURTLE_BUILD_NUMBER must be ASCII digits"
+        );
+        acc = acc
+            .checked_mul(10)
+            .expect("GITTURTLE_BUILD_NUMBER overflow")
+            .checked_add((digit - b'0') as u64)
+            .expect("GITTURTLE_BUILD_NUMBER overflow");
+        i += 1;
+    }
+    assert!(acc >= 1, "GITTURTLE_BUILD_NUMBER must be >= 1");
+    acc
+}
+
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const BUILD_NUMBER: u64 = parse_build_number(env!("GITTURTLE_BUILD_NUMBER"));
 pub const REVISION: &str = env!("GITTURTLE_BUILD_REVISION");
 pub const TREE: &str = env!("GITTURTLE_BUILD_TREE");
 pub const TARGET: &str = env!("GITTURTLE_BUILD_TARGET");
@@ -20,6 +50,7 @@ pub fn identity() -> Value {
     json!({
         "application": "GitTurtle",
         "version": VERSION,
+        "build": BUILD_NUMBER,
         "source_revision": REVISION,
         "source_tree": TREE,
         "target": TARGET,
@@ -202,6 +233,8 @@ mod tests {
         // The Omarchy theme is a fixed key, never the desktop theme's name.
         let omarchy = report(ThemeSelection::Omarchy, follow, follow);
         assert_eq!(omarchy["display"]["theme"], "omarchy");
+        assert_eq!(midnight_report["build"], BUILD_NUMBER);
+        const { assert!(BUILD_NUMBER >= 1) };
         assert_eq!(midnight_report["source_revision"], REVISION);
         assert_eq!(midnight_report["target"], TARGET);
         assert_eq!(midnight_report["profile"], PROFILE);
@@ -226,7 +259,7 @@ mod tests {
             "the display object's keys are the allowlist"
         );
         assert_eq!(keys.len(), if cfg!(target_os = "linux") { 10 } else { 9 });
-        assert_eq!(midnight_report.as_object().unwrap().len(), 9);
+        assert_eq!(midnight_report.as_object().unwrap().len(), 10);
         assert!(!summary().contains('/'));
         // Each display choice reports what Settings chose, `system` for following the
         // desktop, and what the app does now: following the desktop, either answer; On and
