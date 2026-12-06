@@ -392,6 +392,9 @@ jobs:
         env:
           PACKAGE_TARGET: ${{ matrix.target }}
         run: python3 scripts/ci/metrics.py measure --name release --directory "$RUNNER_TEMP/ci-metrics" -- cargo build --release --locked -p gitturtle --target "$PACKAGE_TARGET" --timings
+      - name: Download and SHA-256-verify pinned Sparkle 2.10.1 archive
+        if: runner.os == 'macOS'
+        run: python3 scripts/release/macos_bundle.py fetch-sparkle --cache-dir "$RUNNER_TEMP/sparkle-2.10.1" --github-env "$GITHUB_ENV"
       - name: Package the exact optimized executable and enforce complete notices
         id: package
         env:

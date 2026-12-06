@@ -19,6 +19,40 @@ fn emit(name: &str, value: &str) {
     println!("cargo:rustc-env={name}={value}");
 }
 
+fn read_build_number(root: &Path) -> u64 {
+    let config_path = root.join("scripts/release/updater-config.json");
+    let raw = std::fs::read_to_string(&config_path)
+        .unwrap_or_else(|err| panic!("failed to read {}: {err}", config_path.display()));
+    let mut found: Option<u64> = None;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("\"build_number\"") else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let Some(rest) = rest.strip_prefix(':') else {
+            continue;
+        };
+        let value = rest.trim().trim_end_matches(',').trim();
+        assert!(
+            !value.is_empty()
+                && value.bytes().all(|b| b.is_ascii_digit())
+                && !value.starts_with('0'),
+            "updater-config.json build_number must be a positive decimal integer without leading zeros, got {value:?}"
+        );
+        let parsed: u64 = value
+            .parse()
+            .expect("updater-config.json build_number must fit in u64");
+        assert!(parsed >= 1, "updater-config.json build_number must be >= 1");
+        assert!(
+            found.is_none(),
+            "duplicate build_number in updater-config.json"
+        );
+        found = Some(parsed);
+    }
+    found.expect("missing build_number in scripts/release/updater-config.json")
+}
+
 fn main() {
     let manifest = env::var("CARGO_MANIFEST_DIR").expect("Cargo manifest directory");
     let root = Path::new(&manifest).join("../..");
@@ -42,6 +76,7 @@ fn main() {
         "../theme/Cargo.toml",
         "../../Cargo.toml",
         "../../Cargo.lock",
+        "../../scripts/release/updater-config.json",
         "../../assets",
         "../../vendor/accesskit_atspi_common",
         "../../vendor/accesskit_unix",
@@ -102,6 +137,13 @@ fn main() {
         // static-dav1d audit and release crash diagnostics.
         println!("cargo:rustc-link-arg-bin=gitturtle=-Wl,-x");
     }
+    if target_os == "macos" {
+        // Resolve embedded Contents/Frameworks/Sparkle.framework cleanly on macOS
+        // without adding DT_RPATH/DT_RUNPATH to Linux ELF binaries.
+        println!("cargo:rustc-link-arg-bin=gitturtle=-Wl,-rpath,@executable_path/../Frameworks");
+    }
+    let build_number = read_build_number(&root);
+    emit("GITTURTLE_BUILD_NUMBER", &build_number.to_string());
     emit("GITTURTLE_BUILD_REVISION", &revision);
     emit("GITTURTLE_BUILD_TREE", tree);
     emit(

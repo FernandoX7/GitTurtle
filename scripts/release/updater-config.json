@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "application": "com.gitturtle.GitTurtle",
+  "channel": "stable",
+  "build_number": 1,
+  "macos": {
+    "minimum_system_version": "12.0",
+    "feed_url": "https://gitturtle.com/updates/macos/appcast.xml",
+    "release_notes_base_url": "https://gitturtle.com/updates/macos/notes/",
+    "sparkle_public_ed_key": "ldamx0FsY3OaZxMIaKDoR5En/svdTGeh222pGGECpxM=",
+    "sparkle_version": "2.10.1",
+    "sparkle_archive_url": "https://github.com/sparkle-project/Sparkle/releases/download/2.10.1/Sparkle-2.10.1.tar.xz",
+    "sparkle_archive_bytes": 16346336,
+    "sparkle_archive_sha256": "1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27",
+    "sparkle_thin_arch": "arm64"
+  },
+  "linux": {
+    "manifest_url": "https://gitturtle.com/updates/linux.json",
+    "manifest_signature_url": "https://gitturtle.com/updates/linux.json.minisig",
+    "minisign_public_keys": [
+      "RWTaFxgwAEGYkYEEQeDZvo3JUbRt+OiARkLojOx/31a40fmyQ6UXWZmK"
+    ],
+    "minisign_version": "2.0.0",
+    "minisign_linux_url": "https://github.com/jedisct1/minisign/releases/download/2.0.0/minisign-2.0.0-linux.tar.gz",
+    "minisign_linux_bytes": 364119,
+    "minisign_linux_sha256": "4bd0249e44dd9859f90da0b01eff8b837b34f3986bc77db35310ad370790e14f",
+    "minisign_macos_url": "https://github.com/jedisct1/minisign/releases/download/2.0.0/minisign-2.0.0-macos.zip",
+    "minisign_macos_bytes": 159958,
+    "minisign_macos_sha256": "011dbff0f96b630907b0e2b21f82219eeeff535c0798073384f61e1541922c86"
+  }
+}

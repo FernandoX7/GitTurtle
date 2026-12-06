@@ -358,7 +358,7 @@ if "--require-complete" in args:
         revision = subprocess.run(["git", "-C", str(self.source), "rev-parse", "HEAD"], check=True,
                                   capture_output=True, text=True).stdout.strip()
         identity = dict(application="GitTurtle", source_revision=revision, version="0.1.0",
-                        target=TARGET, profile="release", source_tree="clean",
+                        build=1, target=TARGET, profile="release", source_tree="clean",
                         rustc="rustc 1.0.0 (fixture)", build_unix_seconds="0")
         return shared_object(json.dumps(identity).encode() + b"\n")
 

@@ -17,6 +17,7 @@ import argparse
 from contextlib import contextmanager
 import ctypes
 import hashlib
+import importlib.util
 import os
 from pathlib import Path
 import plistlib
@@ -30,6 +31,11 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
+_MB_SPEC = importlib.util.spec_from_file_location(
+    "gitturtle_macos_bundle", Path(__file__).resolve().with_name("macos_bundle.py"),
+)
+macos_bundle = importlib.util.module_from_spec(_MB_SPEC)
+_MB_SPEC.loader.exec_module(macos_bundle)
 DEFAULT_BACKGROUND = ROOT / "assets/dmg/background.tiff"
 VOLUME_NAME = "GitTurtle"
 DEFAULT_FORMAT = "ULFO"
@@ -116,10 +122,7 @@ def _list_xattrs_nofollow(path: Path) -> set[str]:
 
 
 def _chmod_nofollow(path: Path, mode: int) -> None:
-    if os.chmod in os.supports_follow_symlinks:
-        os.chmod(path, mode, follow_symlinks=False)
-    else:
-        os.chmod(path, mode)
+    macos_bundle.chmod_nofollow(path, mode)
 
 
 def file_sha256(path: Path) -> str:
@@ -269,89 +272,19 @@ def attached_dmg(image: Path, mountpoint: Path, *, readwrite: bool, runner=defau
                     signal.signal(sig, handler)
 
 
-def app_snapshot(app: Path) -> dict[str, tuple[str, int]]:
-    """Capture regular/dir relative paths, SHA-256 digests, and exact POSIX modes."""
-    root_info = app.lstat()
-    if not stat.S_ISDIR(root_info.st_mode):
-        raise DmgError("Expected a regular GitTurtle.app directory")
-    result: dict[str, tuple[str, int]] = {".": ("dir", stat.S_IMODE(root_info.st_mode))}
-    count = 0
-    for directory, folders, files in os.walk(app, followlinks=False):
-        folders.sort()
-        for name in sorted(folders + files):
-            path = Path(directory) / name
-            info = path.lstat()
-            count += 1
-            if count > MAX_BUNDLE_ENTRIES:
-                raise DmgError("Bundle exceeds entry limit")
-            if name.startswith("._") or name == "__MACOSX":
-                raise DmgError(f"Bundle contains AppleDouble entry: {name}")
-            rel = path.relative_to(app).as_posix()
-            mode = stat.S_IMODE(info.st_mode)
-            if stat.S_ISDIR(info.st_mode):
-                result[rel] = ("dir", mode)
-            elif stat.S_ISREG(info.st_mode):
-                result[rel] = (file_sha256(path), mode)
-            else:
-                raise DmgError(f"Bundle contains forbidden link or special file: {rel}")
-    return result
+def app_snapshot(app: Path) -> dict[str, tuple[str, int | str]]:
+    """Capture dirs, regular-file SHA-256/modes, and exact allowlisted relative symlinks."""
+    return macos_bundle.snapshot_app(app, DmgError, max_entries=MAX_BUNDLE_ENTRIES)
 
 
 def normalize_app_modes(app: Path) -> None:
-    """Ensure 0755 on dirs + Contents/MacOS/gitturtle and 0644 on all other regular files."""
-    executable = app / "Contents/MacOS/gitturtle"
-    _chmod_nofollow(app, 0o755)
-    count = 0
-    for directory, folders, files in os.walk(app, followlinks=False):
-        folders.sort()
-        for name in sorted(folders + files):
-            path = Path(directory) / name
-            info = path.lstat()
-            count += 1
-            if count > MAX_BUNDLE_ENTRIES:
-                raise DmgError("Bundle exceeds entry limit")
-            if stat.S_ISDIR(info.st_mode):
-                _chmod_nofollow(path, 0o755)
-            elif stat.S_ISREG(info.st_mode):
-                if info.st_mode & 0o7000:
-                    raise DmgError("Unexpected special mode bits on bundle file")
-                if path == executable:
-                    if not (info.st_mode & 0o111):
-                        raise DmgError("Main executable is not executable")
-                    _chmod_nofollow(path, 0o755)
-                else:
-                    if info.st_mode & 0o111:
-                        raise DmgError(f"Unexpected executable bundle file: {path.relative_to(app).as_posix()}")
-                    _chmod_nofollow(path, 0o644)
-            else:
-                raise DmgError("Bundle contains forbidden link or special file")
+    """Ensure 0755 on dirs + allowlisted executables and 0644 on all other regular files."""
+    macos_bundle.normalize_app_modes(app, DmgError, max_entries=MAX_BUNDLE_ENTRIES, require_sparkle=False)
 
 
 def verify_app_modes(app: Path) -> None:
-    """Require strict 0755/0644 modes across a staged or mounted GitTurtle.app."""
-    root_info = app.lstat()
-    if not stat.S_ISDIR(root_info.st_mode) or stat.S_IMODE(root_info.st_mode) != 0o755:
-        raise DmgError("GitTurtle.app directory does not have mode 0755")
-    executable = app / "Contents/MacOS/gitturtle"
-    count = 0
-    for directory, folders, files in os.walk(app, followlinks=False):
-        folders.sort()
-        for name in sorted(folders + files):
-            path = Path(directory) / name
-            info = path.lstat()
-            count += 1
-            if count > MAX_BUNDLE_ENTRIES:
-                raise DmgError("Bundle exceeds entry limit")
-            mode = stat.S_IMODE(info.st_mode)
-            if stat.S_ISDIR(info.st_mode):
-                if mode != 0o755:
-                    raise DmgError(f"Bundle directory has unexpected mode {oct(mode)}")
-            elif stat.S_ISREG(info.st_mode):
-                expected = 0o755 if path == executable else 0o644
-                if mode != expected:
-                    raise DmgError(f"Bundle file has unexpected mode {oct(mode)}")
-            else:
-                raise DmgError("Bundle contains forbidden link or special file")
+    """Require strict 0755/0644 modes and exact allowlisted symlinks across GitTurtle.app."""
+    macos_bundle.verify_app_modes(app, DmgError, max_entries=MAX_BUNDLE_ENTRIES, require_sparkle=False)
 
 
 def verify_mounted_layout(

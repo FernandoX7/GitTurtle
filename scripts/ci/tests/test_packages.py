@@ -296,7 +296,7 @@ class PayloadFixture:
         (self.payload / "bin").mkdir()
         (self.payload / "bin/gitturtle").write_bytes(self.binary)
         self.compiled = dict(application="GitTurtle", source_revision="a" * 40, version="0.1.0",
-                             target=self.TARGET, profile="release", source_tree="clean",
+                             build=1, target=self.TARGET, profile="release", source_tree="clean",
                              rustc="rustc fixture", build_unix_seconds="1")
         self.inventory = dict(target=self.compiled["target"], cargo_lock_sha256="b" * 64, review_required=[],
                               dependencies=[dict(name="fixture", notices=[dict(path="fixture-LICENSE", sha256=sha(b"full notice"))])])
@@ -1385,7 +1385,7 @@ class QualityUploadTests(unittest.TestCase):
         self.assertEqual(lines, ["PACKAGE_TARGET: ${{ matrix.target }}",
                                  "PACKAGE_ARTIFACT_ID: ${{ steps.uploaded.outputs.artifact-id }}"])
         # No step's script holds an expression: every value reaches a command through `env`.
-        for name, count in (("rust-release", 7), ("package-transfer", 5)):
+        for name, count in (("rust-release", 8), ("package-transfer", 5)):
             scripts = self.scripts(name)
             self.assertEqual(len(scripts), count, name)
             for script in scripts:
@@ -1574,6 +1574,75 @@ class CommandTests(unittest.TestCase):
     def test_unexpected_command_exit_is_not_notice_blocker(self):
         with self.assertRaises(packages.Error):
             packages.run([os.sys.executable, "-c", "raise SystemExit(1)"], allowed=(0, 2))
+
+
+class SparkleZipExtractTests(unittest.TestCase):
+    def _build_sparkle_zip(self, path: Path, *, bad_symlink_target: str | None = None,
+                           symlink_first: bool = True) -> None:
+        fw = "GitTurtle.app/Contents/Frameworks/Sparkle.framework"
+        vb = f"{fw}/Versions/B"
+        arm64 = packages.macos_bundle.ARM64_MACHO_PREFIX + b"\x00" * 24
+        dirs = [
+            "GitTurtle.app/", "GitTurtle.app/Contents/", "GitTurtle.app/Contents/MacOS/",
+            "GitTurtle.app/Contents/Resources/", "GitTurtle.app/Contents/Frameworks/",
+            f"{fw}/", f"{fw}/Versions/", f"{vb}/", f"{vb}/Resources/",
+            f"{vb}/Updater.app/", f"{vb}/Updater.app/Contents/",
+            f"{vb}/Updater.app/Contents/MacOS/",
+        ]
+        files = [
+            ("GitTurtle.app/Contents/MacOS/gitturtle", 0o755, arm64),
+            ("GitTurtle.app/Contents/Info.plist", 0o644, b"<plist/>"),
+            (f"{vb}/Sparkle", 0o755, arm64),
+            (f"{vb}/Autoupdate", 0o755, arm64),
+            (f"{vb}/Updater.app/Contents/MacOS/Updater", 0o755, arm64),
+            (f"{vb}/Resources/Info.plist", 0o644, b"<plist/>"),
+            (f"{vb}/Updater.app/Contents/Info.plist", 0o644, b"<plist/>"),
+            ("build-info.json", 0o644, b"{}"),
+        ]
+        links = [
+            (f"GitTurtle.app/{rel}", bad_symlink_target if (bad_symlink_target and rel.endswith("Current")) else target)
+            for rel, target in sorted(packages.macos_bundle.ALLOWED_SYMLINKS.items())
+        ]
+        with zipfile.ZipFile(path, "w") as zf:
+            for d in dirs:
+                zi = zipfile.ZipInfo(d)
+                zi.create_system = 3
+                zi.external_attr = (stat.S_IFDIR | 0o755) << 16
+                zf.writestr(zi, b"")
+            if symlink_first:
+                for name, target in links:
+                    zi = zipfile.ZipInfo(name)
+                    zi.create_system = 3
+                    zi.external_attr = (stat.S_IFLNK | 0o755) << 16
+                    zf.writestr(zi, target.encode("utf-8"))
+            for name, mode, data in files:
+                zi = zipfile.ZipInfo(name)
+                zi.create_system = 3
+                zi.external_attr = (stat.S_IFREG | mode) << 16
+                zf.writestr(zi, data)
+            if not symlink_first:
+                for name, target in links:
+                    zi = zipfile.ZipInfo(name)
+                    zi.create_system = 3
+                    zi.external_attr = (stat.S_IFLNK | 0o755) << 16
+                    zf.writestr(zi, target.encode("utf-8"))
+
+    def test_extract_defers_allowlisted_sparkle_symlinks_and_rejects_crafted_targets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            good = root / "good.zip"
+            self._build_sparkle_zip(good, symlink_first=True)
+            dest = root / "out"
+            packages.extract(good, dest)
+            for rel, target in packages.macos_bundle.ALLOWED_SYMLINKS.items():
+                link = dest / "GitTurtle.app" / rel
+                self.assertTrue(link.is_symlink(), rel)
+                self.assertEqual(os.readlink(link), target)
+            for bad_target in ("/etc/passwd", "../../escape", "A"):
+                bad = root / f"bad-{abs(hash(bad_target))}.zip"
+                self._build_sparkle_zip(bad, bad_symlink_target=bad_target)
+                with self.subTest(bad_target=bad_target), self.assertRaises(packages.Error):
+                    packages.extract(bad, root / f"out-{abs(hash(bad_target))}")
 
 
 if __name__ == "__main__":

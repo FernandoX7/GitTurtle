@@ -158,8 +158,18 @@ def verify_architecture(binary: Path, target: str) -> None:
         raise PackageError(f"Executable format/architecture does not match {target}")
 
 
+def read_build_number(root: Path) -> int:
+    """Read the checked-in monotonic positive integer `build_number` from `updater-config.json`."""
+    config = read_json(root / "scripts/release/updater-config.json")
+    value = config.get("build_number")
+    if type(value) is not int or not 1 <= value <= 9_999_999_999_999_999_999:
+        raise PackageError("updater-config.json build_number must be a positive integer")
+    return value
+
+
 def validate_identity(value: dict, *, revision: str, version: str, target: str,
-                      profile: str, distribution: bool) -> None:
+                      profile: str, distribution: bool,
+                      build_number: int | None = None) -> None:
     if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise PackageError("Expected a full source commit SHA")
     if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?", version):
@@ -171,6 +181,12 @@ def validate_identity(value: dict, *, revision: str, version: str, target: str,
     for key, wanted in expected.items():
         if value.get(key) != wanted:
             raise PackageError(f"Compiled {key} does not match the expected package input")
+    compiled_build = value.get("build")
+    if type(compiled_build) is not int or not 1 <= compiled_build <= 9_999_999_999_999_999_999:
+        raise PackageError("Compiled build number must be a positive integer")
+    if build_number is not None:
+        if type(build_number) is not int or compiled_build != build_number:
+            raise PackageError("Compiled build number does not match the expected package input")
     if value.get("source_tree") not in ("clean", "modified"):
         raise PackageError("Compiled source tree identity is unavailable")
     if not isinstance(value.get("rustc"), str) or not value["rustc"].startswith("rustc "):
@@ -206,10 +222,17 @@ def expectations(root: Path, revision: str | None, version: str | None) -> tuple
 
 def create_manifest(*, binary: Path, licenses: Path, root: Path, target: str,
                     profile: str = "release", revision: str | None = None,
-                    version: str | None = None, expected_sha256: str | None = None,
+                    version: str | None = None, expected_build: int | None = None,
+                    expected_sha256: str | None = None,
                     input_sha256: str | None = None, distribution: bool = False,
                     signing: str = "unsigned", built: bool = False) -> dict:
     revision, version, lock, tree = expectations(root, revision, version)
+    config_path = root / "scripts/release/updater-config.json"
+    if os.path.lexists(config_path):
+        checkout_build = read_build_number(root)
+        if expected_build is not None and expected_build != checkout_build:
+            raise PackageError("Expected build number differs from the packaging checkout")
+        expected_build = checkout_build
     if distribution and tree != "clean":
         raise PackageError("Distribution requires a clean packaging checkout")
     verify_architecture(binary, target)
@@ -218,7 +241,7 @@ def create_manifest(*, binary: Path, licenses: Path, root: Path, target: str,
         raise PackageError("Executable SHA-256 differs from the expected input")
     identity = probe(binary)
     validate_identity(identity, revision=revision, version=version, target=target,
-                      profile=profile, distribution=distribution)
+                      profile=profile, distribution=distribution, build_number=expected_build)
     if digest(binary) != before:
         raise PackageError("Executable changed while its identity was inspected")
     inventory_path = licenses / "dependencies.json"
@@ -320,6 +343,7 @@ def main() -> int:
     parser.add_argument("--profile", choices=("debug", "release"), default="release")
     parser.add_argument("--expected-revision")
     parser.add_argument("--expected-version")
+    parser.add_argument("--expected-build", type=int)
     parser.add_argument("--expected-sha256")
     parser.add_argument("--input-sha256")
     parser.add_argument("--distribution", action="store_true")
@@ -331,6 +355,7 @@ def main() -> int:
         value = create_manifest(binary=args.binary, licenses=args.licenses, root=args.root,
                                 target=args.target, profile=args.profile,
                                 revision=args.expected_revision, version=args.expected_version,
+                                expected_build=args.expected_build,
                                 expected_sha256=args.expected_sha256, input_sha256=args.input_sha256,
                                 distribution=args.distribution, signing=args.signing, built=args.built)
         if (not args.built and args.expected_sha256 is None

@@ -24,8 +24,14 @@ import zipfile
 _spec = importlib.util.spec_from_file_location("package_identity", Path(__file__).with_name("package-identity.py"))
 identity = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(identity)
+_mb_spec = importlib.util.spec_from_file_location(
+    "gitturtle_macos_bundle", Path(__file__).resolve().parent / "release/macos_bundle.py",
+)
+macos_bundle = importlib.util.module_from_spec(_mb_spec)
+_mb_spec.loader.exec_module(macos_bundle)
 PackageError = identity.PackageError
 TARGET = "aarch64-apple-darwin"
+MIN_MACOS_VERSION = macos_bundle.MIN_MACOS_VERSION
 MAX_TREE = 2 * 1024**3
 MAX_FILES = 30000
 MAX_TOOL_OUTPUT = 8 * 1024**2
@@ -33,78 +39,21 @@ DITTO_NO_METADATA = ("--norsrc", "--noextattr", "--noqtn", "--noacl")
 
 
 def _chmod_nofollow(path, mode):
-    if os.chmod in os.supports_follow_symlinks:
-        os.chmod(path, mode, follow_symlinks=False)
-    else:
-        os.chmod(path, mode)
+    macos_bundle.chmod_nofollow(Path(path), mode)
 
 
-def normalize_bundle_modes(bundle):
-    """Set 0755/0644 multi-user modes inside .app without masking stray execute bits."""
-    root_info = bundle.lstat()
-    if not stat.S_ISDIR(root_info.st_mode):
-        raise PackageError(f"Expected a real directory: {bundle}")
-    executable = bundle / "Contents/MacOS/gitturtle"
-    count = 0
-    _chmod_nofollow(bundle, 0o755)
-    for directory, directories, files in os.walk(bundle, followlinks=False):
-        directories.sort()
-        for name in sorted(directories + files):
-            path = Path(directory) / name
-            info = path.lstat()
-            count += 1
-            if count > MAX_FILES:
-                raise PackageError("Package tree has too many entries")
-            if stat.S_ISDIR(info.st_mode):
-                _chmod_nofollow(path, 0o755)
-            elif stat.S_ISREG(info.st_mode):
-                if info.st_mode & 0o7000:
-                    raise PackageError(
-                        f"Unexpected special mode bits on bundle file: {path.relative_to(bundle).as_posix()}"
-                    )
-                if path == executable:
-                    if not (info.st_mode & 0o111):
-                        raise PackageError("Packaged executable is not executable")
-                    _chmod_nofollow(path, 0o755)
-                else:
-                    if info.st_mode & 0o111:
-                        raise PackageError(
-                            f"Unexpected executable bundle file: {path.relative_to(bundle).as_posix()}"
-                        )
-                    _chmod_nofollow(path, 0o644)
-            else:
-                raise PackageError(f"Package contains a link or special file: {path}")
+def normalize_bundle_modes(bundle, *, require_sparkle=False):
+    """Set 0755/0644 multi-user modes inside .app, skipping allowlisted Sparkle symlinks."""
+    macos_bundle.normalize_app_modes(
+        Path(bundle), PackageError, max_entries=MAX_FILES, require_sparkle=require_sparkle,
+    )
 
 
-def verify_bundle_modes(bundle):
-    """Require 0755 on bundle dirs and Contents/MacOS/gitturtle, 0644 on all other files."""
-    root_info = bundle.lstat()
-    if not stat.S_ISDIR(root_info.st_mode) or stat.S_IMODE(root_info.st_mode) != 0o755:
-        raise PackageError("Bundle root directory does not have mode 0755")
-    executable = bundle / "Contents/MacOS/gitturtle"
-    count = 0
-    for directory, directories, files in os.walk(bundle, followlinks=False):
-        directories.sort()
-        for name in sorted(directories + files):
-            path = Path(directory) / name
-            info = path.lstat()
-            count += 1
-            if count > MAX_FILES:
-                raise PackageError("Package tree has too many entries")
-            mode = stat.S_IMODE(info.st_mode)
-            if stat.S_ISDIR(info.st_mode):
-                if mode != 0o755:
-                    raise PackageError(
-                        f"Bundle directory has unexpected mode {oct(mode)}: {path.relative_to(bundle).as_posix()}"
-                    )
-            elif stat.S_ISREG(info.st_mode):
-                expected = 0o755 if path == executable else 0o644
-                if mode != expected:
-                    raise PackageError(
-                        f"Bundle file has unexpected mode {oct(mode)}: {path.relative_to(bundle).as_posix()}"
-                    )
-            else:
-                raise PackageError(f"Package contains a link or special file: {path}")
+def verify_bundle_modes(bundle, *, require_sparkle=False):
+    """Require 0755 on dirs & allowlisted executables, 0644 on regular files, exact symlinks."""
+    macos_bundle.verify_app_modes(
+        Path(bundle), PackageError, max_entries=MAX_FILES, require_sparkle=require_sparkle,
+    )
 
 
 def diagnostic_excerpt(text):
@@ -166,32 +115,15 @@ def exists(path):
     return path.exists() or path.is_symlink()
 
 
-def tree_digest(root):
-    """Reject links/devices and bound payloads before copying or replacing them."""
-    if root.is_symlink() or not root.is_dir():
-        raise PackageError(f"Expected a real directory: {root}")
-    digest = hashlib.sha256()
-    size = count = 0
-    for directory, directories, files in os.walk(root, followlinks=False):
-        directories.sort()
-        for name in sorted(directories + files):
-            path = Path(directory) / name
-            info = path.lstat()
-            count += 1
-            if count > MAX_FILES:
-                raise PackageError("Package tree has too many entries")
-            relative = path.relative_to(root).as_posix().encode()
-            if stat.S_ISDIR(info.st_mode):
-                entry = b"directory"
-            elif stat.S_ISREG(info.st_mode):
-                size += info.st_size
-                if size > MAX_TREE:
-                    raise PackageError("Package tree exceeds the size limit")
-                entry = identity.digest(path).encode()
-            else:
-                raise PackageError(f"Package contains a link or special file: {path}")
-            digest.update(relative + b"\0" + str(stat.S_IMODE(info.st_mode)).encode() + b"\0" + entry)
-    return digest.hexdigest()
+def tree_digest(root, *, allow_sparkle_symlinks=True):
+    """Hash a directory tree without following symlinks; permit only allowlisted Sparkle links."""
+    return macos_bundle.tree_digest(
+        Path(root),
+        PackageError,
+        max_entries=MAX_FILES,
+        max_bytes=MAX_TREE,
+        allow_sparkle_symlinks=allow_sparkle_symlinks,
+    )
 
 
 def load_plist(path):
@@ -202,31 +134,27 @@ def load_plist(path):
     return value
 
 
-def verify_bundle(bundle, version=None):
-    tree_digest(bundle)
-    if set(path.name for path in bundle.iterdir()) != {"Contents"}:
-        raise PackageError("Existing output is not a conventional GitTurtle bundle")
+def verify_bundle(bundle, version=None, *, build_number=None, public_ed_key=None, require_sparkle=False):
+    bundle = Path(bundle)
+    sparkle_present = macos_bundle.validate_app_structure(
+        bundle, PackageError, max_entries=MAX_FILES, require_sparkle=require_sparkle,
+    )
+    tree_digest(bundle, allow_sparkle_symlinks=sparkle_present)
     contents = bundle / "Contents"
-    allowed = {"Info.plist", "MacOS", "Resources", "_CodeSignature", "PkgInfo"}
-    if not set(path.name for path in contents.iterdir()) <= allowed:
-        raise PackageError("Bundle contains unrecognized top-level code or data")
     info = load_plist(contents / "Info.plist")
-    for key, value in {"CFBundleIdentifier": identity.APP_ID, "CFBundleExecutable": "gitturtle",
-                       "CFBundlePackageType": "APPL"}.items():
-        if info.get(key) != value:
-            raise PackageError("Refusing an unrelated or malformed app bundle")
-    if set(path.name for path in (contents / "MacOS").iterdir()) != {"gitturtle"}:
-        raise PackageError("Unexpected nested executable")
     binary = contents / "MacOS/gitturtle"
     identity.verify_architecture(binary, TARGET)
     if not os.access(binary, os.X_OK):
         raise PackageError("Packaged executable is not executable")
-    if not (contents / "Resources").is_dir():
-        raise PackageError("Bundle resources are missing")
+    macos_bundle.validate_info_plist(
+        info,
+        PackageError,
+        version=version,
+        build_number=build_number,
+        expected_public_ed_key=public_ed_key,
+        require_updater_keys=(version is not None and sparkle_present),
+    )
     if version is not None:
-        for key in ("CFBundleVersion", "CFBundleShortVersionString"):
-            if info.get(key) != version:
-                raise PackageError("Bundle version does not match its executable")
         if info.get("CFBundleIconName") != "AppIcon" or info.get("CFBundleIconFile") not in ("AppIcon", "AppIcon.icns"):
             raise PackageError("Generated icon names are missing or unexpected")
         for resource in ("Assets.car", "AppIcon.icns"):
@@ -284,45 +212,17 @@ def dmg_archive_name(version, revision, profile):
     return f"GitTurtle-{version}-{revision[:12]}-macos-arm64-{profile}.dmg"
 
 
-def inspect_zip(path):
-    total = 0
-    names = set()
-    folded = set()
-    with zipfile.ZipFile(path) as archive:
-        entries = archive.infolist()
-        if len(entries) > MAX_FILES:
-            raise PackageError("Archive has too many entries")
-        for entry in entries:
-            name = entry.filename
-            pieces = name.rstrip("/").split("/")
-            key = name.rstrip("/").casefold()
-            raw_mode = entry.external_attr >> 16
-            kind = stat.S_IFMT(raw_mode)
-            mode = stat.S_IMODE(raw_mode)
-            if (name in names or key in folded or name.startswith("/") or "\\" in name
-                    or any(part in ("", ".", "..") or part.startswith("._") for part in pieces)
-                    or pieces[0] not in ("GitTurtle.app", "build-info.json")
-                    or (pieces[0] == "build-info.json" and (len(pieces) != 1 or entry.is_dir()))
-                    or stat.S_ISLNK(raw_mode) or entry.flag_bits & 1):
-                raise PackageError("Unsafe or unexpected ZIP entry")
-            if entry.create_system != 3:
-                raise PackageError(f"ZIP entry lacks Unix mode metadata: {name}")
-            if entry.is_dir():
-                if kind != stat.S_IFDIR or mode != 0o755:
-                    raise PackageError(f"ZIP directory has unexpected mode {oct(mode)}: {name}")
-            else:
-                expected_mode = 0o755 if name == "GitTurtle.app/Contents/MacOS/gitturtle" else 0o644
-                if kind != stat.S_IFREG or mode != expected_mode:
-                    raise PackageError(f"ZIP file has unexpected mode {oct(mode)}: {name}")
-            names.add(name)
-            folded.add(key)
-            total += entry.file_size
-            if total > MAX_TREE:
-                raise PackageError("Expanded archive exceeds the size limit")
-        if "build-info.json" not in names or "GitTurtle.app/Contents/MacOS/gitturtle" not in names:
-            raise PackageError("Archive is missing its app or detached identity")
-        if archive.testzip() is not None:
-            raise PackageError("Archive CRC verification failed")
+def inspect_zip(path, *, require_sparkle=False):
+    macos_bundle.verify_zip_entries(
+        Path(path),
+        PackageError,
+        roots=("GitTurtle.app", "build-info.json"),
+        max_entries=MAX_FILES,
+        max_expanded=MAX_TREE,
+        require_sparkle=require_sparkle,
+        require_build_info=True,
+        check_crc=True,
+    )
 
 
 def fingerprint(path):
@@ -429,6 +329,16 @@ def package(args, root):
     revision, version, _lock, tree = identity.expectations(root, args.expected_revision, args.expected_version)
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise PackageError("macOS plist versions require three numeric components; prerelease mapping is not configured")
+    updater_config = macos_bundle.read_updater_config(root, PackageError)
+    build_number = updater_config["build_number"]
+    if getattr(args, "build_number", None) is not None:
+        override_build = macos_bundle.validate_build_number(args.build_number, PackageError)
+        if override_build != build_number:
+            raise PackageError("Expected --build-number differs from scripts/release/updater-config.json")
+        build_number = override_build
+    configured_pub = updater_config.get("macos", {}).get("sparkle_public_ed_key", "")
+    public_ed_key = getattr(args, "sparkle_public_key", None) or configured_pub
+    macos_bundle.validate_public_ed_key(public_ed_key, PackageError)
     if args.distribution and tree != "clean":
         raise PackageError("Distribution requires a clean packaging checkout")
     if args.expected_sha256 is not None and not re.fullmatch(r"[0-9a-f]{64}", args.expected_sha256):
@@ -476,19 +386,39 @@ def package(args, root):
             raise PackageError("Executable SHA-256 differs from the expected input")
         compiled = identity.probe(binary)
         identity.validate_identity(compiled, revision=revision, version=version, target=TARGET,
-                                   profile=profile, distribution=args.distribution)
+                                   profile=profile, distribution=args.distribution,
+                                   build_number=build_number)
         if args.no_build and (tree != "clean" or compiled["source_tree"] != "clean") and args.expected_sha256 is None:
             raise PackageError("Reusing modified source requires an explicit --expected-sha256 for the reviewed executable")
+        rpath_info = run(["otool", "-l", binary], stdout_only=True)
+        macos_bundle.verify_macho_rpaths(rpath_info, PackageError)
+        sparkle_archive_opt = getattr(args, "sparkle_archive", None) or os.environ.get("GITTURTLE_SPARKLE_ARCHIVE")
+        if sparkle_archive_opt:
+            sparkle_archive = macos_bundle.verify_sparkle_archive_file(
+                Path(os.path.abspath(sparkle_archive_opt)), PackageError,
+            )
+        else:
+            cache_dir = Path(os.path.abspath(getattr(args, "sparkle_cache", None) or (root / ".local/cache/sparkle")))
+            sparkle_archive = macos_bundle.fetch_or_load_sparkle_archive(
+                cache_dir, PackageError, offline=bool(getattr(args, "offline", False)),
+            )
         stage = Path(tempfile.mkdtemp(prefix=".gitturtle-package-", dir=bundle.parent))
         app = stage / "GitTurtle.app"
         resources = app / "Contents/Resources"
         resources.mkdir(parents=True)
         (app / "Contents/MacOS").mkdir()
+        (app / "Contents/Frameworks").mkdir()
         final_binary = app / "Contents/MacOS/gitturtle"
         shutil.copyfile(binary, final_binary)
         final_binary.chmod(0o755)
         if identity.digest(final_binary) != input_hash or identity.digest(binary) != input_hash:
             raise PackageError("Executable changed while packaging inputs were captured")
+        sparkle_meta = macos_bundle.stage_sparkle_framework(
+            sparkle_archive,
+            app / macos_bundle.SPARKLE_ROOT,
+            PackageError,
+            lipo_runner=lambda argv: run(argv, timeout=120),
+        )
         command = [sys.executable, root / "scripts/collect-third-party-licenses.py", "--target", TARGET]
         if args.distribution:
             command.append("--require-complete")
@@ -498,14 +428,15 @@ def package(args, root):
         # this temporary manifest is never published as completed output.
         identity.create_manifest(binary=final_binary, licenses=resources / "licenses", root=root,
                                  target=TARGET, profile=profile, revision=revision, version=version,
+                                 expected_build=build_number,
                                  expected_sha256=input_hash, distribution=args.distribution, signing="ad-hoc")
         icon_source = root / "assets/AppIcon.icon"
-        tree_digest(icon_source)
+        tree_digest(icon_source, allow_sparkle_symlinks=False)
         identity.regular(icon_source / "icon.json", identity.MAX_JSON)
         icon_dir = stage / "icon"
         icon_dir.mkdir(mode=0o700)
         run(["xcrun", "actool", icon_source, "--compile", icon_dir, "--platform", "macosx",
-             "--minimum-deployment-target", "11.0", "--app-icon", "AppIcon",
+             "--minimum-deployment-target", MIN_MACOS_VERSION, "--app-icon", "AppIcon",
              "--output-partial-info-plist", icon_dir / "icon-info.plist",
              "--output-format", "human-readable-text", "--warnings", "--notices"])
         generated = load_plist(icon_dir / "icon-info.plist")
@@ -528,7 +459,7 @@ def package(args, root):
             CFBundleIdentifier=identity.APP_ID,
             CFBundlePackageType="APPL",
             CFBundleShortVersionString=version,
-            CFBundleVersion=version,
+            CFBundleVersion=str(build_number),
             LSApplicationCategoryType="public.app-category.developer-tools",
             CFBundleDocumentTypes=[
                 dict(
@@ -548,30 +479,45 @@ def package(args, root):
             NSPrincipalClass="NSApplication",
             NSHighResolutionCapable=True,
             NSSupportsAutomaticGraphicsSwitching=True,
-            LSMinimumSystemVersion="11.0",
+            SUPublicEDKey=public_ed_key,
+            **macos_bundle.REQUIRED_UPDATER_PLIST_VALUES,
             **generated,
         )
         (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
-        normalize_bundle_modes(app)
-        verify_bundle(app, version)
-        verify_bundle_modes(app)
+        normalize_bundle_modes(app, require_sparkle=True)
+        verify_bundle(app, version, build_number=build_number, public_ed_key=public_ed_key, require_sparkle=True)
+        verify_bundle_modes(app, require_sparkle=True)
         run(["plutil", "-lint", app / "Contents/Info.plist"])
-        # This bundle has one executable and no nested code; seal resources once.
-        run(["codesign", "--force", "--sign", "-", app])
-        normalize_bundle_modes(app)
+        # Explicit inside-out ad-hoc signing for embedded Sparkle 2.10.1 (never `--deep`).
+        for _step, rel, expected_id, explicit_id in macos_bundle.INSIDE_OUT_SIGNING_PLAN:
+            target_path = app if rel == "." else app / rel
+            sign_cmd = ["codesign", "--force", "--sign", "-"]
+            if explicit_id:
+                sign_cmd.extend(["--identifier", expected_id])
+            sign_cmd.append(target_path)
+            run(sign_cmd)
+        normalize_bundle_modes(app, require_sparkle=True)
         run(["codesign", "--verify", "--deep", "--strict", app])
+        for _step, rel, _expected_id, _explicit_id in macos_bundle.INSIDE_OUT_SIGNING_PLAN[:-1]:
+            run(["codesign", "--verify", "--strict", app / rel])
         signature = run(["codesign", "--display", "--verbose=4", app])
         if not re.search(r"^Signature=adhoc$", signature, re.MULTILINE):
             raise PackageError("Final bundle does not report an ad-hoc signature")
-        verify_bundle(app, version)
-        verify_bundle_modes(app)
+        verify_bundle(app, version, build_number=build_number, public_ed_key=public_ed_key, require_sparkle=True)
+        verify_bundle_modes(app, require_sparkle=True)
         manifest = identity.create_manifest(binary=final_binary, licenses=resources / "licenses", root=root,
                                             target=TARGET, profile=profile, revision=revision, version=version,
+                                            expected_build=build_number,
                                             input_sha256=input_hash, distribution=args.distribution,
                                             signing="ad-hoc", built=not args.no_build)
         if manifest["compiled_identity"] != compiled:
             raise PackageError("Compiled identity changed after bundle signing")
-        manifest["macos_package"] = dict(minimum_deployment_target="11.0", toolchain=tools,
+        manifest["macos_package"] = dict(minimum_deployment_target=MIN_MACOS_VERSION,
+                                          build_number=build_number,
+                                          rpath=macos_bundle.EXPECTED_RPATH,
+                                          sparkle=sparkle_meta,
+                                          sparkle_public_ed_key=public_ed_key,
+                                          toolchain=tools,
                                           signature="\n".join(line for line in signature.splitlines() if line.startswith(("Identifier=", "Format=", "CodeDirectory ", "Signature=", "CDHash=", "TeamIdentifier="))),
                                           notarization="not-performed",
                                           icon_sha256={name: identity.digest(resources / name) for name in ("Assets.car", "AppIcon.icns")})
@@ -583,19 +529,19 @@ def package(args, root):
             archive_root = archive_stage / "payload"
             archive_root.mkdir(mode=0o700)
             run(["ditto", *DITTO_NO_METADATA, app, archive_root / "GitTurtle.app"])
-            verify_bundle_modes(archive_root / "GitTurtle.app")
+            verify_bundle_modes(archive_root / "GitTurtle.app", require_sparkle=True)
             archived_info = archive_root / "build-info.json"
             shutil.copyfile(package_info, archived_info)
             _chmod_nofollow(archived_info, 0o644)
             zipped = archive_stage / archive_paths[0].name
             run(["ditto", "-c", "-k", *DITTO_NO_METADATA, archive_root, zipped])
-            inspect_zip(zipped)
+            inspect_zip(zipped, require_sparkle=True)
             extracted = archive_stage / "extracted"
             extracted.mkdir(mode=0o700)
             run(["ditto", "-x", "-k", zipped, extracted])
             extracted_app = extracted / "GitTurtle.app"
-            verify_bundle(extracted_app, version)
-            verify_bundle_modes(extracted_app)
+            verify_bundle(extracted_app, version, build_number=build_number, public_ed_key=public_ed_key, require_sparkle=True)
+            verify_bundle_modes(extracted_app, require_sparkle=True)
             if stat.S_IMODE((extracted / "build-info.json").lstat().st_mode) != 0o644:
                 raise PackageError("Extracted build-info.json does not have mode 0644")
             if tree_digest(extracted_app) != tree_digest(app) or identity.digest(extracted / "build-info.json") != identity.digest(package_info):
@@ -653,7 +599,12 @@ def parser():
     result.add_argument("--binary", type=Path, help="Trusted executable to reuse; requires --no-build")
     result.add_argument("--expected-revision")
     result.add_argument("--expected-version")
+    result.add_argument("--build-number", type=int, help="Expected monotonic positive integer CFBundleVersion")
     result.add_argument("--expected-sha256", help="SHA-256 of the executable before ad-hoc signing")
+    result.add_argument("--sparkle-archive", type=Path, help="Local pinned Sparkle-2.10.1.tar.xz (verified by SHA-256)")
+    result.add_argument("--sparkle-cache", type=Path, help="Cache directory for pinned Sparkle-2.10.1.tar.xz")
+    result.add_argument("--sparkle-public-key", help="Override SUPublicEDKey base64 Ed25519 public key (rehearsals)")
+    result.add_argument("--offline", action="store_true", help="Refuse network download when pinned Sparkle archive is absent")
     result.add_argument("--distribution", action="store_true", help="Require clean release identity and complete notices; still ad-hoc")
     result.add_argument("--archive-dir", type=Path, help="New versioned ZIP and checksum/manifest outputs")
     result.add_argument("--dmg", action="store_true", help="Also build a local ad-hoc ULFO .dmg preview alongside the ZIP (requires --archive-dir)")

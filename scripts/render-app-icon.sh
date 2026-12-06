@@ -25,7 +25,7 @@ render_icon ClearDark assets/icon-previews/clear-dark.png 256
 icon_build="$(mktemp -d "${TMPDIR:-/tmp}/gitturtle-icon.XXXXXX")"
 trap 'rm -rf "$icon_build"' EXIT
 xcrun actool assets/AppIcon.icon --compile "$icon_build" \
-  --platform macosx --minimum-deployment-target 11.0 --app-icon AppIcon \
+  --platform macosx --minimum-deployment-target 12.0 --app-icon AppIcon \
   --output-partial-info-plist "$icon_build/icon-info.plist" \
   --output-format human-readable-text --warnings --notices
 install -m 644 "$icon_build/AppIcon.icns" assets/AppIcon.icns

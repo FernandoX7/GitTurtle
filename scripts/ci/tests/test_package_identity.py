@@ -33,7 +33,7 @@ class IdentityTests(unittest.TestCase):
                       "-c", "commit.gpgSign=false", "commit", "-qm", "fixture"]):
             subprocess.run(["git", "-C", str(self.source), *args], check=True, capture_output=True)
         self.revision = subprocess.check_output(["git", "-C", str(self.source), "rev-parse", "HEAD"], text=True).strip()
-        self.value = dict(application="GitTurtle", version="0.1.0", source_revision=self.revision,
+        self.value = dict(application="GitTurtle", version="0.1.0", build=1, source_revision=self.revision,
                           source_tree="clean", target=TARGET, profile="release",
                           rustc="rustc 1.98.0", build_unix_seconds="1789492155")
         self.binary = self.root / "gitturtle"
@@ -68,11 +68,27 @@ class IdentityTests(unittest.TestCase):
 
     def test_wrong_compiled_fields_fail(self):
         original = copy.deepcopy(self.value)
-        for key in ("application", "version", "source_revision", "target", "profile", "source_tree", "rustc", "build_unix_seconds"):
+        for key in ("application", "version", "build", "source_revision", "target", "profile", "source_tree", "rustc", "build_unix_seconds"):
             with self.subTest(field=key):
                 self.value = dict(original, **{key: "unavailable"})
                 with self.assertRaises(identity.PackageError):
                     self.manifest()
+        for bad_build in (0, -1, True, False, "1", 1.5, None):
+            with self.subTest(bad_build=bad_build):
+                self.value = dict(original, build=bad_build)
+                with self.assertRaises(identity.PackageError):
+                    self.manifest()
+        self.value = dict(original)
+        with self.assertRaises(identity.PackageError):
+            self.manifest(expected_build=2)
+        config_path = self.source / "scripts/release/updater-config.json"
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(json.dumps({"format": 1, "build_number": 7}))
+        self.assertEqual(identity.read_build_number(self.source), 7)
+        with self.assertRaises(identity.PackageError):
+            self.manifest()
+        self.value = dict(original, build=7)
+        self.assertEqual(self.manifest()["compiled_identity"]["build"], 7)
 
     def test_stale_checkout_expected_version_and_digest_fail(self):
         for kwargs in ({"revision": "f" * 40}, {"version": "0.2.0"}, {"expected_sha256": "f" * 64}):

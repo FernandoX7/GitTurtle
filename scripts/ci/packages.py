@@ -32,6 +32,9 @@ ROOT = Path(__file__).resolve().parents[2]
 _spec = importlib.util.spec_from_file_location("ci_package_identity", ROOT / "scripts/package-identity.py")
 identity = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(identity)
+_mb_spec = importlib.util.spec_from_file_location("gitturtle_macos_bundle", ROOT / "scripts/release/macos_bundle.py")
+macos_bundle = importlib.util.module_from_spec(_mb_spec)
+_mb_spec.loader.exec_module(macos_bundle)
 Error = identity.PackageError
 # Each declared target and the platform-architecture label in its archive and
 # artifact names; the two Linux labels keep the two Linux legs' names apart.
@@ -261,11 +264,21 @@ def extract(archive, destination):
         if expanded > MAX_TREE or time.monotonic() > deadline:
             raise Error("Archive expansion exceeds the bound")
         target = destination.joinpath(*relative.parts)
-        target.parent.mkdir(parents=True, exist_ok=True)
+        cursor = destination
+        for part in relative.parts[:-1]:
+            cursor = cursor / part
+            if cursor.is_symlink():
+                raise Error("Archive extraction refuses to traverse a symlink")
+            cursor.mkdir(exist_ok=True)
+            macos_bundle.chmod_nofollow(cursor, 0o755)
         if directory:
+            if target.is_symlink():
+                raise Error("Archive directory collides with symlink")
             target.mkdir(exist_ok=True)
+            macos_bundle.chmod_nofollow(target, 0o755)
             return
-        with target.open("xb") as out:
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as out:
             remaining = size
             while remaining:
                 chunk = source.read(min(remaining, 1024 * 1024))
@@ -273,8 +286,10 @@ def extract(archive, destination):
                     raise Error("Archive payload is truncated or extraction timed out")
                 out.write(chunk)
                 remaining -= len(chunk)
+            if source.read(1):
+                raise Error("Archive member exceeds declared size")
         # Retain executable intent; discard archive ownership and special bits.
-        target.chmod(0o755 if mode & 0o111 else 0o644)
+        macos_bundle.chmod_nofollow(target, 0o755 if mode & 0o111 else 0o644)
 
     if archive.name.endswith(".tar.gz"):
         with gzip.open(archive, "rb") as compressed, tarfile.open(fileobj=TarReader(compressed), mode="r:") as source:
@@ -289,52 +304,65 @@ def extract(archive, destination):
                         stream.close()
     elif archive.name.endswith(".zip"):
         zip_metadata_bound(archive)
+        deferred_symlinks = []
         with zipfile.ZipFile(archive) as source:
             if len(source.infolist()) > MAX_ENTRIES:
                 raise Error("Archive entry count exceeds the bound")
             for member in source.infolist():
                 mode = member.external_attr >> 16
                 kind = stat.S_IFMT(mode)
-                if kind not in (0, stat.S_IFREG, stat.S_IFDIR) or member.flag_bits & 1:
+                if member.flag_bits & 1:
+                    raise Error("Archive links/special/encrypted entries are forbidden")
+                if kind == stat.S_IFLNK:
+                    if member.is_dir() or member.filename.endswith("/") or (mode & 0o7000):
+                        raise Error("Archive links/special/encrypted entries are forbidden")
+                    relative = entry_path(member.filename, seen)
+                    if relative.parts[0] != "GitTurtle.app" or len(relative.parts) < 2:
+                        raise Error("Archive links/special/encrypted entries are forbidden")
+                    rel_in_app = "/".join(relative.parts[1:])
+                    expected_target = macos_bundle.ALLOWED_SYMLINKS.get(rel_in_app)
+                    if expected_target is None or member.file_size < 0 or member.file_size > 256:
+                        raise Error("Archive links/special/encrypted entries are forbidden")
+                    with source.open(member) as link_stream:
+                        payload = link_stream.read(257)
+                    if payload != expected_target.encode("ascii"):
+                        raise Error("Archive symlink payload does not match allowlisted target")
+                    deferred_symlinks.append((relative, expected_target))
+                    continue
+                if kind not in (0, stat.S_IFREG, stat.S_IFDIR):
                     raise Error("Archive links/special/encrypted entries are forbidden")
                 with source.open(member) as stream:
                     copy(member.filename, member.file_size, mode, member.is_dir(), stream)
+        # Create allowlisted Sparkle relative symlinks strictly AFTER all regular files and dirs.
+        for relative, link_target in deferred_symlinks:
+            link_path = destination.joinpath(*relative.parts)
+            cursor = destination
+            for part in relative.parts[:-1]:
+                cursor = cursor / part
+                if cursor.is_symlink():
+                    raise Error("Archive extraction refuses to traverse a symlink")
+                cursor.mkdir(exist_ok=True)
+            if os.path.lexists(link_path):
+                raise Error("Archive symlink collides with existing entry")
+            os.symlink(link_target, link_path)
     else:
         raise Error("Unsupported archive format")
 
 
-def verify_macos_zip(archive, *, roots=("GitTurtle.app", "build-info.json")):
-    """Require normalized 0755/0644 modes and zero AppleDouble/__MACOSX entries."""
+def verify_macos_zip(archive, *, roots=("GitTurtle.app", "build-info.json"), require_sparkle=False):
+    """Require normalized 0755/0644 modes, exact Sparkle symlink payloads, and zero AppleDouble entries."""
     identity.regular(archive, identity.MAX_BINARY)
     zip_metadata_bound(archive)
-    seen = set()
-    allowed = set(roots)
-    with zipfile.ZipFile(archive) as source:
-        entries = source.infolist()
-        if len(entries) > MAX_ENTRIES:
-            raise Error("Archive entry count exceeds the bound")
-        for member in entries:
-            relative = entry_path(member.filename, seen)
-            if any(part.startswith("._") for part in relative.parts):
-                raise Error("macOS archive contains AppleDouble sidecar entry")
-            if relative.parts[0] not in allowed:
-                raise Error("Unexpected macOS archive root")
-            if relative.parts[0] == "build-info.json" and (len(relative.parts) != 1 or member.is_dir()):
-                raise Error("Unexpected macOS archive root")
-            raw_mode = member.external_attr >> 16
-            kind = stat.S_IFMT(raw_mode)
-            mode = stat.S_IMODE(raw_mode)
-            if member.flag_bits & 1:
-                raise Error("Archive links/special/encrypted entries are forbidden")
-            if member.create_system != 3:
-                raise Error("macOS archive entry lacks Unix mode metadata")
-            if member.is_dir():
-                if kind != stat.S_IFDIR or mode != 0o755:
-                    raise Error(f"macOS archive directory has unexpected mode {oct(mode)}")
-            else:
-                expected = 0o755 if member.filename == "GitTurtle.app/Contents/MacOS/gitturtle" else 0o644
-                if kind != stat.S_IFREG or mode != expected:
-                    raise Error(f"macOS archive file has unexpected mode {oct(mode)}")
+    macos_bundle.verify_zip_entries(
+        Path(archive),
+        Error,
+        roots=roots,
+        max_entries=MAX_ENTRIES,
+        max_expanded=MAX_TREE,
+        require_sparkle=require_sparkle,
+        require_build_info=False,
+        check_crc=False,
+    )
 
 
 def verify_notices(licenses, inventory, *, complete=True):
@@ -431,7 +459,13 @@ def platform_checks(payload, binary, package, directory):
         spec = importlib.util.spec_from_file_location("ci_macos_package", ROOT / "scripts/package-macos.py")
         macos = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(macos)
-        macos.verify_bundle(payload, package["compiled_identity"]["version"])
+        macos.verify_bundle(
+            payload,
+            package["compiled_identity"]["version"],
+            build_number=package["compiled_identity"].get("build"),
+            public_ed_key=package.get("macos_package", {}).get("sparkle_public_ed_key"),
+            require_sparkle=macos_bundle.has_sparkle(payload),
+        )
         run(["plutil", "-lint", payload / "Contents/Info.plist"])
         run(["codesign", "--verify", "--deep", "--strict", payload])
         _, signature = run(["codesign", "--display", "--verbose=4", payload])
@@ -471,6 +505,9 @@ def prepare(args):
         command.append(prepared / stem)
         archive = prepared / (stem + ".tar.gz")
     else:
+        sparkle_archive = os.environ.get("GITTURTLE_SPARKLE_ARCHIVE")
+        if sparkle_archive:
+            command += ["--sparkle-archive", sparkle_archive]
         command += ["--archive-dir", prepared, output / "GitTurtle.app"]
         archive = prepared / (stem + ".zip")
     run(command)
