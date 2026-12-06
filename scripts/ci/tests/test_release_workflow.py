@@ -41,13 +41,17 @@ REQUIRED = ["Quality gate", "Rust formatting",
 ARM_RELEASE_JOB = "Rust release · ubuntu-24.04-arm"
 
 
-def context(platforms=LINUX_TARGETS, signed=False):
+def context(platforms=LINUX_TARGETS, signed=False, *, build_number=1, sign_updates=False, release_summary=None):
     value = {"format": 1, "identity": {"tag": "v0.1.0", "version": "0.1.0", "commit": SHA,
         "tag_object": TAG, "platforms": sorted(platforms), "cargo_lock_sha256": LOCK},
+        "build_number": build_number,
         "macos_signing": "notarized" if signed else "ad-hoc",
         "signing_identity": {"certificate_sha1": "D" * 40, "team_id": "EXAMPLE123" + "4"} if signed else None,
+        "sign_updates": sign_updates,
         "run_id": 123, "run_attempt": 1, "quality": {"run_id": 45, "run_attempt": 1,
         "url": f"https://github.com/{github.REPOSITORY}/actions/runs/45", "required_jobs": sorted(REQUIRED)}}
+    if sign_updates:
+        value["release_summary"] = release_summary if release_summary is not None else "Initial signed release."
     value["approval_sha256"] = hashlib.sha256(github.canonical(release.approval_context(value))).hexdigest()
     return value
 
@@ -169,7 +173,7 @@ class Fixture(unittest.TestCase):
             "packaged_from_revision": SHA, "packaging_tree_status": "clean", "release_built_by_packager": False,
             "binary_sha256": release.package_id.digest(binary), "input_binary_sha256": release.package_id.digest(binary),
             "compiled_identity": {"application": "GitTurtle", "source_revision": SHA, "version": "0.1.0",
-                "target": target, "profile": "release", "source_tree": "clean", "rustc": "rustc fixture",
+                "build": 1, "target": target, "profile": "release", "source_tree": "clean", "rustc": "rustc fixture",
                 "build_unix_seconds": "1"}, "cargo_lock_sha256": LOCK,
             "license_inventory_sha256": release.package_id.digest(licenses / "dependencies.json"),
             "license_review_required": inventory["review_required"], "distribution": "complete-notices",
@@ -237,21 +241,26 @@ class Fixture(unittest.TestCase):
 
     def signing_report(self, ctx, package, *, dmg_record=None):
         executable = package["binary_sha256"]
-        keys = ("application", "source_revision", "version", "target", "source_tree", "profile")
+        keys = ("application", "source_revision", "version", "build", "target", "source_tree", "profile")
         dmg_rec = dmg_record or {
             "name": release.notarized_dmg_name(ctx),
             "sha256": "9" * 64,
             "bytes": 128,
         }
+        components = [
+            {"path": rel, "identifier": expected_id, "team_id": ctx["signing_identity"]["team_id"],
+             "hardened_runtime": True, "entitlements": {}, "secure_timestamp": True}
+            for _step, rel, expected_id, _explicit in release.macos_bundle.INSIDE_OUT_SIGNING_PLAN
+        ]
         return {"schema_version": 1, "status": "signed-notarized-stapled", "source_revision": SHA,
-            "version": "0.1.0", "target": MAC, "staple_validation": "passed",
+            "version": "0.1.0", "build_number": ctx["build_number"], "target": MAC, "staple_validation": "passed",
             "dmg_staple_validation": "passed", "dmg_format": "ULFO", "dmg_app_matches_zip": True,
             "dmg_detach_cleanup": "passed",
             "dmg_background_sha256": release.package_id.digest(ROOT / "assets/dmg/background.tiff"),
             "credential_workspace_cleanup": "passed",
             "keychain_cleanup": {"status": "passed"}, "compiled_identity": {k: package["compiled_identity"][k] for k in keys},
             "signature": {"type": "Developer ID Application", **ctx["signing_identity"], "hardened_runtime": True,
-                          "secure_timestamp": True, "entitlements": {}},
+                          "secure_timestamp": True, "entitlements": {}, "components": components},
             "dmg_signature": {"type": "Developer ID Application", **ctx["signing_identity"], "secure_timestamp": True},
             "pre_sign_executable_sha256": executable, "signed_executable_sha256": executable,
             "post_staple_executable_sha256": executable, "submitted_archive_sha256": "e" * 64,
@@ -494,6 +503,9 @@ class Packages(Fixture):
             lambda r: r["notarization"]["log"].update(sha256="0" * 64),
             lambda r: r["signature"].update(certificate_sha1="0" * 40),
             lambda r: r["signature"].update(entitlements={"com.apple.security.get-task-allow": True}),
+            lambda r: r["signature"].pop("components"),
+            lambda r: r["signature"]["components"].pop(0),
+            lambda r: r.update(build_number=2),
             lambda r: r.update(post_staple_executable_sha256="0" * 64)]
         for mutate in mutations:
             with self.subTest(mutation=mutations.index(mutate)):
@@ -910,6 +922,12 @@ class XcodeSelection(unittest.TestCase):
                       ("finish-signing", ["--directory", "unused", "--signing", "unused", "--output", "unused"]),
                       ("assemble", ["--directory", "unused", "--output", "unused"]),
                       ("activate-signing", []),
+                      ("activate-sparkle-signing", []),
+                      ("activate-linux-signing", []),
+                      ("sign-sparkle-input", ["--directory", "unused"]),
+                      ("finish-sparkle-signing", ["--directory", "unused", "--signing", "unused", "--output", "unused"]),
+                      ("sign-linux-input", ["--directory", "unused"]),
+                      ("finish-linux-signing", ["--directory", "unused", "--signing", "unused", "--output", "unused"]),
                       ("publish", ["--directory", "unused", "--report", "unused"])]
         for name, args in operations:
             for context in (None, "{}"):
@@ -1313,6 +1331,232 @@ class Transport(unittest.TestCase):
             api.request("POST", "/repos/FernandoX7/GitTurtle/releases", {})
         self.assertNotIn("secret-test-token", str(failure.exception))
         self.assertNotIn("private", str(failure.exception))
+
+
+class UpdateFeedWorkflowTests(Fixture):
+    """End-to-end release workflow update signing & assemble tests with ephemeral synthetic keys."""
+
+    def _load_feed_test_helpers(self):
+        path = Path(__file__).with_name("test_update_feed.py")
+        sp = importlib.util.spec_from_file_location("gt_test_update_feed_helpers", path)
+        mod = importlib.util.module_from_spec(sp)
+        sp.loader.exec_module(mod)
+        return mod
+
+    def test_preflight_refuses_ad_hoc_macos_with_sign_updates(self):
+        env = {**environment(context((MAC,), signed=False)),
+               "GITHUB_OUTPUT": str(self.root / "out"),
+               "RELEASE_PLATFORMS": "macos", "RELEASE_MACOS_SIGNING": "ad-hoc",
+               "RELEASE_SIGN_UPDATES": "true",
+               "RELEASE_QUALITY_RUN": "45", "RELEASE_PUBLISH": "false",
+               "RELEASE_TAG": "v0.1.0", "RELEASE_VERSION": "0.1.0",
+               "RELEASE_COMMIT": SHA, "RELEASE_TAG_OBJECT": TAG}
+        with patch.dict(os.environ, env, clear=True):
+            with self.assertRaisesRegex(github.Error, "notarized macOS signing"):
+                release.preflight(None)
+
+    def test_sign_updates_roundtrip_activation_pre_append_refusal_and_tamper_refusal(self):
+        helpers = self._load_feed_test_helpers()
+        mac_seed = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+        mac_priv, mac_pub = helpers._make_sparkle_keypair(mac_seed)
+        lin_seed = bytes.fromhex("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb")
+        lin_keynum = b"\x11\x22\x33\x44\x55\x66\x77\x88"
+        lin_key_text, lin_pub = helpers._make_minisign_keypair(lin_seed, lin_keynum, encrypted=True)
+        fake_sign_update = helpers._write_fake_sign_update(self.root)
+        fake_minisign = helpers._write_fake_minisign(self.root, expected_password="ephemeral-passphrase")
+
+        self.ctx = context((*LINUX_TARGETS, MAC), signed=True, build_number=1, sign_updates=True,
+                           release_summary="Initial signed test release.")
+        # Mutating release_summary must invalidate approval_sha256.
+        tampered_ctx = copy.deepcopy(self.ctx)
+        tampered_ctx["release_summary"] = "Tampered summary text."
+        with self.assertRaises(github.Error):
+            release.context_from_env(environment(tampered_ctx))
+        # Dual-control activation requires exact per-environment approval digest.
+        for var in ("GITTURTLE_SPARKLE_SIGNING_CONTEXT", "GITTURTLE_LINUX_SIGNING_CONTEXT"):
+            with self.assertRaises(github.Error):
+                github.require_activation(self.ctx, {}, var)
+            github.require_activation(self.ctx, {var: self.ctx["approval_sha256"]}, var)
+
+        # Stage full valid Sparkle 2.10.1 + stapled CodeResources macOS notarized archive
+        # (with distinct pre-append final_archive vs post-append release_archive) and both Linux archives.
+        import plistlib
+        mac_dir, _, _ = self.package(MAC, ctx=self.ctx, signing="developer-id-notarized",
+                                     name=f"GitTurtle-0.1.0-{MAC}-{SHA[:12]}-notarized.zip")
+        mac_zip = mac_dir / f"GitTurtle-0.1.0-{MAC}-{SHA[:12]}-notarized.zip"
+        plist_bytes = plistlib.dumps({
+            "CFBundleIdentifier": "com.gitturtle.GitTurtle",
+            "CFBundleExecutable": "gitturtle",
+            "CFBundlePackageType": "APPL",
+            "CFBundleShortVersionString": "0.1.0",
+            "CFBundleVersion": "1",
+            "SUPublicEDKey": mac_pub,
+            **release.macos_bundle.REQUIRED_UPDATER_PLIST_VALUES,
+        })
+        arm64 = release.macos_bundle.ARM64_MACHO_PREFIX + b"\x00" * 24
+        fw = "GitTurtle.app/Contents/Frameworks/Sparkle.framework"
+        vb = f"{fw}/Versions/B"
+        with zipfile.ZipFile(mac_zip, "a") as zf:
+            for d in (
+                "GitTurtle.app/Contents/Frameworks/",
+                f"{fw}/", f"{fw}/Versions/", f"{vb}/", f"{vb}/Resources/",
+                f"{vb}/Updater.app/", f"{vb}/Updater.app/Contents/", f"{vb}/Updater.app/Contents/MacOS/",
+            ):
+                di = zipfile.ZipInfo(d)
+                di.create_system = 3
+                di.external_attr = (stat.S_IFDIR | 0o755) << 16
+                zf.writestr(di, b"")
+            for name, mode, data in (
+                ("GitTurtle.app/Contents/Info.plist", 0o644, plist_bytes),
+                ("GitTurtle.app/Contents/CodeResources", 0o644, b"stapled-ticket"),
+                (f"{vb}/Sparkle", 0o755, arm64),
+                (f"{vb}/Autoupdate", 0o755, arm64),
+                (f"{vb}/Updater.app/Contents/MacOS/Updater", 0o755, arm64),
+                (f"{vb}/Resources/Info.plist", 0o644, plistlib.dumps({
+                    "CFBundleIdentifier": "org.sparkle-project.Sparkle",
+                    "CFBundleShortVersionString": release.macos_bundle.SPARKLE_VERSION,
+                    "CFBundleVersion": release.macos_bundle.SPARKLE_BUNDLE_VERSION,
+                    "LSMinimumSystemVersion": release.macos_bundle.MIN_MACOS_VERSION,
+                })),
+                (f"{vb}/Updater.app/Contents/Info.plist", 0o644, plistlib.dumps({
+                    "CFBundleIdentifier": "org.sparkle-project.Sparkle.Updater",
+                    "CFBundleShortVersionString": release.macos_bundle.SPARKLE_VERSION,
+                    "CFBundleVersion": release.macos_bundle.SPARKLE_BUNDLE_VERSION,
+                    "LSMinimumSystemVersion": release.macos_bundle.MIN_MACOS_VERSION,
+                })),
+            ):
+                fi = zipfile.ZipInfo(name)
+                fi.create_system = 3
+                fi.external_attr = (stat.S_IFREG | mode) << 16
+                zf.writestr(fi, data)
+            for rel, tgt in sorted(release.macos_bundle.ALLOWED_SYMLINKS.items()):
+                li = zipfile.ZipInfo(f"GitTurtle.app/{rel}")
+                li.create_system = 3
+                li.external_attr = (stat.S_IFLNK | 0o755) << 16
+                zf.writestr(li, tgt.encode("ascii"))
+        zip_rec = github.file_record(mac_zip)
+        Path(str(mac_zip) + ".sha256").write_text(f"{zip_rec['sha256']}  {mac_zip.name}\n")
+        outer_path = Path(str(mac_zip) + ".manifest.json")
+        outer_data = json.loads(outer_path.read_text())
+        outer_data.update(archive_sha256=zip_rec["sha256"], archive_bytes=zip_rec["bytes"])
+        outer_path.write_bytes(github.canonical(outer_data))
+        report_path = mac_dir / "signing-result.json"
+        report_data = json.loads(report_path.read_text())
+        report_data["sparkle_public_ed_key"] = mac_pub
+        report_data["release_archive"] = zip_rec
+        report_data["final_archive"] = {"name": zip_rec["name"], "sha256": "1" * 64, "bytes": 10}
+        report_path.write_bytes(github.canonical(report_data))
+        self.mutate_receipt(mac_dir, lambda r: (
+            r["expected"].update(archive_sha256=zip_rec["sha256"], manifest_sha256=release.package_id.digest(outer_path)),
+            r.update(signing_report_sha256=release.package_id.digest(report_path)),
+        ))
+        self.package(LINUX_X86, ctx=self.ctx)
+        self.package(LINUX_ARM, ctx=self.ctx)
+
+        # Pre-append refusal: when final_archive.sha256 == release_archive.sha256, sign-sparkle-input refuses!
+        pre_append_dir = self.root / "pre-append-mac"
+        shutil.copytree(mac_dir, pre_append_dir)
+        bad_report = json.loads((pre_append_dir / "signing-result.json").read_text())
+        bad_report["final_archive"] = dict(bad_report["release_archive"])
+        (pre_append_dir / "signing-result.json").write_bytes(github.canonical(bad_report))
+        self.mutate_receipt(pre_append_dir, lambda r: r.update(signing_report_sha256=release.package_id.digest(pre_append_dir / "signing-result.json")))
+        with patch.object(release, "local_identity"), patch.object(release, "api", return_value=FakeGitHub()):
+            with self.assertRaisesRegex(github.Error, "pre-append"):
+                release.sign_sparkle_input(types.SimpleNamespace(directory=pre_append_dir), self.ctx)
+
+        gh_out = self.root / "gh-out.txt"
+        with patch.object(release, "local_identity"), patch.object(release, "api", return_value=FakeGitHub()), \
+                patch.dict(os.environ, {"GITHUB_OUTPUT": str(gh_out)}):
+            release.sign_sparkle_input(types.SimpleNamespace(directory=mac_dir), self.ctx)
+            release.sign_linux_input(types.SimpleNamespace(directory=self.inputs), self.ctx)
+        parsed = dict(line.split("=", 1) for line in gh_out.read_text().splitlines())
+
+        notes_src = self.root / "notes.html"
+        notes_src.write_bytes(release.update_feed.render_release_notes_html("0.1.0", "Initial signed test release.", []))
+        mac_sign_out = self.root / "mac-sign-out"
+        release.update_feed.sign_macos(
+            version="0.1.0",
+            build=1,
+            commit=SHA,
+            published_at="2026-12-05T18:00:00Z",
+            zip_path=Path(parsed["zip"]),
+            dmg_path=Path(parsed["dmg"]),
+            notes_html_path=notes_src,
+            output_dir=mac_sign_out,
+            public_key=mac_pub,
+            private_key_env_value=mac_priv,
+            sign_update_bin=fake_sign_update,
+            signing_result_path=Path(parsed["signing_result"]),
+            flat_notes_name=parsed["notes_name"],
+        )
+        lin_sign_out = self.root / "lin-sign-out"
+        release.update_feed.sign_linux(
+            version="0.1.0",
+            build=1,
+            commit=SHA,
+            published_at="2026-12-05T18:00:00Z",
+            x86_64_path=Path(parsed["x86_64_archive"]),
+            aarch64_path=Path(parsed["aarch64_archive"]),
+            summary="Initial signed Linux release.",
+            output_dir=lin_sign_out,
+            public_keys=[lin_pub],
+            private_key_env_value=lin_key_text,
+            password_env_value="ephemeral-passphrase",
+            minisign_bin=fake_minisign,
+        )
+
+        fake_cfg = {
+            "schema_version": 1,
+            "build_number": 1,
+            "macos": {"sparkle_public_ed_key": mac_pub},
+            "linux": {"minisign_public_keys": [lin_pub]},
+        }
+        mac_upd_dir = self.inputs / "release-update-macos-123-1"
+        lin_upd_dir = self.inputs / "release-update-linux-123-1"
+        with patch.object(release, "local_identity"), \
+                patch.object(release.update_feed, "load_config", return_value=fake_cfg):
+            release.finish_sparkle_signing(
+                types.SimpleNamespace(directory=mac_dir, signing=mac_sign_out, output=mac_upd_dir), self.ctx,
+            )
+            release.finish_linux_signing(
+                types.SimpleNamespace(directory=self.inputs, signing=lin_sign_out, output=lin_upd_dir), self.ctx,
+            )
+            assembled = self.assemble(ctx=self.ctx, name="assembled-signed-updates")
+
+        sums = (assembled / "SHA256SUMS").read_text()
+        manifest = json.loads((assembled / "release-manifest.json").read_bytes())
+        expected_update_assets = {
+            "appcast.xml",
+            "GitTurtle-0.1.0-macos-notes.html",
+            "macos-update-signing-result.json",
+            "linux.json",
+            "linux.json.minisig",
+            f"GitTurtle-0.1.0-{SHA[:12]}-linux-x86_64-release.tar.gz.minisig",
+            f"GitTurtle-0.1.0-{SHA[:12]}-linux-aarch64-release.tar.gz.minisig",
+            "linux-update-signing-result.json",
+        }
+        asset_names = {item["name"] for item in manifest["assets"]}
+        self.assertTrue(expected_update_assets <= asset_names)
+        self.assertLessEqual(len(manifest["assets"]), 30)
+        for name in expected_update_assets:
+            self.assertIn(f"{release.package_id.digest(assembled / name)}  {name}\n", sums)
+        self.assertEqual(set(manifest["update_feeds"]), {"macos", "linux"})
+
+        # Remove extracted verification subdirs left by the first assemble() call, then
+        # verify a 1-bit tamper in appcast.xml (even with updated receipt digest) fails assemble!
+        for sub in self.inputs.iterdir():
+            if (sub / "extracted").is_dir():
+                shutil.rmtree(sub / "extracted")
+        appcast_file = mac_upd_dir / "appcast.xml"
+        appcast_bytes = bytearray(appcast_file.read_bytes())
+        appcast_bytes[10] ^= 0x01
+        appcast_file.write_bytes(bytes(appcast_bytes))
+        self.mutate_receipt(mac_upd_dir, lambda r: r["files"].update({"appcast.xml": github.file_record(appcast_file)}))
+        with patch.object(release, "local_identity"), \
+                patch.object(release.update_feed, "load_config", return_value=fake_cfg), \
+                self.assertRaises(release.update_feed.FeedError):
+            self.assemble(ctx=self.ctx, name="assembled-tampered-appcast")
+        self.assertFalse((self.root / "assembled-tampered-appcast/release-manifest.json").exists())
 
 
 if __name__ == "__main__":

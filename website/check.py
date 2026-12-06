@@ -8,6 +8,7 @@ from urllib.robotparser import RobotFileParser
 from xml.sax.saxutils import escape
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -66,6 +67,113 @@ NONPUBLIC_SUFFIXES = {
     ".map", ".log", ".bak", ".backup", ".swp", ".swo", ".tmp",
     ".sql", ".sqlite", ".sqlite3", ".db", ".dump",
 }
+UPDATE_NOTE_RE = re.compile(r"^updates/macos/notes/(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.html$", re.ASCII)
+ALLOWED_UPDATE_STATIC_FILES = frozenset({
+    "updates/macos/appcast.xml",
+    "updates/linux.json",
+    "updates/linux.json.minisig",
+})
+
+
+def _load_update_feed(repo_root):
+    script = Path(repo_root) / "scripts/release/update_feed.py"
+    if not script.is_file() or script.is_symlink():
+        script = ROOT.parent / "scripts/release/update_feed.py"
+    if not script.is_file() or script.is_symlink():
+        return None
+    name = "gitturtle_website_update_feed"
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, script)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def check_updates_dir(public, root):
+    """Strictly validate optional `public/updates/` static signed feeds without relaxing site rules."""
+    updates = public / "updates"
+    if not os.path.lexists(updates):
+        return []
+    if updates.is_symlink() or not updates.is_dir():
+        return ["public/updates: must be a regular directory"]
+    errors = []
+    rel_files = set()
+    for directory, folders, files in os.walk(updates, followlinks=False):
+        folders.sort()
+        for dname in list(folders):
+            dpath = Path(directory) / dname
+            drel = dpath.relative_to(public).as_posix()
+            if dpath.is_symlink() or drel not in {"updates/macos", "updates/macos/notes"}:
+                errors.append(f"public/{drel}: unexpected directory inside updates/ allowlist")
+                folders.remove(dname)
+        for name in sorted(files):
+            path = Path(directory) / name
+            rel = path.relative_to(public).as_posix()
+            if path.is_symlink() or not path.is_file():
+                errors.append(f"public/{rel}: only regular files are deployable under updates/")
+                continue
+            if rel not in ALLOWED_UPDATE_STATIC_FILES and not UPDATE_NOTE_RE.fullmatch(rel):
+                errors.append(f"public/{rel}: unexpected file inside updates/ allowlist")
+                continue
+            rel_files.add(rel)
+    if errors or not rel_files:
+        return errors
+
+    feed = _load_update_feed(root.parent)
+    if feed is None:
+        return ["public/updates: update_feed.py validator is unavailable"]
+    config_path = root.parent / "scripts/release/updater-config.json"
+    if not config_path.is_file():
+        config_path = ROOT.parent / "scripts/release/updater-config.json"
+    try:
+        cfg = feed.load_config(config_path, require_keys=False)
+    except feed.FeedError as error:
+        return [f"public/updates: {error}"]
+
+    has_lin_json = "updates/linux.json" in rel_files
+    has_lin_sig = "updates/linux.json.minisig" in rel_files
+    if has_lin_json != has_lin_sig:
+        errors.append("public/updates: linux.json and linux.json.minisig must be deployed together")
+    elif has_lin_json and has_lin_sig:
+        linux_keys = cfg.get("linux", {}).get("minisign_public_keys", [])
+        if not linux_keys:
+            errors.append("public/updates/linux.json: cannot verify without configured minisign_public_keys")
+        else:
+            try:
+                feed.verify_linux_feed(
+                    public / "updates/linux.json",
+                    public / "updates/linux.json.minisig",
+                    linux_keys,
+                )
+            except feed.FeedError as error:
+                errors.append(f"public/updates/linux.json: {error}")
+
+    note_files = sorted(rel for rel in rel_files if UPDATE_NOTE_RE.fullmatch(rel))
+    if "updates/macos/appcast.xml" in rel_files:
+        sparkle_key = cfg.get("macos", {}).get("sparkle_public_ed_key", "")
+        if not sparkle_key:
+            errors.append("public/updates/macos/appcast.xml: cannot verify without configured sparkle_public_ed_key")
+        else:
+            try:
+                verified = feed.verify_macos_feed(
+                    public / "updates/macos/appcast.xml",
+                    [sparkle_key],
+                    notes_dir=public / "updates/macos/notes",
+                )
+                expected_notes = {f"updates/macos/notes/{item.version}.html" for item in verified["items"]}
+                for rel in note_files:
+                    if rel not in expected_notes:
+                        errors.append(f"public/{rel}: orphaned release notes HTML not referenced by appcast.xml")
+                for expected in sorted(expected_notes):
+                    if expected not in rel_files:
+                        errors.append(f"public/{expected}: missing signed release notes HTML referenced by appcast.xml")
+            except feed.FeedError as error:
+                errors.append(f"public/updates/macos/appcast.xml: {error}")
+    elif note_files:
+        errors.append("public/updates/macos/notes: release notes HTML requires signed appcast.xml")
+    return errors
 
 
 def check_public_files(public):
@@ -326,6 +434,11 @@ def check_site(root=ROOT, write_sitemap=False):
     public = public.resolve()
     documents = {}
     for source in sorted(public.rglob("*.html")):
+        rel_posix = source.relative_to(public).as_posix()
+        if UPDATE_NOTE_RE.fullmatch(rel_posix):
+            # Signed Sparkle release-notes fragments are validated strictly by check_updates_dir
+            # (embedded CSP meta tag + EdDSA signature) and excluded from the website sitemap.
+            continue
         doc = References()
         doc.feed(source.read_text())
         documents[source] = doc
@@ -402,6 +515,7 @@ def check_site(root=ROOT, write_sitemap=False):
             elif not derivative and source_digest != digest:
                 errors.append(f"{target.name}: differs from its source, so it needs source_sha256 and method")
     errors.extend(check_headers(public))
+    errors.extend(check_updates_dir(public, root))
     errors.extend(check_pages(public, documents, write_sitemap and not errors))
     return errors
 
