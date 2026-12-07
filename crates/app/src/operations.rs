@@ -5,7 +5,8 @@ use futures::channel::oneshot;
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError, mpsc},
+    sync::{Arc, Condvar, LazyLock, Mutex, PoisonError, mpsc},
+    time::{Duration, Instant},
 };
 
 type Operation = Box<dyn FnOnce(Admission) + Send>;
@@ -16,12 +17,275 @@ enum Admission {
     Accepted,
     /// The bounded queue had no room: the thread is alive and behind.
     Busy,
+    /// The process-wide update shutdown gate is draining active writes.
+    Draining,
     /// The thread has stopped, so no later attempt can be accepted either.
     Stopped,
 }
 
 const REFUSED: &str =
     "Background executor is busy or unavailable. Try again after the current operation finishes.";
+
+pub(crate) const DRAINING_REFUSED: &str = "Finishing active work before restarting to update…";
+
+/// Error returned by a write executor when [`UpdateShutdownGate`] is draining
+/// active Git or GitHub writes before restarting or quitting for an update.
+#[derive(Debug)]
+pub(crate) struct Draining;
+
+impl std::fmt::Display for Draining {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(DRAINING_REFUSED)
+    }
+}
+
+impl std::error::Error for Draining {}
+
+/// Outcome of waiting for active write operations to finish under [`UpdateShutdownGate`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DrainOutcome {
+    /// All accepted writes completed while the gate remained latched.
+    Drained,
+    /// The gate was reopened (update aborted or cancelled) before draining finished.
+    Aborted,
+    /// The optional timeout expired while writes were still in progress.
+    TimedOut,
+}
+
+struct GateInner {
+    draining: bool,
+    pending_writes: usize,
+}
+
+/// Process-wide write-draining gate shared by all repository write executors.
+///
+/// Latching [`Self::latch_draining`] atomically blocks new `submit` /
+/// `submit_controlled` jobs on every registered write executor (including newly
+/// opened windows) while keeping non-write executors such as
+/// `shared_preferences_writer` open so drafts, sessions, activity, and window
+/// geometry can flush cleanly. On Linux x86-64/AArch64 it also stops confined
+/// helper spawns (`pdf_helper`, `image_helper`, `mesh_helper`).
+pub(crate) struct UpdateShutdownGate {
+    inner: Mutex<GateInner>,
+    changed: Condvar,
+    sync_linux_helpers: bool,
+}
+
+struct WriteGuard {
+    gate: Arc<UpdateShutdownGate>,
+}
+
+impl Drop for WriteGuard {
+    fn drop(&mut self) {
+        let mut inner = self
+            .gate
+            .inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        inner.pending_writes = inner.pending_writes.saturating_sub(1);
+        if inner.pending_writes == 0 {
+            self.gate.changed.notify_all();
+        }
+    }
+}
+
+impl UpdateShutdownGate {
+    fn new_with_helpers(sync_linux_helpers: bool) -> Arc<Self> {
+        Arc::new(Self {
+            inner: Mutex::new(GateInner {
+                draining: false,
+                pending_writes: 0,
+            }),
+            changed: Condvar::new(),
+            sync_linux_helpers,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn isolated_for_test() -> Arc<Self> {
+        Self::new_with_helpers(false)
+    }
+
+    /// Unconditionally transition to draining mode. Idempotent.
+    pub(crate) fn latch_draining(&self) {
+        {
+            let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            inner.draining = true;
+            self.changed.notify_all();
+        }
+        if self.sync_linux_helpers {
+            sync_confined_helpers_draining(true);
+        }
+    }
+
+    /// Reopen the gate after an aborted, cancelled, or failed update attempt so
+    /// write executors are never permanently locked out.
+    pub(crate) fn reopen(&self) {
+        if self.sync_linux_helpers {
+            sync_confined_helpers_draining(false);
+        }
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        inner.draining = false;
+        self.changed.notify_all();
+    }
+
+    pub(crate) fn is_draining(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .draining
+    }
+
+    pub(crate) fn pending_writes(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pending_writes
+    }
+
+    /// Wait off the UI thread until all accepted writes finish, the gate is
+    /// reopened, or `timeout` (when `Some`) expires.
+    pub(crate) fn wait_writes_drained(&self, timeout: Option<Duration>) -> DrainOutcome {
+        let deadline = timeout.map(|limit| Instant::now() + limit);
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if !inner.draining {
+                return DrainOutcome::Aborted;
+            }
+            if inner.pending_writes == 0 {
+                return DrainOutcome::Drained;
+            }
+            match deadline {
+                Some(limit) => {
+                    let Some(remaining) = limit.checked_duration_since(Instant::now()) else {
+                        return DrainOutcome::TimedOut;
+                    };
+                    if remaining.is_zero() {
+                        return DrainOutcome::TimedOut;
+                    }
+                    let (guard, result) = self
+                        .changed
+                        .wait_timeout(inner, remaining)
+                        .unwrap_or_else(PoisonError::into_inner);
+                    inner = guard;
+                    if result.timed_out() && inner.draining && inner.pending_writes > 0 {
+                        return DrainOutcome::TimedOut;
+                    }
+                }
+                None => {
+                    inner = self
+                        .changed
+                        .wait(inner)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
+            }
+        }
+    }
+
+    fn try_admit_write(self: &Arc<Self>) -> Option<WriteGuard> {
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        if inner.draining {
+            return None;
+        }
+        inner.pending_writes = inner.pending_writes.saturating_add(1);
+        Some(WriteGuard {
+            gate: Arc::clone(self),
+        })
+    }
+}
+
+pub(crate) fn global_shutdown_gate() -> &'static Arc<UpdateShutdownGate> {
+    static GATE: LazyLock<Arc<UpdateShutdownGate>> =
+        LazyLock::new(|| UpdateShutdownGate::new_with_helpers(true));
+    &GATE
+}
+
+fn sync_confined_helpers_draining(draining: bool) {
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    crate::pdf_helper::set_helpers_draining(draining);
+    #[cfg(not(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )))]
+    let _ = draining;
+}
+
+struct ExecutorActivity {
+    state: Mutex<(usize, bool)>,
+    idle: Condvar,
+}
+
+impl ExecutorActivity {
+    fn new(stopped: bool) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new((0, stopped)),
+            idle: Condvar::new(),
+        })
+    }
+
+    fn acquire(self: &Arc<Self>) -> ActivityGuard {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.0 = state.0.saturating_add(1);
+        ActivityGuard {
+            activity: Arc::clone(self),
+        }
+    }
+
+    fn mark_stopped(&self) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.1 = true;
+        self.idle.notify_all();
+    }
+
+    fn pending_count(&self) -> usize {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).0
+    }
+
+    fn wait_idle_within(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if state.0 == 0 || state.1 {
+                return state.0 == 0;
+            }
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            if remaining.is_zero() {
+                return false;
+            }
+            let (guard, result) = self
+                .idle
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(PoisonError::into_inner);
+            state = guard;
+            if result.timed_out() && state.0 > 0 {
+                return false;
+            }
+        }
+    }
+}
+
+struct ActivityGuard {
+    activity: Arc<ExecutorActivity>,
+}
+
+impl Drop for ActivityGuard {
+    fn drop(&mut self) {
+        let mut state = self
+            .activity
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        state.0 = state.0.saturating_sub(1);
+        if state.0 == 0 {
+            self.activity.idle.notify_all();
+        }
+    }
+}
 
 /// The error of a job refused because the bounded queue had no room. A save
 /// the person did not ask for tells it apart with `error.is::<Busy>()` and
@@ -180,6 +444,11 @@ impl RepositoryOutcomes {
 #[derive(Clone)]
 pub struct SerialExecutor {
     sender: mpsc::SyncSender<Operation>,
+    /// Production active + queued job counter without consuming a channel slot.
+    activity: Arc<ExecutorActivity>,
+    /// Set on repository write executors so [`UpdateShutdownGate::Draining`]
+    /// atomically rejects new writes and tracks in-flight ones across windows.
+    write_gate: Option<Arc<UpdateShutdownGate>>,
     /// The thread's name, which a test's failed wait reports.
     #[cfg(test)]
     name: String,
@@ -198,14 +467,32 @@ pub struct Held {
 
 impl SerialExecutor {
     pub fn new(name: &str) -> Self {
+        Self::new_with_gate(name, None)
+    }
+
+    /// Create a serialized repository write executor participating in the
+    /// process-wide [`UpdateShutdownGate`]. Preference writers use [`Self::new`]
+    /// so drafts and sessions keep flushing while updates drain.
+    pub(crate) fn new_write(name: &str) -> Self {
+        Self::new_with_gate(name, Some(Arc::clone(global_shutdown_gate())))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_write_with_gate(name: &str, gate: Arc<UpdateShutdownGate>) -> Self {
+        Self::new_with_gate(name, Some(gate))
+    }
+
+    fn new_with_gate(name: &str, write_gate: Option<Arc<UpdateShutdownGate>>) -> Self {
         let (sender, receiver) = mpsc::sync_channel::<Operation>(8);
+        let activity = ExecutorActivity::new(false);
+        let worker_activity = Arc::clone(&activity);
         #[cfg(test)]
         let test_settings = crate::preferences::test_settings_directory();
         #[cfg(test)]
         let space = Arc::new((Mutex::new((0u64, false)), std::sync::Condvar::new()));
         #[cfg(test)]
         let worker_space = Arc::clone(&space);
-        let _ = std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name(name.into())
             .spawn(move || {
                 // The worker retains this test's storage until accepted jobs
@@ -224,6 +511,7 @@ impl SerialExecutor {
                     }
                     operation(Admission::Accepted);
                 }
+                worker_activity.mark_stopped();
                 #[cfg(test)]
                 {
                     let mut guard = worker_space
@@ -234,13 +522,29 @@ impl SerialExecutor {
                     worker_space.1.notify_all();
                 }
             });
+        if spawned.is_err() {
+            activity.mark_stopped();
+        }
         Self {
             sender,
+            activity,
+            write_gate,
             #[cfg(test)]
             name: name.into(),
             #[cfg(test)]
             space,
         }
+    }
+
+    /// Number of accepted jobs currently queued or executing on this executor.
+    pub(crate) fn pending_count(&self) -> usize {
+        self.activity.pending_count()
+    }
+
+    /// Block off the UI thread until all accepted jobs on this executor finish
+    /// or `timeout` expires, without consuming a bounded channel slot.
+    pub(crate) fn wait_idle_within(&self, timeout: Duration) -> bool {
+        self.activity.wait_idle_within(timeout)
     }
 
     /// An executor whose thread has stopped, which refuses every job.
@@ -249,6 +553,8 @@ impl SerialExecutor {
         let (sender, _receiver) = mpsc::sync_channel::<Operation>(8);
         Self {
             sender,
+            activity: ExecutorActivity::new(true),
+            write_gate: None,
             name: name.into(),
             space: Arc::new((Mutex::new((0, true)), std::sync::Condvar::new())),
         }
@@ -476,15 +782,18 @@ impl SerialExecutor {
         let answers = Arc::clone(&read);
         waiting.waiting.retain(|(read, _)| *read != key);
         waiting.waiting.push((key, read));
-        self.send(Box::new(move |admission| {
-            // Its own statement, so the lock is let go before the read runs:
-            // held through the read, a request for the key while it ran
-            // waited for it on the UI thread.
-            let reply = std::mem::replace(&mut *lock(&answers), Reply::Started);
-            if let Reply::Waiting(reply, operation) = reply {
-                answer(reply, admission, true, operation);
-            }
-        }));
+        self.send_impl(
+            Box::new(move |admission| {
+                // Its own statement, so the lock is let go before the read runs:
+                // held through the read, a request for the key while it ran
+                // waited for it on the UI thread.
+                let reply = std::mem::replace(&mut *lock(&answers), Reply::Started);
+                if let Reply::Waiting(reply, operation) = reply {
+                    answer(reply, admission, true, operation);
+                }
+            }),
+            false,
+        );
         response
     }
 
@@ -494,19 +803,37 @@ impl SerialExecutor {
         skip_cancelled: bool,
     ) -> oneshot::Receiver<Result<T>> {
         let (reply, response) = oneshot::channel();
-        self.send(Box::new(move |admission| {
-            answer(reply, admission, skip_cancelled, operation);
-        }));
+        self.send_impl(
+            Box::new(move |admission| {
+                answer(reply, admission, skip_cancelled, operation);
+            }),
+            !skip_cancelled,
+        );
         response
     }
 
-    /// Queues `job`, or runs it refused at once where the bounded queue has
-    /// no room or the thread has stopped.
-    fn send(&self, job: Operation) {
-        if let Err(error) = self.sender.try_send(job) {
+    /// Queues `job`, or runs it refused at once where the shutdown gate is
+    /// draining writes, the bounded queue has no room, or the thread stopped.
+    fn send_impl(&self, job: Operation, is_write: bool) {
+        let write_guard = if is_write && let Some(gate) = &self.write_gate {
+            let Some(guard) = gate.try_admit_write() else {
+                job(Admission::Draining);
+                return;
+            };
+            Some(guard)
+        } else {
+            None
+        };
+        let activity_guard = self.activity.acquire();
+        let tracked: Operation = Box::new(move |admission| {
+            let _write_guard = write_guard;
+            let _activity_guard = activity_guard;
+            job(admission);
+        });
+        if let Err(error) = self.sender.try_send(tracked) {
             match error {
-                mpsc::TrySendError::Full(job) => job(Admission::Busy),
-                mpsc::TrySendError::Disconnected(job) => job(Admission::Stopped),
+                mpsc::TrySendError::Full(tracked) => tracked(Admission::Busy),
+                mpsc::TrySendError::Disconnected(tracked) => tracked(Admission::Stopped),
             }
         }
     }
@@ -533,6 +860,7 @@ fn answer<T>(
             Err(anyhow!("Operation interrupted unexpectedly. Refresh the repository before retrying; it may have changed."))
         }),
         Admission::Busy => Err(anyhow::Error::new(Busy)),
+        Admission::Draining => Err(anyhow::Error::new(Draining)),
         Admission::Stopped => Err(anyhow!(REFUSED)),
     };
     let _ = reply.send(result);
@@ -1080,5 +1408,94 @@ mod tests {
         assert_eq!(test_wait_from(Some("1.5")), floor);
         assert_eq!(test_wait_from(Some("-1")), floor);
         assert_eq!(test_wait_from(Some("")), floor);
+    }
+
+    #[test]
+    fn shutdown_gate_blocks_new_writes_drains_active_keeps_prefs_open_and_reopens() {
+        let gate = UpdateShutdownGate::isolated_for_test();
+        let write_exec = SerialExecutor::new_write_with_gate("test-writes", Arc::clone(&gate));
+        let prefs_exec = SerialExecutor::new("test-prefs");
+
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let in_flight = write_exec.submit(move || {
+            let _ = started_tx.send(());
+            let _ = release_rx.recv();
+            Ok(42usize)
+        });
+        started_rx.recv_timeout(test_wait()).unwrap();
+        assert_eq!(gate.pending_writes(), 1);
+
+        gate.latch_draining();
+        assert!(gate.is_draining());
+
+        // New write on any executor bound to the gate is refused immediately.
+        let refused = futures::executor::block_on(write_exec.submit(|| Ok(()))).unwrap();
+        let err = refused.unwrap_err();
+        assert!(err.is::<Draining>(), "expected Draining error, got {err}");
+        assert_eq!(err.to_string(), DRAINING_REFUSED);
+
+        // New write executor created while draining also refuses writes.
+        let second_window = SerialExecutor::new_write_with_gate("test-writes-2", Arc::clone(&gate));
+        let refused_2 = futures::executor::block_on(second_window.submit(|| Ok(()))).unwrap();
+        assert!(refused_2.unwrap_err().is::<Draining>());
+
+        // Non-write preference executor stays open during drain.
+        let saved = futures::executor::block_on(prefs_exec.submit(|| Ok("flushed")))
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved, "flushed");
+        assert!(prefs_exec.wait_idle_within(test_wait()));
+
+        // Waiter times out while held, then drains promptly once released.
+        assert_eq!(
+            gate.wait_writes_drained(Some(Duration::from_millis(20))),
+            DrainOutcome::TimedOut
+        );
+        let waiter_gate = Arc::clone(&gate);
+        let waiter = std::thread::spawn(move || waiter_gate.wait_writes_drained(Some(test_wait())));
+        release_tx.send(()).unwrap();
+        assert_eq!(waiter.join().unwrap(), DrainOutcome::Drained);
+        assert_eq!(gate.pending_writes(), 0);
+        assert_eq!(futures::executor::block_on(in_flight).unwrap().unwrap(), 42);
+
+        // Reopening after an aborted update restores write admission.
+        gate.reopen();
+        assert!(!gate.is_draining());
+        let resumed = futures::executor::block_on(write_exec.submit(|| Ok(7usize)))
+            .unwrap()
+            .unwrap();
+        assert_eq!(resumed, 7);
+    }
+
+    #[test]
+    fn shutdown_gate_waiter_returns_aborted_on_reopen_and_survives_full_queue() {
+        let gate = UpdateShutdownGate::isolated_for_test();
+        let write_exec = SerialExecutor::new_write_with_gate("test-full", Arc::clone(&gate));
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let _active = write_exec.submit(move || {
+            let _ = started_tx.send(());
+            let _ = release_rx.recv();
+            Ok(())
+        });
+        started_rx.recv_timeout(test_wait()).unwrap();
+        let _queued: Vec<_> = (0..8).map(|_| write_exec.submit(|| Ok(()))).collect();
+        // 10th write overflows sync_channel(8): must decrement counter immediately.
+        let busy = futures::executor::block_on(write_exec.submit(|| Ok(()))).unwrap();
+        assert!(busy.unwrap_err().is::<Busy>());
+        assert_eq!(gate.pending_writes(), 9);
+        assert_eq!(write_exec.pending_count(), 9);
+
+        gate.latch_draining();
+        let waiter_gate = Arc::clone(&gate);
+        let waiter = std::thread::spawn(move || waiter_gate.wait_writes_drained(Some(test_wait())));
+        std::thread::sleep(Duration::from_millis(15));
+        gate.reopen();
+        assert_eq!(waiter.join().unwrap(), DrainOutcome::Aborted);
+
+        release_tx.send(()).unwrap();
+        assert!(write_exec.wait_idle_within(test_wait()));
+        assert_eq!(gate.pending_writes(), 0);
     }
 }

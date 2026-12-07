@@ -30,7 +30,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 #[cfg(any(test, feature = "test-support"))]
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -632,6 +633,7 @@ pub struct Slots {
     running: Mutex<usize>,
     freed: Condvar,
     limit: usize,
+    draining: AtomicBool,
     /// [`Slots::waiting`].
     #[cfg(any(test, feature = "test-support"))]
     waiting: AtomicUsize,
@@ -643,8 +645,43 @@ impl Slots {
             running: Mutex::new(0),
             freed: Condvar::new(),
             limit,
+            draining: AtomicBool::new(false),
             #[cfg(any(test, feature = "test-support"))]
             waiting: AtomicUsize::new(0),
+        }
+    }
+
+    pub(crate) fn set_draining(&self, draining: bool) {
+        let _guard = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        self.draining.store(draining, Ordering::Release);
+        self.freed.notify_all();
+    }
+
+    pub(crate) fn is_draining(&self) -> bool {
+        self.draining.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn wait_all_stopped(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if *running == 0 {
+                return true;
+            }
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            if remaining.is_zero() {
+                return false;
+            }
+            let (guard, result) = self
+                .freed
+                .wait_timeout(running, remaining)
+                .unwrap_or_else(PoisonError::into_inner);
+            running = guard;
+            if result.timed_out() && *running > 0 {
+                return false;
+            }
         }
     }
 
@@ -652,12 +689,24 @@ impl Slots {
         #[cfg(any(test, feature = "test-support"))]
         let mut waiting = None;
         loop {
+            if self.is_draining() {
+                return Err(anyhow::anyhow!(
+                    "Finishing active work before restarting to update…"
+                ));
+            }
             check()?;
             let running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
             let (mut running, _) = self
                 .freed
-                .wait_timeout_while(running, TICK, |running| *running >= self.limit)
+                .wait_timeout_while(running, TICK, |running| {
+                    *running >= self.limit && !self.is_draining()
+                })
                 .unwrap_or_else(PoisonError::into_inner);
+            if self.is_draining() {
+                return Err(anyhow::anyhow!(
+                    "Finishing active work before restarting to update…"
+                ));
+            }
             if *running < self.limit {
                 *running += 1;
                 return Ok(Slot(self));
@@ -704,8 +753,26 @@ impl Drop for Slot<'_> {
             .running
             .lock()
             .unwrap_or_else(PoisonError::into_inner) -= 1;
-        self.0.freed.notify_one();
+        self.0.freed.notify_all();
     }
+}
+
+/// Toggle process-wide update drain mode across all confined helpers
+/// (`pdf_helper`, `image_helper`, and `mesh_helper` share [`HELPERS`]).
+pub(crate) fn set_helpers_draining(draining: bool) {
+    HELPERS.set_draining(draining);
+}
+
+/// Wait until all active confined helper child processes have been killed and
+/// reaped (within `timeout`). Does not re-latch draining on its own, so a
+/// concurrent `UpdateShutdownGate::reopen()` cannot be overwritten and leave
+/// helpers stuck in draining mode.
+pub(crate) fn stop_all_helpers_within(timeout: Duration) -> bool {
+    if !HELPERS.is_draining() {
+        return false;
+    }
+    HELPERS.freed.notify_all();
+    HELPERS.wait_all_stopped(timeout)
 }
 
 /// The program and arguments that start a helper.
@@ -877,17 +944,28 @@ impl<'a> Runner<'a> {
         cap: usize,
         check: &dyn Fn() -> anyhow::Result<()>,
     ) -> (Outcome, Duration) {
-        let _slot = match self.slots.acquire(check) {
+        let combined_check = || {
+            if self.slots.is_draining() {
+                return Err(anyhow::anyhow!(
+                    "Finishing active work before restarting to update…"
+                ));
+            }
+            check()
+        };
+        let _slot = match self.slots.acquire(&combined_check) {
             Ok(slot) => slot,
             Err(error) => return (Outcome::Cancelled(error), Duration::ZERO),
         };
-        if let Err(error) = check() {
+        if let Err(error) = combined_check() {
             return (Outcome::Cancelled(error), Duration::ZERO);
         }
-        let memfd = match create_sealed_memfd(request, check) {
+        let memfd = match create_sealed_memfd(request, &combined_check) {
             Ok(fd) => fd,
             Err(error) => return (Outcome::Cancelled(error), Duration::ZERO),
         };
+        if let Err(error) = combined_check() {
+            return (Outcome::Cancelled(error), Duration::ZERO);
+        }
         let piped_stdin = memfd.is_none();
         let stdin = match memfd {
             Some(fd) => Stdio::from(fd),
@@ -900,7 +978,8 @@ impl<'a> Runner<'a> {
         let Some(mut running) = Running::new(child, piped_stdin) else {
             return (Outcome::CouldNotStart, started.elapsed());
         };
-        let (ending, reply) = running.exchange(request, cap, started + self.deadline, check);
+        let (ending, reply) =
+            running.exchange(request, cap, started + self.deadline, &combined_check);
         (Outcome::of(ending, reply), started.elapsed())
     }
 

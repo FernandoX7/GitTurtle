@@ -66,6 +66,29 @@ impl State {
         Some(completion)
     }
 
+    pub(super) fn flush_non_destructive(&self, writer: &SerialExecutor) -> Option<SaveCompletion> {
+        if let Some(response) = self
+            .saver
+            .flush_pending_with(writer, |batch| save_at(batch, &store_path()?))
+        {
+            let completion = response
+                .map(|result| match result {
+                    Ok(Ok(())) => Ok(()),
+                    Ok(Err(error)) => Err(format!("{error:#}")),
+                    Err(_) => Err("Save ended without confirmation".into()),
+                })
+                .boxed()
+                .shared();
+            *self.save_completion.borrow_mut() = Some(completion.clone());
+            return Some(completion);
+        }
+        self.save_completion.borrow().clone()
+    }
+
+    pub(super) fn is_save_pending(&self) -> bool {
+        self.saver.is_pending()
+    }
+
     fn rows(&self) -> Vec<RecoveryRow> {
         let mut rows: Vec<_> = self
             .entries

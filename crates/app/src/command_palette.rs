@@ -69,6 +69,7 @@ pub(super) enum CommandId {
     Help,
     Palette,
     About,
+    CheckForUpdates,
 }
 #[derive(Clone, Copy)]
 pub(super) struct CommandSpec {
@@ -361,6 +362,12 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
         None
     ),
     command!(
+        CheckForUpdates,
+        "Check for Updates…",
+        "update upgrade version release new latest check",
+        None
+    ),
+    command!(
         PullWithOptions,
         "Pull with options…",
         "pull strategy merge rebase fast-forward remote sync",
@@ -487,6 +494,7 @@ struct Availability {
     /// of its own that closing cancelled is still draining
     /// (`GitTurtle::github_open_refusal`).
     github_opens: bool,
+    updater_draining: bool,
 }
 impl CommandId {
     fn workspace(self) -> bool {
@@ -552,6 +560,7 @@ impl CommandId {
                     | Self::Activity
                     | Self::Help
                     | Self::About
+                    | Self::CheckForUpdates
                     | Self::Palette
                     | Self::NextRepositoryTab
                     | Self::PreviousRepositoryTab
@@ -666,6 +675,9 @@ impl CommandId {
         }
         if self == Self::Sidebar && context.narrow_history {
             return Some("Widen the window to show branches and worktrees");
+        }
+        if self == Self::CheckForUpdates && context.updater_draining {
+            return Some("Finishing active work before restarting to update…");
         }
         None
     }
@@ -905,6 +917,7 @@ impl GitTurtle {
                 && self.page != AppPage::Projects
                 && !self.project_pane_fits(window),
             github_opens: self.github_open_refusal().is_none(),
+            updater_draining: crate::updater::AppUpdater::snapshot(cx).draining_for_restart,
         }
     }
     pub(super) fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1118,6 +1131,7 @@ impl GitTurtle {
             CommandId::Help => self.shortcut_help(window, cx),
             CommandId::Palette => self.open_command_palette(window, cx),
             CommandId::About => self.about(window, cx),
+            CommandId::CheckForUpdates => self.check_for_updates(window, cx),
         }
         window.refresh();
     }
@@ -1846,6 +1860,7 @@ impl Render for Palette {
             .on_action(|_: &ShowHistory, _, cx| cx.stop_propagation())
             .on_action(|_: &ShowChanges, _, cx| cx.stop_propagation())
             .on_action(|_: &ShowAbout, _, cx| cx.stop_propagation())
+            .on_action(|_: &CheckForUpdates, _, cx| cx.stop_propagation())
             .on_action(|_: &ShowSettings, _, cx| cx.stop_propagation())
             .on_action(|_: &Refresh, _, cx| cx.stop_propagation())
             .on_action(|_: &CompareRevisions, _, cx| cx.stop_propagation())

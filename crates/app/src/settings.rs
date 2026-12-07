@@ -595,7 +595,7 @@ impl GitTurtle {
     /// repository a tab switch replaces. Those sites notify the app, not the
     /// page; the app's self-observer compares this key with the one the page
     /// last built from and notifies the page on a difference.
-    fn settings_page_key(&self) -> PageKey {
+    fn settings_page_key(&self, cx: &App) -> PageKey {
         PageKey {
             error: self.operation_error.clone(),
             busy: self.operation_busy.is_some(),
@@ -614,6 +614,7 @@ impl GitTurtle {
             tab_width: self.settings.tab_width,
             diff_algorithm: self.settings.diff_algorithm,
             custom_commands: self.settings.custom_commands.clone(),
+            updater_revision: crate::updater::AppUpdater::snapshot(cx).revision_count,
         }
     }
 
@@ -624,7 +625,7 @@ impl GitTurtle {
         let Some(ui) = &self.settings_ui else {
             return;
         };
-        let key = self.settings_page_key();
+        let key = self.settings_page_key(cx);
         if ui
             .page
             .read(cx)
@@ -1001,6 +1002,32 @@ impl GitTurtle {
         }
         cx.notify();
         self.notify_settings_page(cx);
+    }
+
+    pub(super) fn flush_preferences_non_destructive(&mut self) {
+        if let Some(mut response) =
+            self.settings_drafts
+                .saver
+                .flush_pending_with(&self.preferences_writer, |pending| {
+                    let Some(settings) = pending.get(&()) else {
+                        return Ok(());
+                    };
+                    Preferences::save_settings(settings).map(|_| ())
+                })
+        {
+            let refused_busy = matches!(
+                response.try_recv(),
+                Ok(Some(Err(ref err))) if err.is::<crate::operations::Busy>()
+            );
+            drop(response);
+            if !refused_busy {
+                self.settings_drafts.retry = None;
+            }
+        }
+    }
+
+    pub(super) fn has_pending_preferences_save(&self) -> bool {
+        self.settings_drafts.retry.is_some() || self.settings_drafts.saver.is_pending()
     }
 
     fn ask_again_to_save_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2174,6 +2201,415 @@ impl GitTurtle {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_custom_command_editor_dialog(None, window, cx);
                             })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_updates_controls(&self, cx: &mut Context<Self>) -> AnyElement {
+        use crate::appearance::CodeFont as _;
+        use gitturtle_updater::{InstallOrigin, UpdaterState as EngineState};
+
+        let p = palette(cx);
+        let snap = crate::updater::AppUpdater::snapshot(cx);
+        let now_unix = crate::updater::current_unix_secs();
+        let last_checked = crate::updater::format_last_checked(snap.last_checked_unix, now_unix);
+        let status_summary = crate::updater::sanitize_ui_text(&snap.status_summary);
+        let managed_cmd = snap.origin.update_command();
+        let is_dev_build = matches!(snap.origin, InstallOrigin::MacosDevBuild);
+        let is_corrupt = snap.store_corrupt.is_some();
+        let can_cancel = (snap.state.is_busy() || snap.draining_for_restart)
+            && !matches!(snap.state, EngineState::Installing { .. });
+        let can_review = matches!(
+            snap.state,
+            EngineState::Available(_)
+                | EngineState::ReadyToInstall { .. }
+                | EngineState::ManagedByPackageManager { .. }
+                | EngineState::Error { .. }
+        );
+
+        let check_focus = self.page_focus("settings-updates-check-now", cx);
+        let review_focus = self.page_focus("settings-updates-review", cx);
+        let cancel_focus = self.page_focus("settings-updates-cancel", cx);
+        let copy_focus = self.page_focus("settings-updates-copy-cmd", cx);
+        let reset_focus = self.page_focus("settings-updates-reset-store", cx);
+        let auto_check_focus = self.page_focus("settings-updates-auto-check", cx);
+        let auto_install_focus = self.page_focus("settings-updates-auto-install", cx);
+
+        let check_disabled_reason = if is_corrupt {
+            Some("Reset or repair updater-state.json first")
+        } else if snap.draining_for_restart {
+            Some("Finishing active work before restarting to update…")
+        } else if snap.state.is_busy() {
+            Some("An update operation is already running")
+        } else if is_dev_build {
+            Some("Development build — updates disabled")
+        } else if !snap.can_check_manually {
+            Some("Update checks are currently unavailable")
+        } else {
+            None
+        };
+
+        let mut action_handles = vec![Some(check_focus.clone())];
+        if can_review {
+            action_handles.push(Some(review_focus.clone()));
+        }
+        if can_cancel {
+            action_handles.push(Some(cancel_focus.clone()));
+        }
+
+        let auto_check_disabled = is_dev_build || is_corrupt || snap.draining_for_restart;
+        let auto_check_description: SharedString = if is_corrupt {
+            "Paused while updater-state.json is unreadable. Inspect or reset it above.".into()
+        } else if is_dev_build {
+            "Unavailable in unbundled development builds.".into()
+        } else {
+            "Checks the signed release feed once every 24 hours. Zero telemetry or system info is sent.".into()
+        };
+
+        let auto_install_needs_check: SharedString =
+            "Enable automatic checks first to download verified updates for install on quit."
+                .into();
+        let auto_install_ready: SharedString =
+            "Downloads and verifies updates in the background, installing cleanly the next time you quit.".into();
+        let auto_install_disabled = !snap.origin.can_self_update()
+            || !snap.auto_check_updates
+            || is_corrupt
+            || snap.draining_for_restart;
+        let (auto_install_description, auto_install_reserve): (SharedString, Vec<SharedString>) =
+            if is_corrupt {
+                (
+                    "Paused while updater-state.json is unreadable.".into(),
+                    Vec::new(),
+                )
+            } else if is_dev_build {
+                (
+                    "Available only for packaged application bundles.".into(),
+                    Vec::new(),
+                )
+            } else if matches!(snap.origin, InstallOrigin::CustomOrDev { .. }) {
+                (
+                    "Available only for writable user-local installs (~/.local/bin/gitturtle)."
+                        .into(),
+                    Vec::new(),
+                )
+            } else if matches!(snap.origin, InstallOrigin::SystemReadOnly { .. }) {
+                (
+                    "System or read-only installs cannot self-update automatically.".into(),
+                    Vec::new(),
+                )
+            } else if !snap.origin.can_self_update() {
+                (
+                    "Managed installs update through your package manager instead of self-modifying."
+                        .into(),
+                    Vec::new(),
+                )
+            } else if !snap.auto_check_updates {
+                (
+                    auto_install_needs_check.clone(),
+                    vec![auto_install_needs_check, auto_install_ready],
+                )
+            } else {
+                (
+                    auto_install_ready.clone(),
+                    vec![auto_install_needs_check, auto_install_ready],
+                )
+            };
+
+        let uses_sparkle = snap.uses_sparkle;
+        let version_line = format!(
+            "GitTurtle {} (build {})",
+            build_info::VERSION,
+            build_info::BUILD_NUMBER
+        );
+        let install_line = format!("Install: {}", snap.origin.label());
+
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(
+                div()
+                    .id("settings-updates-summary")
+                    .debug_selector(|| "settings-updates-summary".into())
+                    .rounded(px(8.))
+                    .bg(rgb(p.canvas))
+                    .p_3()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_size(crate::appearance::ui_text(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(p.text))
+                                    .child(version_line),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "settings-updates-channel".into())
+                                    .flex_shrink_0()
+                                    .px_2()
+                                    .py(px(2.))
+                                    .rounded(px(6.))
+                                    .bg(rgb(p.selected))
+                                    .text_color(rgb(p.accent))
+                                    .text_size(crate::appearance::ui_text(11.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child("Stable"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_size(crate::appearance::ui_text(11.))
+                            .text_color(rgb(p.muted))
+                            .child(install_line),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_size(crate::appearance::ui_text(11.))
+                            .text_color(rgb(p.muted))
+                            .child(last_checked),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "settings-updates-status".into())
+                            .min_w_0()
+                            .text_size(crate::appearance::ui_text(11.))
+                            .line_height(relative(1.45))
+                            .text_color(rgb(p.muted))
+                            .child(status_summary),
+                    )
+                    .when_some(snap.ready_on_quit.as_ref(), |card, (ver, build)| {
+                        let clean_ver = crate::updater::sanitize_ui_text(ver);
+                        card.child(
+                            div()
+                                .debug_selector(|| "settings-updates-ready-on-quit".into())
+                                .min_w_0()
+                                .text_size(crate::appearance::ui_text(11.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(p.accent))
+                                .child(format!(
+                                    "Version {clean_ver} (build {build}) is ready to install on quit."
+                                )),
+                        )
+                    })
+                    .when_some(managed_cmd, |card, cmd| {
+                        let mark = copy_feedback::Mark::new("settings-updates-copy-cmd", cmd);
+                        let copy_mark = mark.clone();
+                        card.child(
+                            div()
+                                .on_children_prepainted(
+                                    self.keep_in_view(vec![None, Some(copy_focus.clone())], cx),
+                                )
+                                .pt_1()
+                                .w_full()
+                                .min_w_0()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .debug_selector(move || {
+                                            format!("settings-updates-command: {cmd}")
+                                        })
+                                        .flex_1()
+                                        .min_w_0()
+                                        .code_font(cx)
+                                        .text_size(crate::appearance::code_text())
+                                        .text_color(rgb(p.text))
+                                        .child(cmd),
+                                )
+                                .child(
+                                    copy_feedback::copy_button(mark, "Copy", "Copy update command", cx)
+                                        .track_focus(&copy_focus)
+                                        .debug_selector(|| "settings-updates-copy-cmd".into())
+                                        .flex_shrink_0()
+                                        .on_click(move |_, window, cx| {
+                                            copy_feedback::copy(
+                                                window,
+                                                cx,
+                                                Some(copy_mark.clone()),
+                                                "update command",
+                                                cmd.to_owned(),
+                                            );
+                                        }),
+                                ),
+                        )
+                    }),
+            )
+            .when_some(snap.store_corrupt.as_ref(), |col, corrupt| {
+                let clean_corrupt = crate::updater::sanitize_ui_text(corrupt);
+                let path_line = snap.store_path.as_ref().map(|path| {
+                    format!(
+                        "File: {}",
+                        crate::updater::sanitize_ui_text(&path.display().to_string())
+                    )
+                });
+                let reset_keep = vec![Some(reset_focus.clone())];
+                col.child(
+                    div()
+                        .debug_selector(|| "settings-updates-corrupt".into())
+                        .rounded(px(8.))
+                        .bg(rgb(p.removed_background))
+                        .text_color(rgb(p.removed))
+                        .p_3()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .text_size(crate::appearance::ui_text(11.))
+                        .line_height(relative(1.45))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Updater state file is unreadable"),
+                        )
+                        .child(
+                            "The existing updater-state.json file was preserved intact on disk. Automatic update checks and self-updates are paused until you inspect or reset it.",
+                        )
+                        .child(div().min_w_0().child(clean_corrupt))
+                        .when_some(path_line, |box_el, line| {
+                            box_el.child(div().min_w_0().code_font(cx).child(line))
+                        })
+                        .child(
+                            div()
+                                .on_children_prepainted(self.keep_in_view(reset_keep, cx))
+                                .pt_1()
+                                .child(
+                                    crate::tags::bordered_in_place(
+                                        button(
+                                            "settings-updates-reset-store",
+                                            "Reset Updater State",
+                                            "",
+                                            false,
+                                        ),
+                                        crate::appearance::ui_size(crate::LABEL_INSET),
+                                    )
+                                    .track_focus(&reset_focus)
+                                    .debug_selector(|| "settings-updates-reset-store".into())
+                                    .on_click(|_, _, cx| {
+                                        crate::updater::AppUpdater::reset_corrupt_store(cx);
+                                    }),
+                                ),
+                        ),
+                )
+            })
+            .child(
+                div()
+                    .on_children_prepainted(self.keep_in_view(action_handles, cx))
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        says_why(
+                            crate::tags::bordered_in_place(
+                                button("settings-updates-check-now", "Check Now", "", false),
+                                crate::appearance::ui_size(crate::LABEL_INSET),
+                            )
+                            .track_focus(&check_focus)
+                            .debug_selector(|| "settings-updates-check-now".into())
+                            .disabled(check_disabled_reason.is_some()),
+                            "settings-updates-check-now",
+                            "Check Now",
+                            Some("Check for a newer signed release of GitTurtle"),
+                            check_disabled_reason,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.check_for_updates(window, cx);
+                        })),
+                    )
+                    .when(can_review, |row| {
+                        row.child(
+                            button("settings-updates-review", "Review Update…", "", false)
+                                .track_focus(&review_focus)
+                                .debug_selector(|| "settings-updates-review".into())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if uses_sparkle {
+                                        crate::updater::AppUpdater::check_for_updates_manual(cx);
+                                    } else {
+                                        this.open_update_review_dialog(window, cx);
+                                    }
+                                })),
+                        )
+                    })
+                    .when(can_cancel, |row| {
+                        row.child(
+                            button("settings-updates-cancel", "Cancel", "", false)
+                                .track_focus(&cancel_focus)
+                                .debug_selector(|| "settings-updates-cancel".into())
+                                .on_click(|_, _, cx| {
+                                    crate::updater::AppUpdater::cancel_active_operation(cx);
+                                }),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .on_children_prepainted(
+                        self.keep_in_view(vec![Some(auto_check_focus.clone())], cx),
+                    )
+                    .debug_selector(|| "settings-updates-auto-check-row".into())
+                    .child(
+                        switch_row(
+                            "settings-updates-auto-check",
+                            "Check for updates automatically",
+                            "Check for updates automatically",
+                            auto_check_description,
+                            &[],
+                            cx,
+                        )
+                        .track_focus(&auto_check_focus)
+                        .checked(snap.auto_check_updates)
+                        .disabled(auto_check_disabled)
+                        .on_click(|checked: &bool, _, cx| {
+                            crate::updater::AppUpdater::set_auto_check(*checked, cx);
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .on_children_prepainted(
+                        self.keep_in_view(vec![Some(auto_install_focus.clone())], cx),
+                    )
+                    .debug_selector(|| "settings-updates-auto-install-row".into())
+                    .child(
+                        switch_row(
+                            "settings-updates-auto-install",
+                            "Download and install updates on quit",
+                            "Download and install updates on quit",
+                            auto_install_description,
+                            &auto_install_reserve,
+                            cx,
+                        )
+                        .track_focus(&auto_install_focus)
+                        .checked(snap.auto_install_on_quit && snap.origin.can_self_update())
+                        .disabled(auto_install_disabled)
+                        .on_click(|checked: &bool, _, cx| {
+                            crate::updater::AppUpdater::set_auto_install_on_quit(*checked, cx);
+                        }),
                     ),
             )
             .into_any_element()
@@ -4353,6 +4789,13 @@ impl GitTurtle {
                                                 "Explicit local tools invoked directly without a shell.",
                                                 self.render_custom_commands_controls(cx),
                                                 cx,
+                                            ))
+                                            .child(settings_section(
+                                                "Updates",
+                                                "refresh",
+                                                "Signed release checks and optional install on quit.",
+                                                self.render_updates_controls(cx),
+                                                cx,
                                             )),
                                     ),
                             ),
@@ -4419,6 +4862,7 @@ struct PageKey {
     tab_width: u8,
     diff_algorithm: preferences::DiffAlgorithmPref,
     custom_commands: Vec<preferences::CustomCommand>,
+    updater_revision: u64,
 }
 
 impl SettingsPage {
@@ -4493,7 +4937,7 @@ impl Render for SettingsPage {
             app.picker_cards.0.borrow_mut().clear();
             app.ensure_theme_cards(cx);
             app.sync_theme_cards(cx);
-            app.settings_page_key()
+            app.settings_page_key(cx)
         });
         self.seen = Some(key);
         // Built for the width the page is drawn at in this frame, so its

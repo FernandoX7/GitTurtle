@@ -74,6 +74,8 @@ fn main() {
         "../preview/Cargo.toml",
         "../theme/src",
         "../theme/Cargo.toml",
+        "../updater/src",
+        "../updater/Cargo.toml",
         "../../Cargo.toml",
         "../../Cargo.lock",
         "../../scripts/release/updater-config.json",

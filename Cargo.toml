@@ -7,6 +7,7 @@ members = [
     "crates/prefs",
     "crates/preview",
     "crates/theme",
+    "crates/updater",
 ]
 default-members = ["crates/app"]
 exclude = ["fuzz", "vendor/gpui-pre-linux", "vendor/gpui-pre-macos", "vendor/gpui-pre-macros", "vendor/gpui-pre-wgpu", "vendor/mermaid-rs-renderer", "vendor/gpui-base", "vendor/gpui-component", "vendor/accesskit_atspi_common", "vendor/accesskit_macos", "vendor/accesskit_unix"]

@@ -89,6 +89,56 @@ impl DraftSaver {
         self.queue_with(executor, worktree, draft, Preferences::save_commit_drafts)
     }
 
+    /// Non-destructively submits any buffered commit drafts (e.g. after a `Busy`
+    /// refusal waiting on `REFUSED_SAVE_RETRY`) and returns the latest completion
+    /// handle so update shutdown draining can await durability without dropping
+    /// unsaved work or closing the composer.
+    pub(super) fn flush_non_destructive(
+        &mut self,
+        executor: &SerialExecutor,
+    ) -> Option<SaveCompletion> {
+        self.flush_non_destructive_with(executor, Preferences::save_commit_drafts)
+    }
+
+    pub(super) fn flush_non_destructive_with(
+        &mut self,
+        executor: &SerialExecutor,
+        save: impl FnMut(&HashMap<PathBuf, CommitDraft>) -> Result<()> + Send + 'static,
+    ) -> Option<SaveCompletion> {
+        if let Some(mut response) = self.saver.flush_pending_with(executor, save) {
+            let completion = match response.try_recv() {
+                Ok(None) => {
+                    self.retry = None;
+                    wrap_draft_completion(response)
+                }
+                Ok(Some(Ok(()))) => {
+                    self.retry = None;
+                    futures::future::ready(Ok(())).boxed().shared()
+                }
+                Ok(Some(Err(error))) if error.is::<Busy>() => {
+                    return self.completion.borrow().clone();
+                }
+                Ok(Some(Err(error))) => {
+                    self.retry = None;
+                    futures::future::ready(Err(DraftSaveFailure::Failed(format!("{error:#}"))))
+                        .boxed()
+                        .shared()
+                }
+                Err(_) => {
+                    self.retry = None;
+                    futures::future::ready(Err(DraftSaveFailure::Failed(
+                        "Draft save ended without a result".into(),
+                    )))
+                    .boxed()
+                    .shared()
+                }
+            };
+            *self.completion.borrow_mut() = Some(completion.clone());
+            return Some(completion);
+        }
+        self.completion.borrow().clone()
+    }
+
     fn queue_with(
         &self,
         executor: &SerialExecutor,
@@ -97,26 +147,52 @@ impl DraftSaver {
         save: impl FnMut(&HashMap<PathBuf, CommitDraft>) -> Result<()> + Send + 'static,
     ) -> Option<SaveCompletion> {
         let response = self.saver.queue_with(executor, worktree, draft, save)?;
-        let completion = response
-            .map(|result| match result {
-                Ok(Ok(())) => Ok(()),
-                Ok(Err(error)) if error.is::<Busy>() => Err(DraftSaveFailure::Busy),
-                Ok(Err(error)) => Err(DraftSaveFailure::Failed(format!("{error:#}"))),
-                Err(_) => Err(DraftSaveFailure::Failed(
-                    "Draft save ended without a result".into(),
-                )),
-            })
-            .boxed()
-            .shared();
+        let completion = wrap_draft_completion(response);
         *self.completion.borrow_mut() = Some(completion.clone());
         Some(completion)
     }
+}
+
+fn wrap_draft_completion(response: oneshot::Receiver<Result<()>>) -> SaveCompletion {
+    response
+        .map(|result| match result {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) if error.is::<Busy>() => Err(DraftSaveFailure::Busy),
+            Ok(Err(error)) => Err(DraftSaveFailure::Failed(format!("{error:#}"))),
+            Err(_) => Err(DraftSaveFailure::Failed(
+                "Draft save ended without a result".into(),
+            )),
+        })
+        .boxed()
+        .shared()
 }
 
 impl<K: Clone + Eq + Hash + Send + 'static, V: Clone + Send + 'static> CoalescingSaver<K, V> {
     pub(super) fn is_pending(&self) -> bool {
         let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         pending.scheduled || !pending.drafts.is_empty()
+    }
+
+    /// Re-queues already buffered entries when no worker job is currently
+    /// running (such as after a bounded-queue `Busy` refusal waiting on
+    /// `REFUSED_SAVE_RETRY`), without inserting a new snapshot.
+    pub(super) fn flush_pending_with(
+        &self,
+        executor: &SerialExecutor,
+        save: impl FnMut(&HashMap<K, V>) -> Result<()> + Send + 'static,
+    ) -> Option<oneshot::Receiver<Result<()>>> {
+        {
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            if pending.scheduled || pending.drafts.is_empty() {
+                return None;
+            }
+            pending.scheduled = true;
+        }
+        let scheduled = Scheduled {
+            pending: Arc::clone(&self.pending),
+            active: true,
+        };
+        Some(executor.submit(move || scheduled.save(save)))
     }
     pub(super) fn queue_with(
         &self,

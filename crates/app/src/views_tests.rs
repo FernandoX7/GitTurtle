@@ -23365,6 +23365,7 @@ async fn a_capped_main_menu_keeps_its_rows(cx: &mut TestAppContext) {
         CommandId::Settings,
         CommandId::Help,
         CommandId::About,
+        CommandId::CheckForUpdates,
     ]
     .into_iter()
     .map(|id| COMMANDS.iter().find(|spec| spec.id == id).unwrap().label)

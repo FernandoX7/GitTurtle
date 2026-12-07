@@ -38,6 +38,17 @@ pub const REVISION: &str = env!("GITTURTLE_BUILD_REVISION");
 pub const TREE: &str = env!("GITTURTLE_BUILD_TREE");
 pub const TARGET: &str = env!("GITTURTLE_BUILD_TARGET");
 pub const PROFILE: &str = env!("GITTURTLE_BUILD_PROFILE");
+pub const BUILD_TIME: &str = env!("GITTURTLE_BUILD_TIME");
+
+pub fn installed_identity() -> gitturtle_updater::version::InstalledIdentity {
+    gitturtle_updater::version::InstalledIdentity {
+        version: VERSION.to_owned(),
+        build: BUILD_NUMBER,
+        source_revision: REVISION.to_owned(),
+        target: TARGET.to_owned(),
+        build_unix_seconds: BUILD_TIME.parse::<i64>().ok(),
+    }
+}
 
 pub fn summary() -> String {
     format!(
@@ -56,7 +67,7 @@ pub fn identity() -> Value {
         "target": TARGET,
         "profile": PROFILE,
         "rustc": env!("GITTURTLE_BUILD_RUSTC"),
-        "build_unix_seconds": env!("GITTURTLE_BUILD_TIME"),
+        "build_unix_seconds": BUILD_TIME,
     })
 }
 
