@@ -2582,6 +2582,13 @@ const DIALOG_SITES: &[(&str, &str, Walked)] = {
             As(Dialog::DeleteTheme),
         ),
         (
+            "updater/ui.rs",
+            "open_update_review_dialog",
+            Left(
+                "software updates dialog, swept at 460x480 and 18 pt across themes and densities in updater::ui_tests",
+            ),
+        ),
+        (
             "worktrees.rs",
             "show_worktree_manager",
             As(Dialog::Worktrees),

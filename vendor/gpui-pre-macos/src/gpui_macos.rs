@@ -42,7 +42,10 @@ pub(crate) use keyboard::*;
 pub(crate) use platform::*;
 pub(crate) use window::*;
 
-pub use platform::MacPlatform;
+pub use platform::{
+    MacPlatform, TerminateDecision, reply_to_application_should_terminate,
+    set_should_terminate_handler,
+};
 
 trait BoolExt {
     fn to_objc(self) -> Bool;

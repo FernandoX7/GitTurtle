@@ -220,6 +220,10 @@ fn panels(surface: Surface) -> &'static [Panel] {
             Within("settings-repository-identity", "settings-scroll"),
         ),
         panel(
+            "updates summary",
+            Within("settings-updates-summary", "settings-scroll"),
+        ),
+        panel(
             "Appearance",
             Within("settings-section: Appearance", "settings-scroll"),
         ),
@@ -242,6 +246,10 @@ fn panels(surface: Surface) -> &'static [Panel] {
         panel(
             "Custom commands",
             Within("settings-section: Custom commands", "settings-scroll"),
+        ),
+        panel(
+            "Updates",
+            Within("settings-section: Updates", "settings-scroll"),
         ),
     ];
     match surface {
@@ -286,6 +294,7 @@ const SETTINGS_SECTIONS: &[(Surface, &str)] = &[
     (Surface::Settings, "Projects"),
     (Surface::Settings, "Git identity"),
     (Surface::Settings, "Custom commands"),
+    (Surface::Settings, "Updates"),
 ];
 
 const OFFSETS: &[Offset] = &[
@@ -421,6 +430,12 @@ const OFFSETS: &[Offset] = &[
         by: || px(14.) + appearance::ui_size(6.5),
         reason: "the repository's 14 px folder icon stands at its box's edge, its name after the \
                  0.5 rem gap",
+    },
+    Offset {
+        panel: Some(&[(Surface::Settings, "updates summary")]),
+        by: || appearance::ui_size(6.5),
+        reason: "when the Updates card's Stable channel badge wraps onto its own line at large \
+                 text sizes, its label starts past its 0.5 rem horizontal pill padding",
     },
 ];
 

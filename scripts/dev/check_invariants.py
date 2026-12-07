@@ -434,6 +434,7 @@ def check_repo(root: Path) -> list[Violation]:
         ("crates/diff-model", "#![forbid(unsafe_code)]"),
         ("crates/github", "#![forbid(unsafe_code)]"),
         ("crates/prefs", '#![cfg_attr(not(any(test, feature = "test-support")), forbid(unsafe_code))]'),
+        ("crates/updater", "#![forbid(unsafe_code)]"),
         ("crates/preview", None),
     ):
         lib_path = root / crate_rel / "src/lib.rs"
@@ -454,16 +455,17 @@ def check_repo(root: Path) -> list[Violation]:
                     )
                 )
 
-    violations.extend(_check_cargo_toml(root, "crates/git-core", ("gitturtle-preview", "gitturtle-theme", "gitturtle-diff-model", "gitturtle-prefs", "gitturtle-github", "gitturtle")))
-    violations.extend(_check_cargo_toml(root, "crates/preview", ("gitturtle-core", "gitturtle-theme", "gitturtle-diff-model", "gitturtle-prefs", "gitturtle-github", "gitturtle")))
-    violations.extend(_check_cargo_toml(root, "crates/theme", ("gitturtle-core", "gitturtle-preview", "gitturtle-diff-model", "gitturtle-prefs", "gitturtle-github", "gitturtle")))
-    violations.extend(_check_cargo_toml(root, "crates/diff-model", ("gitturtle-theme", "gitturtle-prefs", "gitturtle-github", "gitturtle-preview", "gitturtle")))
-    violations.extend(_check_cargo_toml(root, "crates/prefs", ("gitturtle-github", "gitturtle-preview", "gitturtle")))
-    violations.extend(_check_cargo_toml(root, "crates/github", ("gitturtle-preview", "gitturtle")))
+    violations.extend(_check_cargo_toml(root, "crates/git-core", ("gitturtle-preview", "gitturtle-theme", "gitturtle-diff-model", "gitturtle-prefs", "gitturtle-github", "gitturtle-updater", "gitturtle")))
+    violations.extend(_check_cargo_toml(root, "crates/preview", ("gitturtle-core", "gitturtle-theme", "gitturtle-diff-model", "gitturtle-prefs", "gitturtle-github", "gitturtle-updater", "gitturtle")))
+    violations.extend(_check_cargo_toml(root, "crates/theme", ("gitturtle-core", "gitturtle-preview", "gitturtle-diff-model", "gitturtle-prefs", "gitturtle-github", "gitturtle-updater", "gitturtle")))
+    violations.extend(_check_cargo_toml(root, "crates/diff-model", ("gitturtle-theme", "gitturtle-prefs", "gitturtle-github", "gitturtle-preview", "gitturtle-updater", "gitturtle")))
+    violations.extend(_check_cargo_toml(root, "crates/prefs", ("gitturtle-github", "gitturtle-preview", "gitturtle-updater", "gitturtle")))
+    violations.extend(_check_cargo_toml(root, "crates/github", ("gitturtle-preview", "gitturtle-updater", "gitturtle")))
+    violations.extend(_check_cargo_toml(root, "crates/updater", ("gitturtle-core", "gitturtle-preview", "gitturtle-theme", "gitturtle-diff-model", "gitturtle-prefs", "gitturtle-github", "gitturtle")))
     violations.extend(_check_cargo_toml(root, "crates/app", (), forbidden_prefixes=()))
 
     # 2–4. Source scans across all workspace crates.
-    for crate_name in ("git-core", "preview", "theme", "diff-model", "prefs", "github", "app"):
+    for crate_name in ("git-core", "preview", "theme", "diff-model", "prefs", "github", "updater", "app"):
         src_root = root / "crates" / crate_name / "src"
         if not src_root.is_dir():
             continue

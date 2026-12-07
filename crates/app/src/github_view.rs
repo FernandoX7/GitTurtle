@@ -593,6 +593,50 @@ fn copy_button(
 }
 
 #[derive(Default)]
+struct OpenGithubPanels(Vec<WeakEntity<Panel>>);
+impl gpui_kit::Global for OpenGithubPanels {}
+
+/// Non-destructively flushes every open or cached GitHub panel's pending PR,
+/// review, and reply draft timers/savers without setting `closed = true`.
+pub(crate) fn flush_all_github_drafts_non_destructive(cx: &mut App) -> bool {
+    let mut panels: Vec<Entity<Panel>> = Vec::new();
+    if cx.has_global::<OpenGithubPanels>() {
+        let open = cx.global_mut::<OpenGithubPanels>();
+        open.0.retain(|weak| {
+            if let Some(entity) = weak.upgrade() {
+                panels.push(entity);
+                true
+            } else {
+                false
+            }
+        });
+    }
+    if let Some(warm) = cx.try_global::<WarmPanels>() {
+        for entry in &warm.0 {
+            if !panels
+                .iter()
+                .any(|seen| seen.entity_id() == entry.panel.entity_id())
+            {
+                panels.push(entry.panel.clone());
+            }
+        }
+    }
+    let mut any_pending = false;
+    for panel in panels {
+        panel.update(cx, |this, cx| {
+            let _ = this.flush_draft_non_destructive(cx);
+            if this.draft_timer.is_some()
+                || this.conversations.timer.is_some()
+                || this.saver.is_pending()
+            {
+                any_pending = true;
+            }
+        });
+    }
+    any_pending
+}
+
+#[derive(Default)]
 struct WarmPanels(Vec<WarmPanel>);
 impl gpui_kit::Global for WarmPanels {}
 struct WarmPanel {
@@ -3114,6 +3158,13 @@ impl Panel {
             },
         ));
         let panel = cx.weak_entity();
+        if cx.has_global::<OpenGithubPanels>() {
+            let open = cx.global_mut::<OpenGithubPanels>();
+            open.0.retain(|weak| weak.upgrade().is_some());
+            open.0.push(panel.clone());
+        } else {
+            cx.set_global(OpenGithubPanels(vec![panel.clone()]));
+        }
         let panel_window = window.window_handle().window_id();
         this.subscriptions.push(cx.on_window_closed(move |cx, id| {
             if id == panel_window {
@@ -3582,7 +3633,19 @@ impl Panel {
             .stored(&FormKey::of(form))
             .is_some_and(|saved| same_text(saved, form)))
     }
+    fn flush_draft_non_destructive(&mut self, cx: &mut App) -> Option<DraftSaveCompletion> {
+        self.flush_draft_inner(false, cx)
+    }
+
     fn flush_draft_for_shutdown(&mut self, cx: &mut App) -> Option<DraftSaveCompletion> {
+        self.flush_draft_inner(true, cx)
+    }
+
+    fn flush_draft_inner(
+        &mut self,
+        mark_closed: bool,
+        cx: &mut App,
+    ) -> Option<DraftSaveCompletion> {
         self.draft_timer = None;
         self.deferred_draft.clear();
         let reply = if self.closed {
@@ -3597,24 +3660,23 @@ impl Panel {
         } else {
             self.draft_to_save(cx)
         };
-        self.closed = true;
-        if let Ok(response) = self.owner.update(cx, |owner, _| {
-            let mut response = None;
-            for draft in draft.into_iter().chain(reply) {
-                let queued = self.saver.queue_with(
-                    &owner.preferences_writer,
-                    draft.key(),
-                    draft.into(),
-                    drafts::save_batch,
-                );
-                if queued.is_some() {
-                    response = queued;
-                }
-            }
-            response
-        }) {
-            let _ = track_save_completion(&mut self.save_completion, response);
+        if mark_closed {
+            self.closed = true;
         }
+        let writer = crate::shared_preferences_writer(cx);
+        let mut response = None;
+        for draft in draft.into_iter().chain(reply) {
+            let queued =
+                self.saver
+                    .queue_with(&writer, draft.key(), draft.into(), drafts::save_batch);
+            if queued.is_some() {
+                response = queued;
+            }
+        }
+        if response.is_none() {
+            response = self.saver.flush_pending_with(&writer, drafts::save_batch);
+        }
+        let _ = track_save_completion(&mut self.save_completion, response);
         // Await the actual accepted save, including one this edit coalesced
         // into. A separate barrier could be refused by the bounded executor.
         self.save_completion.clone()

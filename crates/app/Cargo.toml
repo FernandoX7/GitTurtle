@@ -48,6 +48,7 @@ gitturtle-github = { path = "../github" }
 gitturtle-prefs = { path = "../prefs" }
 gitturtle-preview = { path = "../preview" }
 gitturtle-theme = { path = "../theme" }
+gitturtle-updater = { path = "../updater" }
 anyhow = "1"
 jiff = "1.0"
 image = { version = "0.25", default-features = false }
@@ -68,9 +69,10 @@ rustix = { version = "1.1", features = ["event", "fs", "process"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "=0.6.2"
+gpui_macos = { package = "gpui-pre-macos", version = "=0.3.12" }
 objc2 = "=0.6.4"
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSWorkspace", "NSAccessibility", "NSApplication", "NSPanel", "NSResponder", "NSWindow", "NSColor", "NSColorSpace", "objc2-core-foundation"] }
-objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSNotification", "NSOperation", "NSString", "NSObject", "NSURL", "block2"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSArray", "NSBundle", "NSDate", "NSDictionary", "NSError", "NSNotification", "NSOperation", "NSSet", "NSString", "NSObject", "NSURL", "NSURLRequest", "NSUserDefaults", "NSValue", "block2"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Reads the desktop's font antialiasing and text scaling through the XDG
@@ -91,6 +93,7 @@ gitturtle-core = { path = "../git-core", features = ["test-support"] }
 gitturtle-github = { path = "../github", features = ["test-support"] }
 gitturtle-prefs = { path = "../prefs", features = ["test-support"] }
 gitturtle-theme = { path = "../theme", features = ["test-support"] }
+gitturtle-updater = { path = "../updater", features = ["test-support"] }
 # The tree model and filter under every AccessKit platform adapter, already in
 # the graph on each platform; the accessibility tests walk a tree through it.
 accesskit_consumer = "=0.38.0"

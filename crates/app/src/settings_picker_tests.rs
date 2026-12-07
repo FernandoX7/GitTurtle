@@ -3142,6 +3142,20 @@ fn a_focused_switch_draws_the_button_ring_whole_and_moves_nothing(cx: &mut TestA
     };
 
     let (app, cx) = open_app(cx);
+    // Enable both Settings -> Updates switches (which stay intentionally
+    // disabled on unbundled dev builds or before automatic checks are opted in)
+    // so Tab rings and verifies every Settings switch track on all platforms.
+    cx.update(|_, cx| {
+        let mut snap = crate::updater::AppUpdater::snapshot(cx);
+        snap.origin = gitturtle_updater::InstallOrigin::UserLocal {
+            executable: std::path::PathBuf::from("/home/tester/.local/bin/gitturtle"),
+        };
+        snap.auto_check_updates = true;
+        snap.auto_install_on_quit = false;
+        snap.store_corrupt = None;
+        snap.draining_for_restart = false;
+        crate::updater::AppUpdater::set_snapshot_for_test(snap, cx);
+    });
     let midnight = ThemeSelection::BuiltIn(ThemeChoice::Midnight);
     let select = |cx: &mut VisualTestContext, follow_system: bool| {
         cx.update(|window, cx| {
@@ -3154,7 +3168,7 @@ fn a_focused_switch_draws_the_button_ring_whole_and_moves_nothing(cx: &mut TestA
         settle(cx);
     };
     select(cx, false);
-    for (interface, height) in [(13, 3000.), (18, 5000.)] {
+    for (interface, height) in [(13, 3000.), (18, 6000.)] {
         cx.simulate_resize(size(px(1440.), px(height)));
         cx.update(|window, cx| appearance::apply_text_sizes(interface, 12, window, cx));
         cx.update(|window, cx| window.blur(cx));

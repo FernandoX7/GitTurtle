@@ -80,6 +80,7 @@ FALLBACK_CRATES = {
     "crates/prefs": "gitturtle-prefs",
     "crates/preview": "gitturtle-preview",
     "crates/theme": "gitturtle-theme",
+    "crates/updater": "gitturtle-updater",
 }
 WIDEN_PREFIXES = ("vendor/", ".cargo/", ".config/")
 WIDEN_FILES = {

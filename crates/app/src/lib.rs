@@ -134,6 +134,7 @@ pub(crate) mod text_cut {
 }
 mod text_review;
 mod theme_editor;
+pub(crate) mod updater;
 mod views;
 #[cfg(test)]
 mod width_walk;
@@ -201,6 +202,7 @@ gpui_kit::actions!(
         BackHistory,
         ShowProjects,
         ShowAbout,
+        CheckForUpdates,
         ShowSettings,
         ShowChanges,
         QuickOpenFile,
@@ -581,6 +583,8 @@ struct GitTurtle {
     window_title: Option<String>,
     window_document_path: Option<Option<PathBuf>>,
     _window_geometry_save: Option<Task<()>>,
+    #[cfg(not(test))]
+    pending_window_geometry: Option<preferences::WindowGeometry>,
     #[cfg(target_os = "linux")]
     primary_menu: Entity<PrimaryMenu>,
     dialog_layer_subscription: Option<Subscription>,
@@ -1029,6 +1033,8 @@ impl GitTurtle {
             window_title: None,
             window_document_path: None,
             _window_geometry_save: None,
+            #[cfg(not(test))]
+            pending_window_geometry: None,
             #[cfg(target_os = "linux")]
             primary_menu: {
                 let owner = cx.entity().downgrade();
@@ -1083,7 +1089,7 @@ impl GitTurtle {
             draft_repository: None,
             settings,
             preferences_writer: shared_preferences_writer(cx),
-            operations: SerialExecutor::new("gitturtle-operations"),
+            operations: SerialExecutor::new_write("gitturtle-operations"),
             operation_busy: None,
             busy_look: workspace::BusyLook::default(),
             unread_look: workspace::BusyLook::default(),
@@ -5066,16 +5072,49 @@ impl GitTurtle {
             let Some(geometry) = geometry.sanitized() else {
                 return;
             };
+            self.pending_window_geometry = Some(geometry.clone());
             let writer = self.preferences_writer.clone();
             let timer = cx
                 .background_executor()
                 .timer(std::time::Duration::from_millis(400));
-            self._window_geometry_save = Some(cx.spawn(async move |_, _| {
+            self._window_geometry_save = Some(cx.spawn(async move |this, cx| {
                 timer.await;
+                let _ = this.update(cx, |this, _| {
+                    if this.pending_window_geometry.as_ref() == Some(&geometry) {
+                        this.pending_window_geometry = None;
+                    }
+                });
                 let _ = writer
                     .submit(move || Preferences::save_window_geometry(&geometry))
                     .await;
             }));
+        }
+    }
+
+    fn flush_window_geometry_non_destructive(&mut self) -> bool {
+        #[cfg(test)]
+        {
+            false
+        }
+        #[cfg(not(test))]
+        {
+            self._window_geometry_save = None;
+            let Some(geometry) = self.pending_window_geometry.take() else {
+                return false;
+            };
+            let retry_geometry = geometry.clone();
+            let mut response = self
+                .preferences_writer
+                .submit(move || Preferences::save_window_geometry(&geometry));
+            let refused_busy = matches!(
+                response.try_recv(),
+                Ok(Some(Err(ref err))) if err.is::<operations::Busy>()
+            );
+            drop(response);
+            if refused_busy {
+                self.pending_window_geometry = Some(retry_geometry);
+            }
+            true
         }
     }
 
@@ -5477,7 +5516,11 @@ fn install_zero_window_menus(cx: &mut App) {
         .unwrap_or_default();
     let any_busy = any_window_operation_busy(cx);
     platform_polish::update_dock_menu(&labels, any_busy, cx);
-    platform_polish::menus(MenuState::default(), StashesItem::Refused, &labels, cx);
+    let updater_snap = updater::AppUpdater::snapshot(cx);
+    let mut menu_state = MenuState::default();
+    menu_state.can_check_for_updates = !updater_snap.draining_for_restart;
+    menu_state.update_ready_on_quit = updater_snap.ready_on_quit.is_some();
+    platform_polish::menus(menu_state, StashesItem::Refused, &labels, cx);
 }
 
 fn dispatch_or_open_window(
@@ -5550,6 +5593,7 @@ pub fn run() {
         return;
     }
     let preferences = Preferences::load_at_launch();
+    let initial_updater_state = gitturtle_prefs::updater_state::load();
     let system_code_font = preferences.settings.system_code_font;
     let activity = activity::State::load();
     let recovery_drafts = recovery_drafts::State::load();
@@ -5607,6 +5651,7 @@ pub fn run() {
         interactive_rebase::init(cx);
         theme_editor::init(cx);
         system_preview::init(cx);
+        updater::AppUpdater::init(initial_updater_state, cx);
         preferences
             .settings
             .effective_theme(cx, &preferences.custom_themes)
@@ -5645,6 +5690,14 @@ pub fn run() {
         });
         cx.on_action(|_: &ShowAbout, cx| {
             dispatch_or_open_window(|this, window, cx| this.about(window, cx), cx);
+        });
+        cx.on_action(|_: &CheckForUpdates, cx| {
+            let snap = updater::AppUpdater::snapshot(cx);
+            if snap.uses_sparkle && snap.store_corrupt.is_none() && cx.windows().is_empty() {
+                updater::AppUpdater::check_for_updates_manual(cx);
+            } else {
+                dispatch_or_open_window(|this, window, cx| this.check_for_updates(window, cx), cx);
+            }
         });
         cx.on_action(|_: &ShortcutHelp, cx| {
             dispatch_or_open_window(|this, window, cx| this.shortcut_help(window, cx), cx);
@@ -5735,8 +5788,12 @@ pub fn run() {
             cx,
         );
         platform_polish::update_dock_menu(&initial_recent_labels, false, cx);
+        let initial_updater = updater::AppUpdater::snapshot(cx);
+        let mut initial_menu_state = MenuState::default();
+        initial_menu_state.can_check_for_updates = !initial_updater.draining_for_restart;
+        initial_menu_state.update_ready_on_quit = initial_updater.ready_on_quit.is_some();
         platform_polish::menus(
-            MenuState::default(),
+            initial_menu_state,
             StashesItem::Refused,
             &initial_recent_labels,
             cx,
@@ -5744,7 +5801,7 @@ pub fn run() {
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 #[cfg(not(target_os = "macos"))]
-                cx.quit();
+                updater::AppUpdater::begin_graceful_quit(cx);
                 #[cfg(target_os = "macos")]
                 install_zero_window_menus(cx);
             }
@@ -5757,6 +5814,9 @@ pub fn run() {
                 futures::channel::mpsc::channel::<single_instance::Activation>(16);
             single_instance::listen(ipc_tx).map(|guard| {
                 let guard = std::sync::Arc::new(std::sync::Mutex::new(Some(guard)));
+                *SINGLE_INSTANCE_LISTENER
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::clone(&guard));
                 let quit_guard = std::sync::Arc::clone(&guard);
                 cx.on_app_quit(move |_| {
                     if let Ok(mut slot) = quit_guard.lock()
@@ -5822,6 +5882,7 @@ pub fn run() {
             }
             #[cfg(not(target_os = "linux"))]
             opened.expect("open GitTurtle window");
+            cx.update(updater::AppUpdater::record_clean_startup_after_settle);
 
             #[cfg(target_os = "linux")]
             if let Some((guard, mut ipc_rx)) = ipc_channel {
@@ -5957,9 +6018,135 @@ pub(crate) fn any_window_operation_busy_excluding(
     })
 }
 
+#[cfg(target_os = "linux")]
+static SINGLE_INSTANCE_LISTENER: std::sync::Mutex<
+    Option<std::sync::Arc<std::sync::Mutex<Option<single_instance::ListenerGuard>>>>,
+> = std::sync::Mutex::new(None);
+
+/// Shut down and unlink the Linux single-instance IPC socket before spawning a
+/// relaunched binary after self-update so the new instance does not hand off to
+/// this exiting process and quit silently.
+pub(crate) fn shutdown_single_instance_listener() {
+    #[cfg(target_os = "linux")]
+    {
+        let holder = SINGLE_INSTANCE_LISTENER
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(holder) = holder
+            && let Some(mut listener) = holder.lock().unwrap_or_else(|e| e.into_inner()).take()
+        {
+            listener.shutdown();
+        }
+    }
+}
+
+/// Stop and reap all active confined helper processes (`pdf_helper`,
+/// `image_helper`, `mesh_helper`) on Linux x86-64/AArch64.
+pub(crate) fn stop_confined_helpers_within(timeout: std::time::Duration) -> bool {
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    {
+        pdf_helper::stop_all_helpers_within(timeout)
+    }
+    #[cfg(not(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )))]
+    {
+        let _ = timeout;
+        true
+    }
+}
+
+/// Non-destructively flushes every open window's debounced and retry-queued
+/// persistence savers (tab sessions, commit drafts, recovery drafts, activity,
+/// window geometry, settings, recent projects, and open/warm GitHub PR/review/
+/// reply drafts) without setting destructive `closing`/`closed` flags.
+///
+/// Returns `true` if any saver still has buffered or in-flight work.
+pub(crate) fn flush_all_drafts_non_destructive(cx: &mut App) -> bool {
+    let open = cx.windows();
+    let windows: Vec<Entity<GitTurtle>> = cx
+        .try_global::<OpenAppWindows>()
+        .map(|state| {
+            state
+                .0
+                .iter()
+                .filter(|(handle, _)| open.contains(handle))
+                .filter_map(|(_, weak)| weak.upgrade())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut any_pending = false;
+    for app in windows {
+        app.update(cx, |this, cx| {
+            this.flush_session_non_destructive(cx);
+            let _ = this
+                .draft_saver
+                .flush_non_destructive(&this.preferences_writer);
+            let _ = this
+                .recovery_drafts
+                .flush_non_destructive(&this.preferences_writer);
+            this.flush_activity_non_destructive();
+            let geometry_flushed = this.flush_window_geometry_non_destructive();
+            this.flush_preferences_non_destructive();
+            this.flush_recent_projects_non_destructive();
+            if geometry_flushed
+                || this.has_pending_session_save()
+                || this.draft_saver.is_pending()
+                || this.draft_saver.retry.is_some()
+                || this.recovery_drafts.is_save_pending()
+                || this.has_pending_activity_save()
+                || this.has_pending_preferences_save()
+                || this.has_pending_recent_project_save()
+            {
+                any_pending = true;
+            }
+        });
+    }
+    if github_view::flush_all_github_drafts_non_destructive(cx) {
+        any_pending = true;
+    }
+    any_pending
+}
+
+/// Refresh every open window (and its cached Settings view) when process-wide
+/// updater state changes. Deferred onto GPUI's effect queue so updater methods
+/// invoked synchronously from inside a `GitTurtle` listener never re-entrantly
+/// borrow the currently updated entity.
+pub(crate) fn notify_all_app_windows(cx: &mut App) {
+    cx.defer(|cx| {
+        let open = cx.windows();
+        let windows: Vec<Entity<GitTurtle>> = cx
+            .try_global::<OpenAppWindows>()
+            .map(|state| {
+                state
+                    .0
+                    .iter()
+                    .filter(|(handle, _)| open.contains(handle))
+                    .filter_map(|(_, weak)| weak.upgrade())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for app in windows {
+            app.update(cx, |this, cx| {
+                this.notify_settings_page(cx);
+                cx.notify();
+            });
+        }
+        #[cfg(target_os = "macos")]
+        if open.is_empty() {
+            install_zero_window_menus(cx);
+        }
+    });
+}
+
 pub(crate) fn quit_if_idle(cx: &mut App) {
     if !any_window_operation_busy(cx) {
-        cx.quit();
+        updater::AppUpdater::begin_graceful_quit(cx);
     }
 }
 

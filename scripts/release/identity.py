@@ -41,6 +41,7 @@ MEMBERS = {
     "crates/prefs": "gitturtle-prefs",
     "crates/preview": "gitturtle-preview",
     "crates/theme": "gitturtle-theme",
+    "crates/updater": "gitturtle-updater",
 }
 MAX_OUTPUT_BYTES = 4 * 1024 * 1024
 GIT_TIMEOUT_SECONDS = 15

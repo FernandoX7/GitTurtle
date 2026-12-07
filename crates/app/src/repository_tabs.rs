@@ -2979,8 +2979,33 @@ impl GitTurtle {
             .expect("every pending session belongs to an accepted completion")
             .clone()
     }
+    /// Non-destructively flushes any pending debounced or retry-queued tab
+    /// session snapshot without flipping `closing = true`, so cancelling a
+    /// postponed update restart keeps session persistence working normally.
+    pub(super) fn flush_session_non_destructive(&mut self, cx: &App) {
+        if self.repository_tabs.tabs.is_empty() && cx.windows().len() > 1 {
+            return;
+        }
+        let has_deferred = self.repository_tabs.save_pending.is_some()
+            || self.repository_tabs.save_retry.is_some()
+            || self.repository_tabs.saver.is_pending();
+        if !has_deferred {
+            return;
+        }
+        self.repository_tabs.save_pending = None;
+        self.repository_tabs.save_retry = None;
+        drop(self.queue_session_snapshot(cx));
+    }
+
+    pub(super) fn has_pending_session_save(&self) -> bool {
+        self.repository_tabs.save_pending.is_some()
+            || self.repository_tabs.save_retry.is_some()
+            || self.repository_tabs.saver.is_pending()
+    }
+
     fn flush_session_for_shutdown(&mut self, cx: &App) -> SessionSaveCompletion {
         self.repository_tabs.save_pending = None;
+        self.repository_tabs.save_retry = None;
         if self.repository_tabs.closing
             && let Some(completion) = &self.repository_tabs.save_completion
         {

@@ -195,6 +195,15 @@ An operation runs once. Cancellation, a timeout or a lost result can leave local
 
 The [Git service documentation](../crates/git-core/README.md) describes passive-read safeguards, explicit operations, LFS compatibility, and backend measurements. Those measurements exclude the native UI and are not interaction-latency guarantees.
 
+## Software updates
+
+GitTurtle never performs background update checks before explicit user consent and never collects telemetry, system profiles, or tracking parameters. After you opt in (via the second-launch prompt or **Settings → Updates**), GitTurtle checks its static signed `stable` release feed at most once every 24 hours; window focus, repository opens, and filesystem events never trigger update checks.
+
+- **Manual check:** Choose **GitTurtle → Check for Updates…** (macOS), **Menu → Check for Updates…** (Linux), run **Check for Updates…** from the Command Palette, or click **Check Now** in **Settings → Updates**.
+- **macOS (Apple Silicon):** Packaged `GitTurtle.app` bundles embed Sparkle `2.10.1` (`SUVerifyUpdateBeforeExtraction`, `SURequireSignedFeed`, `sendsSystemProfile = NO`) with optional default-OFF silent background download and install on quit. Unpackaged development builds keep updates disabled with an explicit status message.
+- **Linux (`x86_64` and `aarch64`):** Verifies prehashed Ed25519 minisign signatures (`allow_legacy = false`) over `linux.json` and release archives via fixed-arg HTTPS-only `curl` with strict per-hop host allowlists. Writable user-local installs (`~/.local/bin/gitturtle`) support one-click **Install & Restart** (and optional default-OFF install on quit) with atomic swap and automatic rollback. Package-managed and system/read-only installs (AUR/`pacman`, `.deb`/`dpkg`, Flatpak, Snap, Nix, `/usr/*`, `/opt/*`) are never self-modified and instead show the update command with a one-click copy button.
+- **Safe write draining & recovery:** Before restarting or quitting for an update, GitTurtle latches a process-wide shutdown gate that finishes in-flight Git and GitHub writes, refuses new writes with a **Cancel**-able status banner, flushes unsaved session and draft buffers non-destructively, and stops Linux confined preview helpers. Durable anti-rollback state (`highest_seen_build`, advanced only on clean startup of a newly running binary) lives in a dedicated fail-closed `updater-state.json` store; if that file is malformed, it is preserved intact on disk and automatic checks pause until you inspect or explicitly reset it in **Settings → Updates**. See [updater.md](updater.md) for the full contract.
+
 ## Current limits
 
 - Partial staging is available for supported raw text changes. Binary, oversized, filtered/normalized, renamed, and mode/type-changing files use whole-file operations. Ambiguous selections around a missing final newline require the complete replacement or hunk. Text previews and manual conflict drafts are limited to 2 MiB and 100,000 lines per side.

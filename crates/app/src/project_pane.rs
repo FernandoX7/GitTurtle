@@ -509,6 +509,45 @@ impl GitTurtle {
     }
 
     /// Asks again, after the wait, for the projects a full queue refused.
+    pub(super) fn flush_recent_projects_non_destructive(&mut self) {
+        let answered = Arc::clone(&self.project_pane.recent_saves.answered);
+        let shown = self.project_library.clone();
+        let response = self.project_pane.recent_saves.saver.flush_pending_with(
+            &self.preferences_writer,
+            move |projects| {
+                let mut projects: Vec<_> = projects.iter().collect();
+                projects.sort_by_key(|(_, recent)| recent.save);
+                for (path, recent) in projects {
+                    if recent.listed && !shown.contains_project(path) {
+                        continue;
+                    }
+                    let mut preferences = Preferences::default();
+                    let result = preferences.remember_repository(path).map(|()| preferences);
+                    answered
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .push((*recent, result));
+                }
+                Ok(())
+            },
+        );
+        if let Some(mut response) = response {
+            let refused_busy = matches!(
+                response.try_recv(),
+                Ok(Some(Err(ref err))) if err.is::<crate::operations::Busy>()
+            );
+            drop(response);
+            if !refused_busy {
+                self.project_pane.recent_saves.retry = None;
+            }
+        }
+    }
+
+    pub(super) fn has_pending_recent_project_save(&self) -> bool {
+        self.project_pane.recent_saves.retry.is_some()
+            || self.project_pane.recent_saves.saver.is_pending()
+    }
+
     fn ask_again_for_recent_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.project_pane.recent_saves.retry.is_some() {
             return;

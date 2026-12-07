@@ -70,7 +70,7 @@ impl PrimaryMenu {
     /// The Main Menu's commands in order, `None` for a separator. Browse
     /// stashes… follows the View menu's repository inspectors, as the
     /// palette lists it among the repository's tools.
-    const ORDER: [Option<command_palette::CommandId>; 19] = {
+    const ORDER: [Option<command_palette::CommandId>; 20] = {
         use command_palette::CommandId;
         [
             Some(CommandId::Open),
@@ -92,6 +92,7 @@ impl PrimaryMenu {
             Some(CommandId::Settings),
             Some(CommandId::Help),
             Some(CommandId::About),
+            Some(CommandId::CheckForUpdates),
         ]
     };
 
@@ -249,14 +250,14 @@ impl PrimaryMenu {
         // the palette's availability, which clones the selection's scope,
         // so reading them allocated for each of the menu's fifteen commands
         // at every notify.
-        let mut read = owner.read(cx).menu_state();
+        let mut read = owner.read(cx).menu_state(cx);
         let mut drawn = Self::drawn(&rows);
         self._follows = Some(
             cx.observe_in(&owner, window, move |this, owner, window, cx| {
                 let Some(menu) = this.menu.clone() else {
                     return;
                 };
-                let now = owner.read(cx).menu_state();
+                let now = owner.read(cx).menu_state(cx);
                 if now == read {
                     return;
                 }
@@ -397,7 +398,7 @@ impl Render for PrimaryMenu {
 /// busy reason. A command added to that menu whose reason reads more, as
 /// File History reads the selection, needs that read here too, or the open
 /// menu would not follow it.
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct MenuState {
     has_window: bool,
     repository: bool,
@@ -410,6 +411,28 @@ pub(super) struct MenuState {
     has_tab: bool,
     fullscreen: bool,
     recent_signature: u64,
+    pub(super) can_check_for_updates: bool,
+    pub(super) update_ready_on_quit: bool,
+}
+
+impl Default for MenuState {
+    fn default() -> Self {
+        Self {
+            has_window: false,
+            repository: false,
+            busy: None,
+            other_window_busy: false,
+            projects_refused: false,
+            workspace: false,
+            unsettled: false,
+            unavailable: false,
+            has_tab: false,
+            fullscreen: false,
+            recent_signature: 0,
+            can_check_for_updates: true,
+            update_ready_on_quit: false,
+        }
+    }
 }
 
 /// Browse Stashes… in the menu bar's View menu as the menus are built, as
@@ -582,6 +605,8 @@ pub(super) fn menus(
         projects_refused,
         has_tab,
         fullscreen,
+        can_check_for_updates,
+        update_ready_on_quit,
         ..
     } = state;
     let busy = busy.is_some();
@@ -616,6 +641,15 @@ pub(super) fn menus(
     cx.set_menus(vec![
         Menu::new("GitTurtle").items([
             MenuItem::action("About GitTurtle", ShowAbout),
+            action(
+                if update_ready_on_quit {
+                    "Check for Updates… (Ready on Quit)"
+                } else {
+                    "Check for Updates…"
+                },
+                Box::new(CheckForUpdates),
+                can_check_for_updates,
+            ),
             MenuItem::separator(),
             MenuItem::action("Settings…", ShowSettings),
             MenuItem::separator(),
@@ -758,7 +792,7 @@ impl GitTurtle {
     pub(super) fn update_native_menus(&mut self, window: &Window, cx: &mut App) {
         let recent_paths = self.hub.read(cx).recent().to_vec();
         let recent_labels = recent_menu_labels(&recent_paths, &self.project_names);
-        let mut state = self.menu_state();
+        let mut state = self.menu_state(cx);
         state.other_window_busy =
             crate::any_window_operation_busy_excluding(Some(window.window_handle()), cx);
         state.fullscreen = window.is_fullscreen();
@@ -792,7 +826,8 @@ impl GitTurtle {
     /// What the menus read now ([`MenuState`]): a few fields, which every
     /// reason the menu bar's items and the Linux Main Menu's rows are
     /// refused for, and every wait they state, are read from.
-    pub(super) fn menu_state(&self) -> MenuState {
+    pub(super) fn menu_state(&self, cx: &App) -> MenuState {
+        let updater = crate::updater::AppUpdater::snapshot(cx);
         MenuState {
             has_window: true,
             repository: self.repository.is_some(),
@@ -805,6 +840,8 @@ impl GitTurtle {
             has_tab: self.repository_tabs.active.is_some(),
             fullscreen: false,
             recent_signature: 0,
+            can_check_for_updates: !updater.draining_for_restart,
+            update_ready_on_quit: updater.ready_on_quit.is_some(),
         }
     }
 

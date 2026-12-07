@@ -12319,6 +12319,7 @@ impl Render for GitTurtle {
                     }))
                 },
             )
+            .children(self.render_updater_banner(window, cx))
             .child(
                 div()
                     .flex_1()
@@ -12770,6 +12771,12 @@ impl Render for GitTurtle {
                 if !window.has_active_dialog(cx) && !window.has_active_sheet(cx) {
                     native_accessibility::dismiss_menus_for_overlay(window, cx);
                     this.about(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CheckForUpdates, window, cx| {
+                if !window.has_active_dialog(cx) && !window.has_active_sheet(cx) {
+                    native_accessibility::dismiss_menus_for_overlay(window, cx);
+                    this.check_for_updates(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ShowSettings, window, cx| {

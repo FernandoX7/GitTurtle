@@ -254,6 +254,52 @@ impl GitTurtle {
     /// asks again until there is room, where a refusal once left "Could not
     /// save activity" in the Activity browser for the window's life and the
     /// newest list unsaved until the next write.
+    fn write_activity_batch(
+        entries: &std::collections::HashMap<(), Vec<Entry>>,
+    ) -> anyhow::Result<()> {
+        let Some(entries) = entries.get(&()) else {
+            return Ok(());
+        };
+        let path = preferences::settings_path()?.with_file_name("activity.json");
+        let bytes = serde_json::to_vec(entries)?;
+        anyhow::ensure!(
+            bytes.len() as u64 <= BYTE_LIMIT,
+            "Activity history exceeds its byte limit"
+        );
+        preferences::atomic_write(&path, &bytes)
+    }
+
+    /// Re-queues any activity entries awaiting `REFUSED_SAVE_RETRY` without
+    /// discarding buffered state.
+    pub(super) fn flush_activity_non_destructive(&mut self) {
+        if self
+            .activity
+            .error
+            .as_ref()
+            .is_some_and(|error| error.starts_with("Activity history unavailable:"))
+        {
+            return;
+        }
+        if let Some(mut response) = self
+            .activity
+            .saver
+            .flush_pending_with(&self.preferences_writer, Self::write_activity_batch)
+        {
+            let refused_busy = matches!(
+                response.try_recv(),
+                Ok(Some(Err(ref err))) if err.is::<operations::Busy>()
+            );
+            drop(response);
+            if !refused_busy {
+                self.activity.retry = None;
+            }
+        }
+    }
+
+    pub(super) fn has_pending_activity_save(&self) -> bool {
+        self.activity.retry.is_some() || self.activity.saver.is_pending()
+    }
+
     pub(super) fn save_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .activity
@@ -264,21 +310,12 @@ impl GitTurtle {
             return;
         }
         let entries = self.activity.entries.clone();
-        let response =
-            self.activity
-                .saver
-                .queue_with(&self.preferences_writer, (), entries, |entries| {
-                    let Some(entries) = entries.get(&()) else {
-                        return Ok(());
-                    };
-                    let path = preferences::settings_path()?.with_file_name("activity.json");
-                    let bytes = serde_json::to_vec(entries)?;
-                    anyhow::ensure!(
-                        bytes.len() as u64 <= BYTE_LIMIT,
-                        "Activity history exceeds its byte limit"
-                    );
-                    preferences::atomic_write(&path, &bytes)
-                });
+        let response = self.activity.saver.queue_with(
+            &self.preferences_writer,
+            (),
+            entries,
+            Self::write_activity_batch,
+        );
         let Some(response) = response else {
             return;
         };

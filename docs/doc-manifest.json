@@ -252,6 +252,17 @@
       ]
     },
     {
+      "code_prefixes": ["crates/updater/", "crates/app/src/updater/", "crates/prefs/src/updater_state.rs"],
+      "docs": [
+        "docs/updater.md",
+        "crates/updater/AGENTS.md",
+        "crates/app/AGENTS.md",
+        "docs/architecture.md",
+        "docs/user-guide.md",
+        "docs/command-palette.md"
+      ]
+    },
+    {
       "code_prefixes": [
         "crates/preview/",
         "crates/app/src/rich_preview.rs",
