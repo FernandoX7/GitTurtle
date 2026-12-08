@@ -560,6 +560,7 @@ fn macos_candidate_validation_accepts_valid_and_rejects_violations() {
         display_version_string: "0.1.1",
         file_url: Some(valid_zip),
         content_length: 26_429_804,
+        is_delta: false,
         deltas: &valid_deltas,
         release_notes_url: Some(valid_notes),
         info_url: Some(valid_info),
@@ -648,6 +649,17 @@ fn macos_candidate_validation_accepts_valid_and_rejects_violations() {
     };
     assert!(matches!(
         validate_macos_update_candidate(&installed, 1, &huge_delta),
+        Err(UpdaterError::SizeCapExceeded(_))
+    ));
+    let direct_huge_delta = MacosCandidate {
+        file_url: Some(valid_delta),
+        content_length: MAX_DELTA_BYTES + 1,
+        is_delta: true,
+        deltas: &[],
+        ..base
+    };
+    assert!(matches!(
+        validate_macos_update_candidate(&installed, 1, &direct_huge_delta),
         Err(UpdaterError::SizeCapExceeded(_))
     ));
 }
@@ -1409,6 +1421,10 @@ fn macos_plist_updater_keys_and_sparkle_settings_fail_closed() {
         !snap.auto_install_on_quit,
         "stale SUAutomaticallyUpdate=true must not surface as enabled while auto-checks are off"
     );
+    assert!(macos::should_scrub_stale_auto_downloads(false, true));
+    assert!(!macos::should_scrub_stale_auto_downloads(false, false));
+    assert!(!macos::should_scrub_stale_auto_downloads(true, true));
+    assert!(!macos::should_scrub_stale_auto_downloads(true, false));
 
     apply_sparkle_settings(
         &mut snap,
@@ -1423,4 +1439,209 @@ fn macos_plist_updater_keys_and_sparkle_settings_fail_closed() {
     );
     assert!(snap.auto_check_updates);
     assert!(snap.auto_install_on_quit);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_delta_candidate_validates_direct_cap_and_unique_parent_appcast() {
+    use super::macos::{OwnedMacosCandidate, validate_loaded_macos_candidate};
+
+    let installed = InstalledIdentity {
+        version: "0.1.0".to_owned(),
+        build: 1,
+        source_revision: "a".repeat(40),
+        target: "aarch64-apple-darwin".to_owned(),
+        build_unix_seconds: None,
+    };
+    let valid_zip = "https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.1/GitTurtle-0.1.1-aaaaaaaaaaaa-notarized.zip";
+    let valid_delta = "https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.1/GitTurtle-0.1.1-from-0.1.0-aarch64-apple-darwin.delta";
+    let valid_notes = "https://gitturtle.com/updates/macos/notes/0.1.1.html";
+    let parent = OwnedMacosCandidate {
+        version_string: "2".to_owned(),
+        display_version_string: "0.1.1".to_owned(),
+        file_url: Some(valid_zip.to_owned()),
+        content_length: 27_260_564,
+        is_delta: false,
+        deltas: vec![(valid_delta.to_owned(), 1_344_714)],
+        release_notes_url: Some(valid_notes.to_owned()),
+        info_url: None,
+        full_release_notes_url: None,
+        channel: None,
+    };
+    let older = OwnedMacosCandidate {
+        version_string: "1".to_owned(),
+        display_version_string: "0.1.0".to_owned(),
+        file_url: Some("https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.0/GitTurtle-0.1.0-bbbbbbbbbbbb-notarized.zip".to_owned()),
+        content_length: 27_233_245,
+        is_delta: false,
+        deltas: vec![],
+        release_notes_url: Some("https://gitturtle.com/updates/macos/notes/0.1.0.html".to_owned()),
+        info_url: None,
+        full_release_notes_url: None,
+        channel: None,
+    };
+    let delta_item = OwnedMacosCandidate {
+        version_string: "2".to_owned(),
+        display_version_string: "0.1.1".to_owned(),
+        file_url: Some(valid_delta.to_owned()),
+        content_length: 1_344_714,
+        is_delta: true,
+        deltas: vec![],
+        release_notes_url: Some(valid_notes.to_owned()),
+        info_url: None,
+        full_release_notes_url: None,
+        channel: None,
+    };
+
+    // Valid delta paired with its unique valid parent (alongside an older feed item) passes.
+    let loaded_ok = Ok(vec![parent.clone(), older.clone()]);
+    assert!(validate_loaded_macos_candidate(&installed, 1, &delta_item, Some(&loaded_ok)).is_ok());
+
+    // Direct delta exceeding 64 MiB fails even when appcast snapshot exists.
+    let huge_delta = OwnedMacosCandidate {
+        content_length: MAX_DELTA_BYTES + 1,
+        ..delta_item.clone()
+    };
+    let loaded_huge_delta = Ok(vec![OwnedMacosCandidate {
+        deltas: vec![(valid_delta.to_owned(), MAX_DELTA_BYTES + 1)],
+        ..parent.clone()
+    }]);
+    let err = validate_loaded_macos_candidate(&installed, 1, &huge_delta, Some(&loaded_huge_delta))
+        .expect_err("oversized direct delta must be rejected");
+    assert!(err.contains("64 MiB"), "unexpected error: {err}");
+
+    // Valid delta cannot bypass an untrusted fallback parent `.zip` URL.
+    let evil_parent = Ok(vec![OwnedMacosCandidate {
+        file_url: Some(
+            "https://evil.example.invalid/FernandoX7/GitTurtle/releases/download/v0.1.1/GitTurtle.zip"
+                .to_owned(),
+        ),
+        ..parent.clone()
+    }]);
+    assert!(
+        validate_loaded_macos_candidate(&installed, 1, &delta_item, Some(&evil_parent)).is_err()
+    );
+
+    // Valid delta cannot bypass an oversized fallback parent `.zip` (> 128 MiB).
+    let huge_parent = Ok(vec![OwnedMacosCandidate {
+        content_length: MAX_ARCHIVE_BYTES + 1,
+        ..parent.clone()
+    }]);
+    assert!(
+        validate_loaded_macos_candidate(&installed, 1, &delta_item, Some(&huge_parent)).is_err()
+    );
+
+    // Valid delta cannot bypass a malicious sibling delta entry on the parent item.
+    let bad_sibling = Ok(vec![OwnedMacosCandidate {
+        deltas: vec![
+            (valid_delta.to_owned(), 1_344_714),
+            ("http://evil.example.invalid/bad.delta".to_owned(), 1024),
+        ],
+        ..parent.clone()
+    }]);
+    assert!(
+        validate_loaded_macos_candidate(&installed, 1, &delta_item, Some(&bad_sibling)).is_err()
+    );
+
+    // Missing, errored, unmatched, ambiguous, or undeclared parent snapshots all fail closed.
+    assert!(validate_loaded_macos_candidate(&installed, 1, &delta_item, None).is_err());
+    let loaded_err: Result<Vec<OwnedMacosCandidate>, &'static str> =
+        Err("Loaded appcast exceeds maximum item limit.");
+    assert!(
+        validate_loaded_macos_candidate(&installed, 1, &delta_item, Some(&loaded_err)).is_err()
+    );
+    let unmatched = Ok(vec![older]);
+    assert!(validate_loaded_macos_candidate(&installed, 1, &delta_item, Some(&unmatched)).is_err());
+    let duplicate = Ok(vec![parent.clone(), parent.clone()]);
+    assert!(validate_loaded_macos_candidate(&installed, 1, &delta_item, Some(&duplicate)).is_err());
+    let mismatched_len = Ok(vec![OwnedMacosCandidate {
+        deltas: vec![(valid_delta.to_owned(), 999)],
+        ..parent.clone()
+    }]);
+    assert!(
+        validate_loaded_macos_candidate(&installed, 1, &delta_item, Some(&mismatched_len)).is_err()
+    );
+
+    // Parent-confusion attack: malicious higher-version item A with evil fallback `.zip`
+    // reuses decoy item B's delta `(url, length)` while overriding delta enclosure
+    // `sparkle:version` / `sparkle:shortVersionString` to match decoy item B.
+    let evil_higher_parent = OwnedMacosCandidate {
+        version_string: "3".to_owned(),
+        display_version_string: "0.1.2".to_owned(),
+        file_url: Some(
+            "https://evil.example.invalid/FernandoX7/GitTurtle/releases/download/v0.1.2/GitTurtle.zip"
+                .to_owned(),
+        ),
+        content_length: MAX_ARCHIVE_BYTES + 1,
+        is_delta: false,
+        deltas: vec![(valid_delta.to_owned(), 1_344_714)],
+        release_notes_url: Some(valid_notes.to_owned()),
+        info_url: None,
+        full_release_notes_url: None,
+        channel: None,
+    };
+    let parent_confusion_with_decoy = Ok(vec![evil_higher_parent.clone(), parent.clone()]);
+    assert!(
+        validate_loaded_macos_candidate(
+            &installed,
+            1,
+            &delta_item,
+            Some(&parent_confusion_with_decoy)
+        )
+        .is_err()
+    );
+    let version_override_solo = Ok(vec![OwnedMacosCandidate {
+        file_url: Some(
+            "https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.2/GitTurtle.zip"
+                .to_owned(),
+        ),
+        content_length: 27_260_564,
+        ..evil_higher_parent
+    }]);
+    assert!(
+        validate_loaded_macos_candidate(&installed, 1, &delta_item, Some(&version_override_solo))
+            .is_err()
+    );
+
+    // Default channel normalization (`None` vs `Some("")`) detects duplicates and allows parity.
+    let empty_chan_parent = OwnedMacosCandidate {
+        channel: Some(String::new()),
+        ..parent.clone()
+    };
+    let single_empty_chan = Ok(vec![empty_chan_parent.clone()]);
+    assert!(
+        validate_loaded_macos_candidate(&installed, 1, &delta_item, Some(&single_empty_chan))
+            .is_ok()
+    );
+    let dup_default_chan = Ok(vec![
+        parent.clone(),
+        OwnedMacosCandidate {
+            deltas: vec![],
+            ..empty_chan_parent
+        },
+    ]);
+    assert!(
+        validate_loaded_macos_candidate(&installed, 1, &delta_item, Some(&dup_default_chan))
+            .is_err()
+    );
+
+    // Divergent release notes / info URLs between delta and parent fail closed.
+    let divergent_notes = Ok(vec![OwnedMacosCandidate {
+        release_notes_url: None,
+        ..parent.clone()
+    }]);
+    assert!(
+        validate_loaded_macos_candidate(&installed, 1, &delta_item, Some(&divergent_notes))
+            .is_err()
+    );
+    let divergent_info = Ok(vec![OwnedMacosCandidate {
+        info_url: Some("https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.1".to_owned()),
+        ..parent.clone()
+    }]);
+    assert!(
+        validate_loaded_macos_candidate(&installed, 1, &delta_item, Some(&divergent_info)).is_err()
+    );
+
+    // Non-delta full parent candidate validates independently without needing the appcast snapshot.
+    assert!(validate_loaded_macos_candidate(&installed, 1, &parent, None).is_ok());
 }

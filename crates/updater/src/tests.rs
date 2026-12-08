@@ -1015,6 +1015,7 @@ fn version_anti_rollback_and_macos_candidate_checks() {
             "https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.1/GitTurtle-0.1.1.zip",
         ),
         content_length: 2048,
+        is_delta: false,
         deltas: &deltas,
         release_notes_url: Some("https://gitturtle.com/updates/macos/notes/0.1.1.html"),
         info_url: Some("https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.1"),
@@ -1046,6 +1047,36 @@ fn version_anti_rollback_and_macos_candidate_checks() {
     assert!(matches!(
         validate_macos_update_candidate(&installed, 1, &bad_delta),
         Err(UpdaterError::SizeCapExceeded(_))
+    ));
+
+    // Direct delta SUAppcastItem selected by Sparkle (`isDeltaUpdate == YES`) enforces 64 MiB cap
+    // and rejects nested delta declarations.
+    let valid_direct_delta = MacosCandidate {
+        file_url: Some(deltas[0].0),
+        content_length: MAX_DELTA_BYTES,
+        is_delta: true,
+        deltas: &[],
+        ..candidate
+    };
+    assert_eq!(
+        validate_macos_update_candidate(&installed, 1, &valid_direct_delta).unwrap(),
+        (v2, 2)
+    );
+    let oversized_direct_delta = MacosCandidate {
+        content_length: MAX_DELTA_BYTES + 1,
+        ..valid_direct_delta
+    };
+    assert!(matches!(
+        validate_macos_update_candidate(&installed, 1, &oversized_direct_delta),
+        Err(UpdaterError::SizeCapExceeded(_))
+    ));
+    let nested_direct_delta = MacosCandidate {
+        deltas: &deltas,
+        ..valid_direct_delta
+    };
+    assert!(matches!(
+        validate_macos_update_candidate(&installed, 1, &nested_direct_delta),
+        Err(UpdaterError::InvalidManifest(_))
     ));
 
     // RFC 3339 leap-year validation & epoch check.

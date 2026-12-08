@@ -116,6 +116,8 @@ pub struct MacosCandidate<'a> {
     pub display_version_string: &'a str,
     pub file_url: Option<&'a str>,
     pub content_length: u64,
+    /// `true` when Sparkle selected a delta `SUAppcastItem` (`-[SUAppcastItem isDeltaUpdate]`).
+    pub is_delta: bool,
     pub deltas: &'a [(&'a str, u64)],
     pub release_notes_url: Option<&'a str>,
     pub info_url: Option<&'a str>,
@@ -187,9 +189,20 @@ pub fn validate_macos_update_candidate(
             "macOS update enclosure content length must be positive",
         ));
     }
-    if candidate.content_length > MAX_ARCHIVE_BYTES {
-        return Err(UpdaterError::SizeCapExceeded(
+    let (max_bytes, size_err) = if candidate.is_delta {
+        (MAX_DELTA_BYTES, "macOS delta patch exceeds 64 MiB limit")
+    } else {
+        (
+            MAX_ARCHIVE_BYTES,
             "macOS update enclosure exceeds 128 MiB limit",
+        )
+    };
+    if candidate.content_length > max_bytes {
+        return Err(UpdaterError::SizeCapExceeded(size_err));
+    }
+    if candidate.is_delta && !candidate.deltas.is_empty() {
+        return Err(UpdaterError::InvalidManifest(
+            "macOS delta update candidate must not declare nested deltas",
         ));
     }
 
