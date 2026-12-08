@@ -397,7 +397,11 @@ passwords as arguments, so the dedicated disposable-user boundary matters.
 Only the intended public certificate fingerprint, Team ID, signature properties,
 submission ID and sanitized status/count fields enter the report.
 
-Keychain search-list state is captured before creation and restored afterward.
+Keychain search-list and default-keychain state are captured before creation,
+switched to the temporary signing keychain (`-S apple-tool:,apple:,codesign:`
+partition list, `-f pkcs12` import, and optional SHA-256-pinned DER
+`DeveloperIDG2CA.cer` intermediate CA via `--intermediate-cert` in
+`release.yml`), and restored afterward.
 Restoration and deletion each have a 20-second command limit and both are
 attempted even if one fails. Normal success, exceptions, SIGINT and SIGTERM
 remove the temporary keychain, decoded import bundle and API-key file. Cleanup
@@ -552,8 +556,9 @@ input, not the final distribution. Upload only explicitly approved sanitized
 diagnostics; never upload the entire failure directory automatically.
 
 The report retains command stage, bounded duration, exit code when available,
-notary submission ID and an allowlist of notary status/issue counts/codes. It
-omits free-form Apple messages and private paths. An authorized macOS owner can
+allowlisted constant `diagnostic_codes` on failed non-secret steps, notary
+submission ID and an allowlist of notary status/issue counts/codes. It omits
+free-form Apple messages and private paths. An authorized macOS owner can
 retrieve the detailed log separately using the recorded ID. If a submission
 reply is lost and no ID is available, inspect notary history for the captured
 archive digest before deciding whether another submission is appropriate.

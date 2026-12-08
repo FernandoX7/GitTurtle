@@ -260,6 +260,21 @@ jobs:
             --isolated --disable-pip-version-check --no-cache-dir \
             --require-hashes --only-binary=:all: --no-deps \
             -r scripts/release/requirements-dmg.txt
+      - name: Download and SHA-256-verify Apple Developer ID G2 intermediate certificate
+        run: |
+          umask 077
+          cert_dir="$RUNNER_TEMP/apple-certs"
+          mkdir -p "$cert_dir"
+          curl --fail --silent --show-error --proto '=https' --proto-redir '=https' \
+            --connect-timeout 15 --max-time 60 \
+            --write-out '%{onerror}%{stderr}::error::DeveloperIDG2CA download failed at %{urle.host}: %{errormsg} (curl exit %{exitcode})\n' \
+            https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer \
+            --output "$cert_dir/DeveloperIDG2CA.cer"
+          printf '%s  %s\n' 'f16cd3c54c7f83cea4bf1a3e6a0819c8aaa8e4a1528fd144715f350643d2df3a' \
+            "$cert_dir/DeveloperIDG2CA.cer" | shasum -a 256 --check --status || {
+            echo "::error::DeveloperIDG2CA.cer SHA-256 is not the pinned one"
+            exit 1
+          }
       - name: Sign exact app and DMG and require accepted notarization and stapling
         env:
           GITTURTLE_SIGNING_P12_BASE64: ${{ secrets.GITTURTLE_SIGNING_P12_BASE64 }}
@@ -281,7 +296,8 @@ jobs:
             --target aarch64-apple-darwin \
             --executable-sha256 "$SIGNING_INPUT_SHA256" --identity "$SIGNING_CERTIFICATE" --team-id "$SIGNING_TEAM" \
             --dmg-python "$RUNNER_TEMP/dmgbuild-venv/bin/python3" \
-            --dmg-background "$GITHUB_WORKSPACE/assets/dmg/background.tiff"
+            --dmg-background "$GITHUB_WORKSPACE/assets/dmg/background.tiff" \
+            --intermediate-cert "$RUNNER_TEMP/apple-certs/DeveloperIDG2CA.cer"
       - name: Verify final signed package and create final checksums
         run: |
           umask 077
