@@ -58,6 +58,10 @@ const ERR_CODE_BACKGROUND_DISABLED: isize = 3;
 const ERR_CODE_UNKNOWN_CHECK_TYPE: isize = 4;
 const ERR_CODE_INVALID_CANDIDATE: isize = 10;
 const ERR_CODE_INTERNAL_ABORT: isize = 99;
+const MAX_APPCAST_ITEMS: usize = 256;
+const MAX_DELTAS_PER_ITEM: usize = 64;
+
+type LoadedAppcastSnapshot = Result<Vec<OwnedMacosCandidate>, &'static str>;
 
 static TERMINATE_APPROVED: AtomicBool = AtomicBool::new(false);
 static TERMINATE_DRAIN_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
@@ -123,6 +127,11 @@ struct DelegateIvars {
     /// block (`void (^)(void)`). Because `GitTurtleSparkleDelegate` is
     /// `MainThreadOnly`, no `unsafe impl Send` is needed for the block.
     pending_install_block: RefCell<Option<RcBlock<dyn Fn()>>>,
+    /// Snapshot of top-level `SUAppcastItem` entries from the most recent
+    /// `updater:didFinishLoadingAppcast:` callback for validating parent `.zip`
+    /// fallback enclosures when Sparkle passes a delta `SUAppcastItem`
+    /// (`isDeltaUpdate == YES`) to `updater:shouldProceedWithUpdate:updateCheck:error:`.
+    loaded_appcast: RefCell<Option<LoadedAppcastSnapshot>>,
 }
 
 impl DelegateIvars {
@@ -133,6 +142,12 @@ impl DelegateIvars {
             .ok()
             .and_then(|mut slot| slot.take());
         drop(old);
+    }
+
+    fn clear_loaded_appcast(&self) {
+        if let Ok(mut slot) = self.loaded_appcast.try_borrow_mut() {
+            *slot = None;
+        }
     }
 
     fn emit(&self, event: SparkleEvent) {
@@ -179,7 +194,10 @@ define_class!(
                     return Bool::NO;
                 }
                 match update_check {
-                    SPU_UPDATE_CHECK_UPDATES => Bool::YES,
+                    SPU_UPDATE_CHECK_UPDATES => {
+                        ivars.clear_loaded_appcast();
+                        Bool::YES
+                    }
                     SPU_UPDATE_CHECK_UPDATES_IN_BACKGROUND | SPU_UPDATE_CHECK_UPDATE_INFORMATION => {
                         if updater.is_null() {
                             write_out_error(
@@ -194,6 +212,7 @@ define_class!(
                         let auto_checks: Bool =
                             unsafe { msg_send![updater, automaticallyChecksForUpdates] };
                         if auto_checks.as_bool() {
+                            ivars.clear_loaded_appcast();
                             Bool::YES
                         } else {
                             write_out_error(
@@ -252,6 +271,26 @@ define_class!(
             catch_unwind(AssertUnwindSafe(NSArray::new)).unwrap_or_else(|_| std::process::abort())
         }
 
+        #[unsafe(method(updater:didFinishLoadingAppcast:))]
+        fn did_finish_loading_appcast(&self, _updater: *mut AnyObject, appcast: *mut AnyObject) {
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                let ivars = self.ivars();
+                // Clear any previous snapshot first so a panic inside extraction never
+                // leaves stale appcast items active in the same update cycle.
+                ivars.clear_loaded_appcast();
+                let snapshot = if appcast.is_null() {
+                    Err("Loaded appcast object was null.")
+                } else {
+                    // SAFETY: `appcast` was checked non-null and is an `SUAppcast *` supplied by
+                    // Sparkle on the main thread (`SPUUpdaterDelegate.h:170`, `SUAppcast.h:41`).
+                    unsafe { extract_appcast_items(appcast) }
+                };
+                if let Ok(mut slot) = ivars.loaded_appcast.try_borrow_mut() {
+                    *slot = Some(snapshot);
+                }
+            }));
+        }
+
         #[unsafe(method(updater:shouldProceedWithUpdate:updateCheck:error:))]
         fn should_proceed_with_update(
             &self,
@@ -287,30 +326,27 @@ define_class!(
                         return Bool::NO;
                     }
                 };
-                let delta_refs: Vec<(&str, u64)> = extracted
-                    .deltas
-                    .iter()
-                    .map(|(url, length)| (url.as_str(), *length))
-                    .collect();
-                let candidate = MacosCandidate {
-                    version_string: &extracted.version_string,
-                    display_version_string: &extracted.display_version_string,
-                    file_url: extracted.file_url.as_deref(),
-                    content_length: extracted.content_length,
-                    deltas: &delta_refs,
-                    release_notes_url: extracted.release_notes_url.as_deref(),
-                    info_url: extracted.info_url.as_deref(),
-                    full_release_notes_url: extracted.full_release_notes_url.as_deref(),
-                    channel: extracted.channel.as_deref(),
+                let Ok(mut loaded_slot) = ivars.loaded_appcast.try_borrow_mut() else {
+                    write_out_error(
+                        error,
+                        ERR_CODE_INTERNAL_ABORT,
+                        "Update candidate validation could not read loaded appcast state.",
+                    );
+                    return Bool::NO;
                 };
-                match validate_macos_update_candidate(
+                // Sparkle invokes `shouldProceedWithUpdate:` at most once per
+                // `didFinishLoadingAppcast:`; consume and release the snapshot immediately.
+                let loaded_snapshot = loaded_slot.take();
+                drop(loaded_slot);
+                match validate_loaded_macos_candidate(
                     &ivars.installed,
                     ivars.highest_seen_build.load(Ordering::Acquire),
-                    &candidate,
+                    &extracted,
+                    loaded_snapshot.as_ref(),
                 ) {
-                    Ok(_) => Bool::YES,
-                    Err(err) => {
-                        write_out_error(error, ERR_CODE_INVALID_CANDIDATE, &err.to_string());
+                    Ok(()) => Bool::YES,
+                    Err(message) => {
+                        write_out_error(error, ERR_CODE_INVALID_CANDIDATE, &message);
                         Bool::NO
                     }
                 }
@@ -455,6 +491,7 @@ define_class!(
             let _ = catch_unwind(AssertUnwindSafe(|| {
                 let ivars = self.ivars();
                 ivars.clear_pending_install_block();
+                ivars.clear_loaded_appcast();
                 let was_postponed = ivars.postponed_active.swap(false, Ordering::AcqRel);
                 let was_relaunching = ivars.relaunching.swap(false, Ordering::AcqRel);
                 if (was_postponed || was_relaunching)
@@ -481,6 +518,7 @@ define_class!(
         ) {
             let _ = catch_unwind(AssertUnwindSafe(|| {
                 let ivars = self.ivars();
+                ivars.clear_loaded_appcast();
                 if !ivars.relaunching.load(Ordering::Acquire) {
                     ivars.clear_pending_install_block();
                     if ivars.postponed_active.swap(false, Ordering::AcqRel)
@@ -590,6 +628,7 @@ impl SparkleBridge {
                 postponed_active: AtomicBool::new(false),
                 relaunching: AtomicBool::new(false),
                 pending_install_block: RefCell::new(None),
+                loaded_appcast: RefCell::new(None),
             },
         );
 
@@ -624,13 +663,24 @@ impl SparkleBridge {
         let min_interval = MIN_CHECK_INTERVAL_SECS as f64;
         let default_interval = DEFAULT_CHECK_INTERVAL_SECS as f64;
         // SAFETY: `updater` is a valid retained `SPUUpdater` on the main thread. Selectors
-        // match `SPUUpdater.h:227,320,339,355`: `clearFeedURLFromUserDefaults` (returns
-        // `nullable NSURL *`), `setSendsSystemProfile:` (`BOOL`), `setUserAgentString:`
-        // (`NSString *`), `updateCheckInterval` (`NSTimeInterval`/`f64`), and
-        // `setUpdateCheckInterval:` (`NSTimeInterval`/`f64`).
+        // match `SPUUpdater.h:210,227,250,320,339,355`: `clearFeedURLFromUserDefaults` (returns
+        // `nullable NSURL *`), `automaticallyChecksForUpdates` (`BOOL`),
+        // `automaticallyDownloadsUpdates` (`BOOL`), `setAutomaticallyDownloadsUpdates:` (`BOOL`),
+        // `setSendsSystemProfile:` (`BOOL`), `setUserAgentString:` (`NSString *`),
+        // `updateCheckInterval` (`NSTimeInterval`/`f64`), and `setUpdateCheckInterval:` (`f64`).
         unsafe {
             let _cleared_feed: Option<Retained<NSURL>> =
                 msg_send![&*updater, clearFeedURLFromUserDefaults];
+            // Scrub stale `SUAutomaticallyUpdate = YES` when automatic checks are off so
+            // Sparkle's own Software Update sheet does not pre-check automatic downloads.
+            // Relies on `SUAllowsAutomaticUpdates = true` (enforced by `macos_bundle.py`),
+            // because Sparkle treats `setAutomaticallyDownloadsUpdates:` as a no-op when
+            // disallowed; leaves `SUEnableAutomaticChecks` untouched to preserve `unasked`.
+            let auto_checks: Bool = msg_send![&*updater, automaticallyChecksForUpdates];
+            let auto_downloads: Bool = msg_send![&*updater, automaticallyDownloadsUpdates];
+            if should_scrub_stale_auto_downloads(auto_checks.as_bool(), auto_downloads.as_bool()) {
+                let _: () = msg_send![&*updater, setAutomaticallyDownloadsUpdates: Bool::NO];
+            }
             let _: () = msg_send![&*updater, setSendsSystemProfile: Bool::NO];
             let _: () = msg_send![&*updater, setUserAgentString: &*ua_ns];
             let interval: f64 = msg_send![&*updater, updateCheckInterval];
@@ -1012,16 +1062,149 @@ fn plist_string(info: &NSDictionary<NSString, AnyObject>, key: &str) -> Option<S
     Some(text.to_string())
 }
 
-struct OwnedMacosCandidate {
-    version_string: String,
-    display_version_string: String,
-    file_url: Option<String>,
-    content_length: u64,
-    deltas: Vec<(String, u64)>,
-    release_notes_url: Option<String>,
-    info_url: Option<String>,
-    full_release_notes_url: Option<String>,
-    channel: Option<String>,
+pub(super) fn should_scrub_stale_auto_downloads(
+    automatically_checks: bool,
+    automatically_downloads: bool,
+) -> bool {
+    !automatically_checks && automatically_downloads
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct OwnedMacosCandidate {
+    pub(super) version_string: String,
+    pub(super) display_version_string: String,
+    pub(super) file_url: Option<String>,
+    pub(super) content_length: u64,
+    pub(super) is_delta: bool,
+    pub(super) deltas: Vec<(String, u64)>,
+    pub(super) release_notes_url: Option<String>,
+    pub(super) info_url: Option<String>,
+    pub(super) full_release_notes_url: Option<String>,
+    pub(super) channel: Option<String>,
+}
+
+impl OwnedMacosCandidate {
+    fn validate(
+        &self,
+        installed: &InstalledIdentity,
+        highest_seen_build: u64,
+    ) -> Result<(), String> {
+        let delta_refs: Vec<(&str, u64)> = self
+            .deltas
+            .iter()
+            .map(|(url, length)| (url.as_str(), *length))
+            .collect();
+        let candidate = MacosCandidate {
+            version_string: &self.version_string,
+            display_version_string: &self.display_version_string,
+            file_url: self.file_url.as_deref(),
+            content_length: self.content_length,
+            is_delta: self.is_delta,
+            deltas: &delta_refs,
+            release_notes_url: self.release_notes_url.as_deref(),
+            info_url: self.info_url.as_deref(),
+            full_release_notes_url: self.full_release_notes_url.as_deref(),
+            channel: self.channel.as_deref(),
+        };
+        validate_macos_update_candidate(installed, highest_seen_build, &candidate)
+            .map(|_| ())
+            .map_err(|err| err.to_string())
+    }
+}
+
+fn normalize_channel(channel: Option<&str>) -> Option<&str> {
+    channel.filter(|ch| !ch.is_empty())
+}
+
+/// Validates a Sparkle candidate returned to `updater:shouldProceedWithUpdate:updateCheck:error:`.
+///
+/// When Sparkle selects a matching delta patch, it passes the delta `SUAppcastItem`
+/// (`isDeltaUpdate == YES`, `deltaUpdates == nil`) instead of the top-level release item.
+/// Validate the delta item itself (enforcing the 64 MiB delta cap) **and** locate the unique
+/// item across the entire `updater:didFinishLoadingAppcast:` snapshot declaring that exact
+/// `(fileURL, contentLength)` delta (preventing `<enclosure>` `sparkle:version` /
+/// `sparkle:shortVersionString` override parent-confusion against a benign decoy item), verify
+/// metadata parity and `(version, display_version, channel)` uniqueness, and fully validate
+/// the parent fallback `.zip` enclosure.
+pub(super) fn validate_loaded_macos_candidate(
+    installed: &InstalledIdentity,
+    highest_seen_build: u64,
+    candidate: &OwnedMacosCandidate,
+    loaded_appcast: Option<&LoadedAppcastSnapshot>,
+) -> Result<(), String> {
+    candidate.validate(installed, highest_seen_build)?;
+    if !candidate.is_delta {
+        return Ok(());
+    }
+    let Some(snapshot) = loaded_appcast else {
+        return Err("Missing loaded appcast metadata for delta update candidate.".to_owned());
+    };
+    let items = snapshot.as_ref().map_err(|reason| (*reason).to_owned())?;
+    let candidate_url = candidate.file_url.as_deref();
+    let declaring_parents: Vec<&OwnedMacosCandidate> = items
+        .iter()
+        .filter(|item| {
+            item.deltas.iter().any(|(url, length)| {
+                candidate_url == Some(url.as_str()) && *length == candidate.content_length
+            })
+        })
+        .collect();
+    let [parent] = declaring_parents.as_slice() else {
+        return Err(if declaring_parents.is_empty() {
+            "No matching parent release declares this delta update.".to_owned()
+        } else {
+            "Ambiguous parent release entries declare this delta update.".to_owned()
+        });
+    };
+    let candidate_channel = normalize_channel(candidate.channel.as_deref());
+    let parent_channel = normalize_channel(parent.channel.as_deref());
+    if parent.is_delta
+        || parent.version_string != candidate.version_string
+        || parent.display_version_string != candidate.display_version_string
+        || parent_channel != candidate_channel
+        || parent.release_notes_url != candidate.release_notes_url
+        || parent.info_url != candidate.info_url
+        || parent.full_release_notes_url != candidate.full_release_notes_url
+    {
+        return Err("Delta update candidate metadata does not match parent release.".to_owned());
+    }
+    let version_matches = items
+        .iter()
+        .filter(|item| {
+            !item.is_delta
+                && item.version_string == candidate.version_string
+                && item.display_version_string == candidate.display_version_string
+                && normalize_channel(item.channel.as_deref()) == candidate_channel
+        })
+        .count();
+    if version_matches != 1 {
+        return Err("Ambiguous parent release entries in appcast for delta update.".to_owned());
+    }
+    parent.validate(installed, highest_seen_build)
+}
+
+/// # Safety
+/// `appcast` must be a valid non-null `SUAppcast *` pointer on the main thread.
+unsafe fn extract_appcast_items(appcast: *mut AnyObject) -> LoadedAppcastSnapshot {
+    // SAFETY: Caller guarantees `appcast` is a valid non-null `SUAppcast *` on the main thread;
+    // `-[SUAppcast items]` returns `NSArray<SUAppcastItem *> *` (`SUAppcast.h:41`).
+    let items_ns: Option<Retained<NSArray<AnyObject>>> = unsafe { msg_send![appcast, items] };
+    let Some(items_ns) = items_ns else {
+        return Err("Loaded appcast missing items array.");
+    };
+    let count = items_ns.count();
+    if count > MAX_APPCAST_ITEMS {
+        return Err("Loaded appcast exceeds maximum item limit.");
+    }
+    let mut items = Vec::with_capacity(count);
+    for index in 0..count {
+        let item_obj = items_ns.objectAtIndex(index);
+        let item_ptr: *mut AnyObject = Retained::as_ptr(&item_obj).cast_mut();
+        // SAFETY: Each element of `-[SUAppcast items]` is a non-null `SUAppcastItem *`
+        // retained by `item_obj` for the duration of this loop body (`SUAppcast.h:41`).
+        items.push(unsafe { extract_owned_candidate(item_ptr) }?);
+    }
+    Ok(items)
 }
 
 /// # Safety
@@ -1030,13 +1213,14 @@ unsafe fn extract_owned_candidate(
     item: *mut AnyObject,
 ) -> Result<OwnedMacosCandidate, &'static str> {
     // SAFETY: Caller guarantees `item` is a valid non-null `SUAppcastItem *`.
-    // Every selector matches `SUAppcastItem.h` (Sparkle 2.10.1): lines 1069, 1082,
-    // 1094, 1107, 1119, 1167, 1203, 1286, and 1410.
+    // Every selector matches `SUAppcastItem.h` (Sparkle 2.10.1), including
+    // `isDeltaUpdate` (`SUAppcastItem.h:421`) and `deltaUpdates` (`SUAppcastItem.h:391`).
     let (
         version_ns,
         display_version_ns,
         file_url_ns,
         content_length,
+        is_delta,
         deltas_dict,
         release_notes_url_ns,
         info_url_ns,
@@ -1047,6 +1231,7 @@ unsafe fn extract_owned_candidate(
         let display_version_ns: Option<Retained<NSString>> = msg_send![item, displayVersionString];
         let file_url_ns: Option<Retained<NSURL>> = msg_send![item, fileURL];
         let content_length: u64 = msg_send![item, contentLength];
+        let is_delta: Bool = msg_send![item, isDeltaUpdate];
         let deltas_dict: Option<Retained<NSDictionary<NSString, AnyObject>>> =
             msg_send![item, deltaUpdates];
         let release_notes_url_ns: Option<Retained<NSURL>> = msg_send![item, releaseNotesURL];
@@ -1059,6 +1244,7 @@ unsafe fn extract_owned_candidate(
             display_version_ns,
             file_url_ns,
             content_length,
+            is_delta.as_bool(),
             deltas_dict,
             release_notes_url_ns,
             info_url_ns,
@@ -1076,13 +1262,19 @@ unsafe fn extract_owned_candidate(
 
     let mut deltas = Vec::new();
     if let Some(dict) = deltas_dict {
+        if dict.count() > MAX_DELTAS_PER_ITEM {
+            return Err("macOS update candidate exceeds maximum delta entry limit");
+        }
         let values = dict.allValues();
         let count = values.count();
+        if count > MAX_DELTAS_PER_ITEM {
+            return Err("macOS update candidate exceeds maximum delta entry limit");
+        }
         deltas.reserve(count);
         for index in 0..count {
             let delta_item = values.objectAtIndex(index);
             // SAFETY: Each value in `-[SUAppcastItem deltaUpdates]` is an `SUAppcastItem`
-            // (`SUAppcastItem.h:1410`); `fileURL` returns `nullable NSURL *` and
+            // (`SUAppcastItem.h:391`); `fileURL` returns `nullable NSURL *` and
             // `contentLength` returns `uint64_t`.
             let (delta_url_ns, delta_len): (Option<Retained<NSURL>>, u64) = unsafe {
                 (
@@ -1105,6 +1297,7 @@ unsafe fn extract_owned_candidate(
         display_version_string,
         file_url: url_to_optional_string(file_url_ns),
         content_length,
+        is_delta,
         deltas,
         release_notes_url: url_to_optional_string(release_notes_url_ns),
         info_url: url_to_optional_string(info_url_ns),
