@@ -874,7 +874,11 @@ impl AppUpdater {
             match &mut updater.backend {
                 #[cfg(target_os = "macos")]
                 Backend::Sparkle(bridge) => {
+                    let was_enabled = updater.snapshot.auto_check_updates;
                     bridge.set_automatically_checks(allowed);
+                    if !allowed || !was_enabled {
+                        bridge.set_automatically_downloads(false);
+                    }
                     let settings = bridge.read_settings();
                     apply_sparkle_settings(&mut updater.snapshot, settings);
                     updater.refresh_snapshot_with_sparkle(Some(settings.can_check_for_updates));
@@ -992,7 +996,11 @@ impl AppUpdater {
             match &mut updater.backend {
                 #[cfg(target_os = "macos")]
                 Backend::Sparkle(bridge) => {
+                    let was_enabled = updater.snapshot.auto_check_updates;
                     bridge.set_automatically_checks(enabled);
+                    if !enabled || !was_enabled {
+                        bridge.set_automatically_downloads(false);
+                    }
                     let settings = bridge.read_settings();
                     apply_sparkle_settings(&mut updater.snapshot, settings);
                     updater.refresh_snapshot_with_sparkle(Some(settings.can_check_for_updates));
@@ -1080,6 +1088,9 @@ impl AppUpdater {
             match &mut updater.backend {
                 #[cfg(target_os = "macos")]
                 Backend::Sparkle(bridge) => {
+                    if enabled && !updater.snapshot.auto_check_updates {
+                        return;
+                    }
                     bridge.set_automatically_downloads(enabled);
                     let settings = bridge.read_settings();
                     apply_sparkle_settings(&mut updater.snapshot, settings);
@@ -2253,7 +2264,8 @@ fn apply_stored_state(snapshot: &mut UpdaterSnapshot, stored: &StoredUpdaterStat
 fn apply_sparkle_settings(snapshot: &mut UpdaterSnapshot, settings: macos::SparkleSettings) {
     snapshot.consent = settings.consent;
     snapshot.auto_check_updates = settings.automatically_checks;
-    snapshot.auto_install_on_quit = settings.automatically_downloads;
+    snapshot.auto_install_on_quit =
+        settings.automatically_checks && settings.automatically_downloads;
     snapshot.last_checked_unix = settings.last_checked_unix;
     if settings.session_in_progress && matches!(snapshot.state, EngineState::Idle) {
         snapshot.state = EngineState::Checking;

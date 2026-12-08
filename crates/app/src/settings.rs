@@ -2218,15 +2218,19 @@ impl GitTurtle {
         let managed_cmd = snap.origin.update_command();
         let is_dev_build = matches!(snap.origin, InstallOrigin::MacosDevBuild);
         let is_corrupt = snap.store_corrupt.is_some();
-        let can_cancel = (snap.state.is_busy() || snap.draining_for_restart)
-            && !matches!(snap.state, EngineState::Installing { .. });
+        let can_cancel = if snap.uses_sparkle {
+            snap.draining_for_restart
+                || matches!(snap.state, EngineState::WaitingForGitWrites { .. })
+        } else {
+            snap.state.is_busy() || snap.draining_for_restart
+        } && !matches!(snap.state, EngineState::Installing { .. });
         let can_review = matches!(
             snap.state,
             EngineState::Available(_)
                 | EngineState::ReadyToInstall { .. }
                 | EngineState::ManagedByPackageManager { .. }
-                | EngineState::Error { .. }
-        );
+        ) || (!snap.uses_sparkle
+            && matches!(snap.state, EngineState::Error { .. }));
 
         let check_focus = self.page_focus("settings-updates-check-now", cx);
         let review_focus = self.page_focus("settings-updates-review", cx);

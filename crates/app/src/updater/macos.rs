@@ -23,9 +23,9 @@ use block2::{Block, RcBlock};
 use futures::channel::mpsc;
 use gitturtle_prefs::updater_state::UpdateConsent;
 use gitturtle_updater::{
-    APPLICATION_ID, DEFAULT_CHECK_INTERVAL_SECS, InstalledIdentity, MIN_CHECK_INTERVAL_SECS,
-    MacosCandidate, PAYLOAD_TIMEOUT_SECS, SemVer, parse_build_number_str,
-    validate_macos_update_candidate,
+    APPLICATION_ID, DEFAULT_CHECK_INTERVAL_SECS, InstalledIdentity, MACOS_FEED_URL,
+    MIN_CHECK_INTERVAL_SECS, MacosCandidate, PAYLOAD_TIMEOUT_SECS, SemVer, parse_build_number_str,
+    validate_macos_appcast_url, validate_macos_update_candidate, validate_sparkle_public_ed_key,
 };
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, Bool, NSObject, NSObjectProtocol};
@@ -226,7 +226,13 @@ define_class!(
 
         #[unsafe(method_id(allowedChannelsForUpdater:))]
         fn allowed_channels_for_updater(&self, _updater: *mut AnyObject) -> Retained<NSSet<NSString>> {
-            catch_unwind(AssertUnwindSafe(NSSet::new)).unwrap_or_else(|_| NSSet::new())
+            catch_unwind(AssertUnwindSafe(NSSet::new)).unwrap_or_else(|_| std::process::abort())
+        }
+
+        #[unsafe(method_id(feedURLStringForUpdater:))]
+        fn feed_url_string_for_updater(&self, _updater: *mut AnyObject) -> Retained<NSString> {
+            catch_unwind(AssertUnwindSafe(|| NSString::from_str(MACOS_FEED_URL)))
+                .unwrap_or_else(|_| std::process::abort())
         }
 
         #[unsafe(method_id(feedParametersForUpdater:sendingSystemProfile:))]
@@ -235,7 +241,15 @@ define_class!(
             _updater: *mut AnyObject,
             _sending_profile: Bool,
         ) -> Retained<NSArray<AnyObject>> {
-            catch_unwind(AssertUnwindSafe(NSArray::new)).unwrap_or_else(|_| NSArray::new())
+            catch_unwind(AssertUnwindSafe(NSArray::new)).unwrap_or_else(|_| std::process::abort())
+        }
+
+        #[unsafe(method_id(allowedSystemProfileKeysForUpdater:))]
+        fn allowed_system_profile_keys_for_updater(
+            &self,
+            _updater: *mut AnyObject,
+        ) -> Retained<NSArray<NSString>> {
+            catch_unwind(AssertUnwindSafe(NSArray::new)).unwrap_or_else(|_| std::process::abort())
         }
 
         #[unsafe(method(updater:shouldProceedWithUpdate:updateCheck:error:))]
@@ -610,10 +624,13 @@ impl SparkleBridge {
         let min_interval = MIN_CHECK_INTERVAL_SECS as f64;
         let default_interval = DEFAULT_CHECK_INTERVAL_SECS as f64;
         // SAFETY: `updater` is a valid retained `SPUUpdater` on the main thread. Selectors
-        // match `SPUUpdater.h:356,468,484`: `setSendsSystemProfile:` (`BOOL`),
-        // `setUserAgentString:` (`NSString *`), `updateCheckInterval` (`NSTimeInterval`/`f64`),
-        // and `setUpdateCheckInterval:` (`NSTimeInterval`/`f64`).
+        // match `SPUUpdater.h:227,320,339,355`: `clearFeedURLFromUserDefaults` (returns
+        // `nullable NSURL *`), `setSendsSystemProfile:` (`BOOL`), `setUserAgentString:`
+        // (`NSString *`), `updateCheckInterval` (`NSTimeInterval`/`f64`), and
+        // `setUpdateCheckInterval:` (`NSTimeInterval`/`f64`).
         unsafe {
+            let _cleared_feed: Option<Retained<NSURL>> =
+                msg_send![&*updater, clearFeedURLFromUserDefaults];
             let _: () = msg_send![&*updater, setSendsSystemProfile: Bool::NO];
             let _: () = msg_send![&*updater, setUserAgentString: &*ua_ns];
             let interval: f64 = msg_send![&*updater, updateCheckInterval];
@@ -940,9 +957,9 @@ fn validate_bundle_and_framework_path() -> Result<PathBuf, UnavailableReason> {
     let Some(info) = main_bundle.infoDictionary() else {
         return Err(UnavailableReason::DevBuild);
     };
-    if !has_non_empty_plist_string(&info, "SUFeedURL")
-        || !has_non_empty_plist_string(&info, "SUPublicEDKey")
-    {
+    let feed_url = plist_string(&info, "SUFeedURL");
+    let public_ed_key = plist_string(&info, "SUPublicEDKey");
+    if !validate_bundle_plist_updater_keys(feed_url.as_deref(), public_ed_key.as_deref()) {
         return Err(UnavailableReason::DevBuild);
     }
 
@@ -974,15 +991,25 @@ fn is_real_directory(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_dir())
 }
 
-fn has_non_empty_plist_string(info: &NSDictionary<NSString, AnyObject>, key: &str) -> bool {
+pub(super) fn validate_bundle_plist_updater_keys(
+    feed_url: Option<&str>,
+    public_ed_key: Option<&str>,
+) -> bool {
+    let Some(feed_url) = feed_url else {
+        return false;
+    };
+    let Some(public_ed_key) = public_ed_key else {
+        return false;
+    };
+    validate_macos_appcast_url(feed_url).is_ok()
+        && validate_sparkle_public_ed_key(public_ed_key).is_ok()
+}
+
+fn plist_string(info: &NSDictionary<NSString, AnyObject>, key: &str) -> Option<String> {
     let ns_key = NSString::from_str(key);
-    let Some(value) = info.objectForKey(&ns_key) else {
-        return false;
-    };
-    let Some(text) = value.downcast_ref::<NSString>() else {
-        return false;
-    };
-    !text.to_string().trim().is_empty()
+    let value = info.objectForKey(&ns_key)?;
+    let text = value.downcast_ref::<NSString>()?;
+    Some(text.to_string())
 }
 
 struct OwnedMacosCandidate {

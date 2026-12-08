@@ -1090,3 +1090,74 @@ async fn second_launch_consent_banner_allow_and_dismiss_accessibility(cx: &mut T
         AppUpdater::cancel_active_operation(cx);
     });
 }
+
+#[gpui::test]
+async fn sparkle_settings_hides_noop_cancel_and_redundant_error_review(cx: &mut TestAppContext) {
+    let (app, mut visual) = open_app_window(cx);
+    let cx = &mut visual;
+    let base = UpdaterSnapshot {
+        origin: InstallOrigin::MacosBundle,
+        state: EngineState::Checking,
+        consent: UpdateConsent::Declined,
+        auto_check_updates: false,
+        auto_install_on_quit: false,
+        last_checked_unix: None,
+        skipped_build: None,
+        highest_seen_build: 1,
+        store_corrupt: None,
+        store_path: None,
+        show_consent_prompt: false,
+        banner_dismissed_build: None,
+        ready_on_quit: None,
+        draining_for_restart: false,
+        can_check_manually: false,
+        uses_sparkle: true,
+        status_summary: "Checking for updates…".to_owned(),
+        revision_count: 1,
+    };
+
+    cx.update(|_, cx| AppUpdater::set_snapshot_for_test(base.clone(), cx));
+    app.update_in(cx, |this, window, cx| this.show_settings(window, cx));
+    draw(cx);
+    assert!(
+        settings::shown(cx, "settings-updates-cancel").is_none(),
+        "Settings must hide Cancel during active Sparkle checks (Sparkle owns check UI)"
+    );
+
+    let mut error_snap = base.clone();
+    error_snap.state = EngineState::Error {
+        message: "Update check failed (code 2001).".to_owned(),
+    };
+    error_snap.can_check_manually = true;
+    error_snap.status_summary = "Update check failed (code 2001).".to_owned();
+    cx.update(|_, cx| AppUpdater::set_snapshot_for_test(error_snap, cx));
+    draw(cx);
+    assert!(
+        settings::shown(cx, "settings-updates-review").is_none(),
+        "Settings must hide redundant Review Update button on Sparkle errors"
+    );
+
+    let mut available_snap = base.clone();
+    available_snap.state = EngineState::Available(sample_update());
+    available_snap.can_check_manually = true;
+    available_snap.status_summary = "GitTurtle 0.1.1 is available.".to_owned();
+    cx.update(|_, cx| AppUpdater::set_snapshot_for_test(available_snap, cx));
+    draw(cx);
+    assert!(
+        settings::shown(cx, "settings-updates-review").is_some(),
+        "Settings keeps Review Update button when a Sparkle update is available"
+    );
+
+    let mut draining_snap = base;
+    draining_snap.state = EngineState::WaitingForGitWrites {
+        update: sample_update(),
+    };
+    draining_snap.draining_for_restart = true;
+    draining_snap.status_summary = "Finishing active work before restarting to update…".to_owned();
+    cx.update(|_, cx| AppUpdater::set_snapshot_for_test(draining_snap, cx));
+    draw(cx);
+    assert!(
+        settings::shown(cx, "settings-updates-cancel").is_some(),
+        "Settings shows Cancel while postponing Sparkle restart for active Git writes"
+    );
+}

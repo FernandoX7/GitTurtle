@@ -1352,3 +1352,75 @@ fn gpui_origin_resolved_updates_origin_and_restores_auto_install_after_startup(
     assert!(after.revision_count > before.revision_count);
     cx.update(AppUpdater::cancel_active_operation);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_plist_updater_keys_and_sparkle_settings_fail_closed() {
+    use super::{UpdaterSnapshot, apply_sparkle_settings, macos};
+    use gitturtle_updater::{MACOS_FEED_URL, SPARKLE_PUBLIC_ED_KEY};
+
+    assert!(macos::validate_bundle_plist_updater_keys(
+        Some(MACOS_FEED_URL),
+        Some(SPARKLE_PUBLIC_ED_KEY),
+    ));
+    assert!(!macos::validate_bundle_plist_updater_keys(
+        Some("https://localhost:8443/appcast.xml"),
+        Some(SPARKLE_PUBLIC_ED_KEY),
+    ));
+    assert!(!macos::validate_bundle_plist_updater_keys(
+        Some("http://gitturtle.com/updates/macos/appcast.xml"),
+        Some(SPARKLE_PUBLIC_ED_KEY),
+    ));
+    assert!(!macos::validate_bundle_plist_updater_keys(
+        Some("https://gitturtle.com/updates/macos/appcast.xml?foo=1"),
+        Some(SPARKLE_PUBLIC_ED_KEY),
+    ));
+    assert!(!macos::validate_bundle_plist_updater_keys(
+        Some(MACOS_FEED_URL),
+        Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="),
+    ));
+    assert!(!macos::validate_bundle_plist_updater_keys(
+        Some(MACOS_FEED_URL),
+        Some("not-base64"),
+    ));
+    assert!(!macos::validate_bundle_plist_updater_keys(
+        None,
+        Some(SPARKLE_PUBLIC_ED_KEY),
+    ));
+    assert!(!macos::validate_bundle_plist_updater_keys(
+        Some(MACOS_FEED_URL),
+        None,
+    ));
+
+    let mut snap = UpdaterSnapshot::default_uninitialized();
+    apply_sparkle_settings(
+        &mut snap,
+        macos::SparkleSettings {
+            consent: UpdateConsent::Declined,
+            automatically_checks: false,
+            automatically_downloads: true,
+            can_check_for_updates: true,
+            session_in_progress: false,
+            last_checked_unix: None,
+        },
+    );
+    assert!(!snap.auto_check_updates);
+    assert!(
+        !snap.auto_install_on_quit,
+        "stale SUAutomaticallyUpdate=true must not surface as enabled while auto-checks are off"
+    );
+
+    apply_sparkle_settings(
+        &mut snap,
+        macos::SparkleSettings {
+            consent: UpdateConsent::Allowed,
+            automatically_checks: true,
+            automatically_downloads: true,
+            can_check_for_updates: true,
+            session_in_progress: false,
+            last_checked_unix: Some(1_765_000_000),
+        },
+    );
+    assert!(snap.auto_check_updates);
+    assert!(snap.auto_install_on_quit);
+}
