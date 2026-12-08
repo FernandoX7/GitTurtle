@@ -1018,8 +1018,12 @@ def main():
             else:
                 globals()[args.command.replace("-", "_")](args, context)
     except (Error, identity.IdentityError, package_id.PackageError, update_feed.FeedError, OSError, ValueError, KeyError) as error:
-        # Never print raw network response bodies or environment values.
-        reason = str(error) if isinstance(error, (Error, identity.IdentityError, package_id.PackageError, update_feed.FeedError)) else "Malformed or unavailable release input"
+        # Never print raw network response bodies, filesystem paths, or environment values.
+        reason = (
+            str(error)
+            if isinstance(error, (Error, identity.IdentityError, package_id.PackageError, update_feed.FeedError))
+            else f"Malformed or unavailable release input ({type(error).__name__})"
+        )
         print("Release operation refused: " + reason, file=sys.stderr)
         return 2
     return 0
