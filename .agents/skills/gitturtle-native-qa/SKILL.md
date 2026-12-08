@@ -17,6 +17,7 @@ Keep **one owner** for desktop display access, UI automation, and packaging at a
   - Screen-reader verification uses Orca / AT-SPI (`accesskit_unix`), not legacy GNOME `gsettings` heuristics.
 - **macOS (Apple Silicon):**
   - AppKit / Metal rendering, Keychain, Quick Look, and VoiceOver (`accesskit_macos`). Application stores live under `~/Library/Application Support` (not `XDG_CONFIG_HOME`); isolate or snapshot and restore genuine stores.
+  - For Sparkle auto-updater rehearsals ([docs/updater.md](../../../docs/updater.md)), install test copies strictly under a private `/private/tmp/` dir (never mutate `/Applications/GitTurtle.app`), snapshot/restore `com.gitturtle.GitTurtle` defaults via `defaults export`/`import` (`cfprefsd` ignores `$HOME`), bind loopback TLS test feeds to `localhost` with proxy env vars unset, pass `--disable-signing-warning` to `sign_update`, use post-sign `Sparkle` binary size (`468,528` B) for `deltaFromSparkleExecutableSize`, and shred temporary keys + remove any ephemeral CA trust settings in cleanup.
   - Check [macOS package validation](references/macos-package.md) or [Linux package validation](references/linux-package.md) only for package/install changes.
 - **Build identity:** Record OS, arch, display backend, scale factor, git commit SHA, profile, and `--build-info` output. `python3 scripts/native_qa/qa.py identity BASE CANDIDATE` verifies distinct digests/revisions. Use release builds for latency claims.
 
