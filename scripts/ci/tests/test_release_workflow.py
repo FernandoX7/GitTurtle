@@ -1558,6 +1558,26 @@ class UpdateFeedWorkflowTests(Fixture):
             self.assemble(ctx=self.ctx, name="assembled-tampered-appcast")
         self.assertFalse((self.root / "assembled-tampered-appcast/release-manifest.json").exists())
 
+    def test_release_workflow_downloads_use_explicit_artifact_names_not_pattern(self):
+        """actions/download-artifact v8 drops the artifact subdirectory when pattern matches 1 item."""
+        text = (release.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        lines = text.splitlines()
+        download_indices = [i for i, line in enumerate(lines) if "uses: actions/download-artifact@" in line]
+        self.assertGreaterEqual(len(download_indices), 10)
+        for idx in download_indices:
+            block = []
+            for follow in lines[idx + 1:]:
+                stripped = follow.lstrip()
+                if stripped.startswith("- ") and (len(follow) - len(stripped)) <= 6:
+                    break
+                if follow and not follow.startswith(" "):
+                    break
+                block.append(stripped)
+            joined = "\n".join(block)
+            self.assertNotIn("pattern:", joined, f"download-artifact at line {idx + 1} must use explicit name:")
+            self.assertIn("name:", joined, f"download-artifact at line {idx + 1} missing explicit name:")
+            self.assertIn("digest-mismatch: error", joined)
+
 
 if __name__ == "__main__":
     unittest.main()
