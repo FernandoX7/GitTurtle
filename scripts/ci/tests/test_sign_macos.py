@@ -127,7 +127,7 @@ class SimulatedAppleCommands:
                  entitlements=None, cancel=None, nonzero_response=None, corrupt_copy=False,
                  actual_cancel=False, imported_identity=None, submission_response=None,
                  extra_zip_entries=None, override_zip_modes=None, stray_exec_stage=None,
-                 observer=None):
+                 observer=None, missing_default_keychain=False, duplicate_intermediate=False):
         self.report = report
         self.calls = []
         self.failure = failure
@@ -156,6 +156,8 @@ class SimulatedAppleCommands:
         self.override_zip_modes = override_zip_modes or {}
         self.stray_exec_stage = stray_exec_stage
         self.observer = observer
+        self.missing_default_keychain = missing_default_keychain
+        self.duplicate_intermediate = duplicate_intermediate
         self.private = None
         self.submitted = None
         self.submitted_dmg = None
@@ -196,6 +198,16 @@ class SimulatedAppleCommands:
             return (self.sparkle_architecture + "\n").encode(), b""
         elif label == "read-keychain-search-list":
             return b'    "/Users/test/Library/Keychains/login.keychain-db"\n', b""
+        elif label == "read-default-keychain":
+            if self.missing_default_keychain:
+                event["status"] = "failed"
+                raise signing.CommandFailure(label, 44, b"")
+            return b'    "/Users/test/Library/Keychains/login.keychain-db"\n', b""
+        elif label == "import-intermediate-cert":
+            if self.duplicate_intermediate:
+                event["status"] = "failed"
+                event["diagnostic_codes"] = ["keychain-item-already-exists"]
+                raise signing.CommandFailure(label, 1, b"", ("keychain-item-already-exists",))
         elif label == "create-signing-keychain":
             Path(argv[-1]).write_bytes(b"simulated-keychain")
         elif label == "delete-signing-keychain":
@@ -623,7 +635,8 @@ class SigningSimulationTests(unittest.TestCase):
 
     def test_every_keychain_and_service_failure_cleans_and_never_succeeds(self):
         labels = ("create-signing-keychain", "configure-signing-keychain", "unlock-signing-keychain",
-                  "import-signing-identity", "authorize-signing-key", "verify-imported-identity",
+                  "import-signing-identity", "authorize-signing-key",
+                  "activate-signing-keychain", "set-default-signing-keychain", "verify-imported-identity",
                   "sign-app", "verify-strict-signature", "inspect-signature", "inspect-entitlements",
                   "archive-notarization-input", "submit-notarization", "wait-for-notarization",
                   "retrieve-notarization-log", "staple-ticket", "validate-stapled-ticket", "archive-stapled-app",
@@ -672,7 +685,7 @@ class SigningSimulationTests(unittest.TestCase):
         self.assert_failed_without_final()
 
     def test_cleanup_failure_withholds_final_archive_and_still_deletes_workspace(self):
-        for label in ("restore-keychain-search-list", "delete-signing-keychain"):
+        for label in ("restore-default-keychain", "restore-keychain-search-list", "delete-signing-keychain"):
             self.behavior = {"failure": [label]}
             with self.subTest(label=label), self.assertRaisesRegex(signing.SigningError, "cleanup failed"):
                 self.run_sign()
@@ -680,6 +693,74 @@ class SigningSimulationTests(unittest.TestCase):
             self.assert_failed_without_final()
             self.assertEqual(self.report()["keychain_cleanup"]["status"], "failed")
             shutil.rmtree(self.args.output)
+
+    def test_headless_keychain_activation_partition_list_and_intermediate_cert(self):
+        cert = self.root / "DeveloperIDG2CA.cer"
+        cert.write_bytes(b"\x30\x82\x00\x10" + b"\x00" * 16)
+        self.args.intermediate_cert = cert
+        report = self.run_sign()
+        self.assertEqual(report["status"], "signed-notarized-stapled")
+        by_label = {label: argv for label, argv, _ in self.commands.calls}
+        self.assertIn("-f", by_label["import-signing-identity"])
+        self.assertIn("pkcs12", by_label["import-signing-identity"])
+        self.assertEqual(
+            by_label["import-intermediate-cert"][:3],
+            ["/usr/bin/security", "import", str(cert)],
+        )
+        self.assertIn("apple-tool:,apple:,codesign:", by_label["authorize-signing-key"])
+        activate = by_label["activate-signing-keychain"]
+        self.assertEqual(activate[:5], ["/usr/bin/security", "list-keychains", "-d", "user", "-s"])
+        self.assertTrue(activate[5].endswith("/signing.keychain-db"))
+        self.assertEqual(activate[6], "/Users/test/Library/Keychains/login.keychain-db")
+        self.assertEqual(
+            by_label["set-default-signing-keychain"][:5],
+            ["/usr/bin/security", "default-keychain", "-d", "user", "-s"],
+        )
+        self.assertEqual(
+            by_label["restore-default-keychain"],
+            ["/usr/bin/security", "default-keychain", "-d", "user", "-s", "/Users/test/Library/Keychains/login.keychain-db"],
+        )
+
+    def test_duplicate_intermediate_cert_is_tolerated_while_other_errors_fail(self):
+        cert = self.root / "DeveloperIDG2CA.cer"
+        cert.write_bytes(b"\x30\x82\x00\x10" + b"\x00" * 16)
+        self.args.intermediate_cert = cert
+        self.behavior = {"duplicate_intermediate": True}
+        report = self.run_sign()
+        self.assertEqual(report["status"], "signed-notarized-stapled")
+        self.assert_cleanup()
+        shutil.rmtree(self.args.output)
+        self.behavior = {"failure": ["import-intermediate-cert"]}
+        with self.assertRaises(signing.SigningError):
+            self.run_sign()
+        self.assert_cleanup()
+        self.assert_failed_without_final()
+
+    def test_missing_previous_default_keychain_still_succeeds_and_skips_restore(self):
+        self.behavior = {"missing_default_keychain": True}
+        report = self.run_sign()
+        self.assertEqual(report["status"], "signed-notarized-stapled")
+        labels = [call[0] for call in self.commands.calls]
+        self.assertIn("set-default-signing-keychain", labels)
+        self.assertNotIn("restore-default-keychain", labels)
+        self.assert_cleanup()
+
+    def test_invalid_intermediate_cert_paths_are_rejected(self):
+        bad_der = self.root / "bad.cer"
+        bad_der.write_bytes(b"NOT-DER-CERT")
+        link = self.root / "link.cer"
+        good = self.root / "good.cer"
+        good.write_bytes(b"\x30\x00")
+        link.symlink_to(good)
+        inside = self.app / "Contents/Resources/inside.cer"
+        inside.write_bytes(b"\x30\x00")
+        oversized = self.root / "big.cer"
+        oversized.write_bytes(b"\x30" + b"\x00" * signing.MAX_CERT_BYTES)
+        for candidate in (Path("relative.cer"), bad_der, link, inside, oversized, self.root / "missing.cer"):
+            self.args.intermediate_cert = candidate
+            with self.subTest(candidate=candidate), self.assertRaises(signing.SigningError):
+                self.run_sign()
+        inside.unlink()
 
     def test_notary_status_and_log_bind_to_this_submission_and_archive(self):
         variants = (
@@ -1133,6 +1214,27 @@ class LocalSubprocessTests(unittest.TestCase):
             command("failure-fixture", [sys.executable, "-I", "-c", "import sys;print('SECRET');sys.exit(4)"])
         self.assertNotIn("SECRET", json.dumps(report))
         self.assertEqual(report["commands"][0]["exit_code"], 4)
+        self.assertNotIn("diagnostic_codes", report["commands"][0])
+
+        diag_report = {"commands": []}
+        diag_cmd = signing.Commands(diag_report)
+        with self.assertRaises(signing.SigningError):
+            diag_cmd(
+                "sign-sparkle-autoupdate",
+                [sys.executable, "-I", "-c", "import sys;sys.stderr.write('/private/secret/path: errSecInternalComponent\\n');sys.exit(1)"],
+            )
+        self.assertEqual(diag_report["commands"][0]["diagnostic_codes"], ["errSecInternalComponent"])
+        self.assertNotIn("/private/secret/path", json.dumps(diag_report))
+
+        secret_report = {"commands": []}
+        secret_cmd = signing.Commands(secret_report)
+        with self.assertRaises(signing.SigningError):
+            secret_cmd(
+                "import-signing-identity",
+                [sys.executable, "-I", "-c", "import sys;sys.stderr.write('errSecInternalComponent SECRET-PW\\n');sys.exit(1)"],
+            )
+        self.assertNotIn("diagnostic_codes", secret_report["commands"][0])
+        self.assertNotIn("SECRET-PW", json.dumps(secret_report))
 
     def test_oversized_and_timed_out_commands_are_stopped(self):
         for source, timeout in (("import sys;sys.stdout.write('x'*3000000)", 5),

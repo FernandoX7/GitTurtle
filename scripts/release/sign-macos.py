@@ -59,6 +59,7 @@ macos_bundle = dmg_builder.macos_bundle
 
 APP_ID = "com.gitturtle.GitTurtle"
 MAX_OUTPUT = 2 * 1024 * 1024
+MAX_CERT_BYTES = 64 * 1024
 MAX_BUNDLE_ENTRIES = 30000
 MAX_ARCHIVE_BYTES = 1024**3
 MAX_EXPANDED_BYTES = 2 * 1024**3
@@ -73,6 +74,52 @@ CREDENTIALS = ("GITTURTLE_SIGNING_P12_BASE64", "GITTURTLE_SIGNING_P12_PASSWORD",
 # Labels whose child process manages a mounted staging DMG and should receive
 # SIGTERM briefly before SIGKILL so its signal-guarded hdiutil detach can run.
 GRACEFUL_TERMINATE_LABELS = frozenset({"build-dmg"})
+# Steps that receive password arguments; never scan their output for diagnostic codes.
+SECRET_ARG_LABELS = frozenset({
+    "create-signing-keychain",
+    "unlock-signing-keychain",
+    "import-signing-identity",
+    "authorize-signing-key",
+})
+# Closed allowlist of fixed, secret-free diagnostic codes matched against
+# failed subprocess output (never emit raw Apple messages or private paths).
+SANITIZED_ERROR_PATTERNS = (
+    ("errsecinternalcomponent", "errSecInternalComponent"),
+    ("-2147418111", "errSecInternalComponent"),
+    ("errsecinteractionnotallowed", "errSecInteractionNotAllowed"),
+    ("user interaction is not allowed", "errSecInteractionNotAllowed"),
+    ("-25308", "errSecInteractionNotAllowed"),
+    ("cssmerr_tp_not_trusted", "CSSMERR_TP_NOT_TRUSTED"),
+    ("cssmerr_tp_cert_expired", "CSSMERR_TP_CERT_EXPIRED"),
+    ("cssmerr_tp_cert_revoked", "CSSMERR_TP_CERT_REVOKED"),
+    ("unable to build chain to self-signed root", "unable-to-build-chain"),
+    ("no identity found", "no-identity-found"),
+    ("ambiguous", "ambiguous-identity"),
+    ("the timestamp service is not available", "timestamp-service-unavailable"),
+    ("timestamp", "timestamp-error"),
+    ("similar detritus not allowed", "xattr-detritus"),
+    ("the specified item already exists in the keychain", "keychain-item-already-exists"),
+    ("the specified item could not be found in the keychain", "keychain-item-not-found"),
+    ("-25300", "keychain-item-not-found"),
+    ("keychain cannot be found", "keychain-not-found"),
+    ("errsecnosuchkeychain", "keychain-not-found"),
+    ("operation not permitted", "operation-not-permitted"),
+    ("permission denied", "permission-denied"),
+    ("entitlements", "entitlements-error"),
+    ("unsealed contents", "unsealed-contents"),
+    ("code object is not signed", "unsigned-code-object"),
+    ("a sealed resource is missing or invalid", "sealed-resource-invalid"),
+    ("bundle format is ambiguous", "ambiguous-bundle-format"),
+)
+
+
+def _classify_failure_codes(label: str, stdout: bytes, stderr: bytes) -> list[str]:
+    """Return fixed allowlisted diagnostic tokens for a failed non-secret step."""
+    if label in SECRET_ARG_LABELS:
+        return []
+    haystack = (stderr + b"\n" + stdout).decode("utf-8", errors="replace").lower()
+    codes = {code for needle, code in SANITIZED_ERROR_PATTERNS if needle in haystack}
+    return sorted(codes)
 
 
 class SigningError(Exception):
@@ -86,9 +133,10 @@ class Cancelled(SigningError):
 class CommandFailure(SigningError):
     """Captured output stays private; only validated fields may enter a report."""
 
-    def __init__(self, label, code, stdout):
+    def __init__(self, label, code, stdout, diagnostic_codes=()):
         super().__init__(f"{label} failed (exit {code})")
         self.stdout = stdout
+        self.diagnostic_codes = tuple(diagnostic_codes)
 
 
 def digest(path: Path) -> str:
@@ -193,6 +241,25 @@ def validate_options(args) -> None:
         raise SigningError("DMG Python executable must be an executable regular file")
     if resolved_python.is_relative_to(args.app):
         raise SigningError("DMG Python executable cannot resolve inside the input app")
+
+    intermediate_cert = getattr(args, "intermediate_cert", None)
+    if intermediate_cert is not None:
+        intermediate_cert = Path(intermediate_cert)
+        if not intermediate_cert.is_absolute():
+            raise SigningError("Intermediate certificate must use an absolute path")
+        no_symlink_components(intermediate_cert)
+        norm_cert = Path(os.path.abspath(intermediate_cert))
+        if norm_cert.is_relative_to(args.app):
+            raise SigningError("Intermediate certificate cannot be inside the input app")
+        try:
+            cert_bytes = regular_file(norm_cert, MAX_CERT_BYTES)
+        except OSError:
+            raise SigningError("Intermediate certificate is missing or unreadable") from None
+        if not cert_bytes or cert_bytes[0] != 0x30:
+            raise SigningError("Intermediate certificate must be a non-empty DER X.509 file")
+        args.intermediate_cert = norm_cert
+    else:
+        args.intermediate_cert = None
     args.dmg_python = norm_python
 
 
@@ -323,7 +390,10 @@ class Commands:
                 remaining = max(0.1, timeout - (time.monotonic() - started))
                 event["exit_code"] = process.wait(timeout=remaining)
             if process.returncode:
-                raise CommandFailure(label, process.returncode, bytes(streams[process.stdout]))
+                codes = _classify_failure_codes(label, bytes(streams[process.stdout]), bytes(streams[process.stderr]))
+                if codes:
+                    event["diagnostic_codes"] = codes
+                raise CommandFailure(label, process.returncode, bytes(streams[process.stdout]), codes)
             event["status"] = "passed"
             return bytes(streams[process.stdout]), bytes(streams[process.stderr])
         except (OSError, subprocess.TimeoutExpired):
@@ -425,7 +495,7 @@ def notary_key_file(private: Path, key_bytes: bytes):
 
 
 @contextmanager
-def signing_keychain(command, private: Path, credentials: dict, report: dict):
+def signing_keychain(command, private: Path, credentials: dict, report: dict, intermediate_cert: Path | None = None):
     keychain = private / "signing.keychain-db"
     password = secrets.token_urlsafe(32)
     p12 = private / "identity.p12"
@@ -438,17 +508,43 @@ def signing_keychain(command, private: Path, credentials: dict, report: dict):
         raise SigningError("Invalid keychain search list") from None
     if any(not Path(path).is_absolute() for path in search_list):
         raise SigningError("Invalid keychain search list")
+    previous_default: str | None = None
+    try:
+        default_out, _ = command("read-default-keychain", ["/usr/bin/security", "default-keychain", "-d", "user"])
+    except CommandFailure:
+        default_out = b""
+    if default_out.strip():
+        try:
+            parsed_default = shlex.split(default_out.decode("utf-8"))
+        except (ValueError, UnicodeError):
+            raise SigningError("Invalid default keychain") from None
+        if len(parsed_default) != 1 or not Path(parsed_default[0]).is_absolute():
+            raise SigningError("Invalid default keychain")
+        previous_default = parsed_default[0]
     attempted = False
+    default_changed = False
     try:
         attempted = True  # Creation can mutate the list even if its reply is lost.
         command("create-signing-keychain", ["/usr/bin/security", "create-keychain", "-p", password, str(keychain)])
         command("configure-signing-keychain", ["/usr/bin/security", "set-keychain-settings", "-lut", "7200", str(keychain)])
         command("unlock-signing-keychain", ["/usr/bin/security", "unlock-keychain", "-p", password, str(keychain)])
         command("import-signing-identity", ["/usr/bin/security", "import", str(p12), "-k", str(keychain),
-                "-P", credentials[CREDENTIALS[1]], "-T", "/usr/bin/codesign", "-T", "/usr/bin/security"])
+                "-P", credentials[CREDENTIALS[1]], "-f", "pkcs12",
+                "-T", "/usr/bin/codesign", "-T", "/usr/bin/security"])
         _shred_secret_file(p12)
-        command("authorize-signing-key", ["/usr/bin/security", "set-key-partition-list", "-S", "apple-tool:,apple:",
-                "-s", "-k", password, str(keychain)])
+        if intermediate_cert is not None:
+            try:
+                command("import-intermediate-cert", ["/usr/bin/security", "import", str(intermediate_cert),
+                        "-k", str(keychain), "-t", "cert", "-T", "/usr/bin/codesign"])
+            except CommandFailure as error:
+                if error.diagnostic_codes != ("keychain-item-already-exists",):
+                    raise
+        command("authorize-signing-key", ["/usr/bin/security", "set-key-partition-list",
+                "-S", "apple-tool:,apple:,codesign:", "-s", "-k", password, str(keychain)])
+        active_list = [str(keychain), *(path for path in search_list if path != str(keychain))]
+        command("activate-signing-keychain", ["/usr/bin/security", "list-keychains", "-d", "user", "-s", *active_list])
+        default_changed = True
+        command("set-default-signing-keychain", ["/usr/bin/security", "default-keychain", "-d", "user", "-s", str(keychain)])
         yield keychain
     finally:
         # A second ordinary cancellation must not interrupt bounded cleanup.
@@ -457,6 +553,11 @@ def signing_keychain(command, private: Path, credentials: dict, report: dict):
         try:
             _shred_secret_file(p12)
             if attempted:
+                if default_changed and previous_default is not None:
+                    try:
+                        command("restore-default-keychain", ["/usr/bin/security", "default-keychain", "-d", "user", "-s", previous_default], 20)
+                    except SigningError:
+                        errors.append("restore-default-keychain")
                 try:
                     command("restore-keychain-search-list", ["/usr/bin/security", "list-keychains", "-d", "user", "-s", *search_list], 20)
                 except SigningError:
@@ -802,7 +903,7 @@ def sign(args, command_factory=Commands, environ=None, platform=None) -> dict:
             entitlements = private / "empty-entitlements.plist"
             entitlements.write_bytes(plistlib.dumps({}, fmt=plistlib.FMT_XML))
             entitlements.chmod(0o600)
-            with signing_keychain(command, private, credentials, report) as keychain:
+            with signing_keychain(command, private, credentials, report, intermediate_cert=args.intermediate_cert) as keychain:
                 identities, _ = command("verify-imported-identity", ["/usr/bin/security", "find-identity", "-v", "-p", "codesigning", str(keychain)])
                 matches = re.findall(r'\b([0-9A-Fa-f]{40}) "([^"\r\n]+)"', identities.decode("utf-8", errors="replace"))
                 if len(matches) != 1 or matches[0][0].upper() != args.identity.upper() or not (
@@ -973,6 +1074,8 @@ def main() -> int:
                         help="Absolute path to Python executable with pinned ds-store and mac-alias")
     parser.add_argument("--dmg-background", type=Path, default=DEFAULT_DMG_BACKGROUND,
                         help="Absolute path to combined 1x+2x Retina TIFF DMG background")
+    parser.add_argument("--intermediate-cert", type=Path, default=None,
+                        help="Optional absolute path to DER X.509 intermediate CA certificate (e.g. DeveloperIDG2CA.cer)")
     args = parser.parse_args()
     os.umask(0o077)
     try:

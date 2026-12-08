@@ -15,11 +15,15 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import unittest
 from unittest.mock import patch
 
 
 PROJECT = Path(__file__).resolve().parents[3]
+VERSION = tomllib.loads((PROJECT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
+TAG = f"v{VERSION}"
+OTHER_VERSION = "9.9.9" if VERSION != "9.9.9" else "9.9.8"
 MODULE = PROJECT / "scripts/release/identity.py"
 SPEC = importlib.util.spec_from_file_location("release_identity", MODULE)
 identity = importlib.util.module_from_spec(SPEC)
@@ -49,7 +53,7 @@ class Repository(unittest.TestCase):
         (self.repo / "ordinary.txt").write_text("original source\n")
         (self.repo / ".gitignore").write_text("build/\n")
         self.commit = self.save("Fixture source")
-        self.git("tag", "v0.1.0")
+        self.git("tag", TAG)
 
     def git(self, *args):
         return subprocess.run(
@@ -63,13 +67,13 @@ class Repository(unittest.TestCase):
         return self.git("rev-parse", "HEAD")
 
     def verify(self, **kwargs):
-        args = dict(tag="v0.1.0", version="0.1.0", commit=self.commit, platforms=[LINUX])
+        args = dict(tag=TAG, version=VERSION, commit=self.commit, platforms=[LINUX])
         args.update(kwargs)
         return identity.verify_release_identity(self.repo, **args)
 
     def retag(self):
         self.commit = self.save("Changed fixture")
-        self.git("tag", "--force", "v0.1.0")
+        self.git("tag", "--force", TAG)
 
     def replace(self, path, old, new):
         file = self.repo / path
@@ -80,10 +84,10 @@ class Repository(unittest.TestCase):
     def test_lightweight_identity_checks_actual_project_manifests_and_preserves_source(self):
         before = {
             name: (self.repo / ".git" / name).read_bytes()
-            for name in ("HEAD", "index", "config", "refs/tags/v0.1.0")
+            for name in ("HEAD", "index", "config", f"refs/tags/{TAG}")
         }
         verified = self.verify()
-        self.assertEqual((verified.version, verified.commit, verified.tag_object), ("0.1.0", self.commit, self.commit))
+        self.assertEqual((verified.version, verified.commit, verified.tag_object), (VERSION, self.commit, self.commit))
         self.assertEqual(verified.platforms, (LINUX,))
         self.assertEqual(verified.cargo_lock_sha256, hashlib.sha256((self.repo / "Cargo.lock").read_bytes()).hexdigest())
         with self.assertRaises(FrozenInstanceError):
@@ -93,38 +97,38 @@ class Repository(unittest.TestCase):
         self.assertFalse((self.repo / ".git/index.lock").exists())
 
     def test_annotated_tag_pins_both_tag_object_and_peeled_commit(self):
-        self.git("tag", "--force", "-a", "v0.1.0", "-m", "Reviewed release tag")
+        self.git("tag", "--force", "-a", TAG, "-m", "Reviewed release tag")
         result = self.verify(platforms=[LINUX, MACOS])
         self.assertNotEqual(result.tag_object, result.commit)
-        self.assertEqual(result.tag_object, self.git("rev-parse", "refs/tags/v0.1.0"))
+        self.assertEqual(result.tag_object, self.git("rev-parse", f"refs/tags/{TAG}"))
         self.assertEqual(result, self.verify(platforms=[MACOS, LINUX], expected_tag_object=result.tag_object))
 
     def test_version_tag_without_prefix_is_explicitly_supported(self):
-        self.git("tag", "0.1.0")
-        self.assertEqual(self.verify(tag="0.1.0").tag, "0.1.0")
+        self.git("tag", VERSION)
+        self.assertEqual(self.verify(tag=VERSION).tag, VERSION)
 
     def test_branch_with_same_name_does_not_substitute_for_missing_tag(self):
-        self.git("tag", "--delete", "v0.1.0")
-        self.git("branch", "v0.1.0")
+        self.git("tag", "--delete", TAG)
+        self.git("branch", TAG)
         with self.assertRaises(identity.IdentityError):
             self.verify()
 
     def test_tag_moved_to_another_commit_is_refused(self):
         (self.repo / "ordinary.txt").write_text("next source\n")
         next_commit = self.save("Next commit")
-        self.git("tag", "--force", "v0.1.0", next_commit)
+        self.git("tag", "--force", TAG, next_commit)
         with self.assertRaisesRegex(identity.IdentityError, "peel"):
             self.verify()
 
     def test_annotated_tag_rewritten_at_same_commit_is_refused_when_pinned(self):
-        self.git("tag", "--force", "-a", "v0.1.0", "-m", "First annotation")
+        self.git("tag", "--force", "-a", TAG, "-m", "First annotation")
         prior = self.verify()
-        self.git("tag", "--force", "-a", "v0.1.0", "-m", "Different annotation")
+        self.git("tag", "--force", "-a", TAG, "-m", "Different annotation")
         with self.assertRaisesRegex(identity.IdentityError, "tag object changed"):
             self.verify(expected_tag_object=prior.tag_object)
 
     def test_tag_to_a_tree_is_not_a_release_commit(self):
-        self.git("tag", "--force", "v0.1.0", self.git("rev-parse", "HEAD^{tree}"))
+        self.git("tag", "--force", TAG, self.git("rev-parse", "HEAD^{tree}"))
         with self.assertRaises(identity.IdentityError):
             self.verify()
 
@@ -206,7 +210,7 @@ class Repository(unittest.TestCase):
         for flag in ("--assume-unchanged", "--skip-worktree"):
             with self.subTest(flag=flag):
                 self.git("update-index", flag, "Cargo.toml")
-                self.replace("Cargo.toml", 'version = "0.1.0"', 'version = "0.2.0"')
+                self.replace("Cargo.toml", f'version = "{VERSION}"', f'version = "{OTHER_VERSION}"')
                 with self.assertRaisesRegex(identity.IdentityError, "sparse/assumed"):
                     self.verify()
                 self.git("update-index", "--no-assume-unchanged", "Cargo.toml")
@@ -231,9 +235,9 @@ class Repository(unittest.TestCase):
             self.verify()
 
     def test_matching_literal_app_and_inherited_core_versions_are_supported(self):
-        self.replace("crates/app/Cargo.toml", "version.workspace = true", 'version = "0.1.0"')
+        self.replace("crates/app/Cargo.toml", "version.workspace = true", f'version = "{VERSION}"')
         self.retag()
-        self.assertEqual(self.verify().version, "0.1.0")
+        self.assertEqual(self.verify().version, VERSION)
 
     def test_false_or_malformed_version_inheritance_is_refused(self):
         for value in ("false", "1", '"true"'):
@@ -246,8 +250,8 @@ class Repository(unittest.TestCase):
                     self.verify()
 
     def test_missing_and_stale_workspace_lock_versions_are_refused(self):
-        self.replace("Cargo.lock", 'name = "gitturtle-core"\nversion = "0.1.0"',
-                     'name = "gitturtle-core"\nversion = "0.2.0"')
+        self.replace("Cargo.lock", f'name = "gitturtle-core"\nversion = "{VERSION}"',
+                     f'name = "gitturtle-core"\nversion = "{OTHER_VERSION}"')
         self.retag()
         with self.assertRaisesRegex(identity.IdentityError, "Cargo.lock"):
             self.verify()
@@ -286,9 +290,11 @@ class Repository(unittest.TestCase):
             self.verify()
 
     def test_linux_prerelease_is_exact_and_macos_mapping_remains_explicit(self):
-        version = "0.1.0-rc.1+test.5"
-        for name in ("Cargo.toml", "Cargo.lock"):
-            self.replace(name, '"0.1.0"', f'"{version}"')
+        version = f"{VERSION}-rc.1+test.5"
+        self.replace("Cargo.toml", f'version = "{VERSION}"', f'version = "{version}"')
+        for package in identity.MEMBERS.values():
+            self.replace("Cargo.lock", f'name = "{package}"\nversion = "{VERSION}"',
+                         f'name = "{package}"\nversion = "{version}"')
         self.commit = self.save("Prerelease fixture")
         self.git("tag", "v" + version)
         self.assertEqual(self.verify(tag="v" + version, version=version).version, version)
@@ -313,7 +319,7 @@ class Repository(unittest.TestCase):
         self.git("-c", "core.fsmonitor=false", "add", "--", ".gitattributes")
         self.git("-c", "core.fsmonitor=false", "commit", "--quiet", "-m", "Fixture filter config")
         self.commit = self.git("rev-parse", "HEAD")
-        self.git("tag", "--force", "v0.1.0")
+        self.git("tag", "--force", TAG)
         sentinel.unlink(missing_ok=True)
         (self.repo / "ordinary.txt").write_text("changed input\n")
         with self.assertRaisesRegex(identity.IdentityError, "dirty"):
@@ -324,14 +330,14 @@ class Repository(unittest.TestCase):
         original = identity._versions
         def changed(*args):
             result = original(*args)
-            self.git("tag", "--force", "-a", "v0.1.0", "-m", "Changed during preflight")
+            self.git("tag", "--force", "-a", TAG, "-m", "Changed during preflight")
             return result
         with patch.object(identity, "_versions", side_effect=changed):
             with self.assertRaisesRegex(identity.IdentityError, "changed during preflight"):
                 self.verify()
 
     def test_cli_outputs_identity_only_after_all_declared_platforms_match(self):
-        args = ["--repo", str(self.repo), "--tag", "v0.1.0", "--version", "0.1.0",
+        args = ["--repo", str(self.repo), "--tag", TAG, "--version", VERSION,
                 "--commit", self.commit, "--platform", LINUX]
         output, error = io.StringIO(), io.StringIO()
         with redirect_stdout(output), redirect_stderr(error):
@@ -351,7 +357,7 @@ class Repository(unittest.TestCase):
         self.assertEqual(self.verify(platforms=[LINUX, MACOS, LINUX_ARM]).platforms, (MACOS, LINUX_ARM, LINUX))
 
     def test_cli_requires_both_linux_archives_once_both_are_declared(self):
-        args = ["--repo", str(self.repo), "--tag", "v0.1.0", "--version", "0.1.0", "--commit", self.commit,
+        args = ["--repo", str(self.repo), "--tag", TAG, "--version", VERSION, "--commit", self.commit,
                 "--platform", LINUX, "--platform", LINUX_ARM]
         for available, status, refusal in (
                 ([LINUX, LINUX_ARM], 0, ""),
