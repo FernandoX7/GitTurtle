@@ -826,8 +826,11 @@ impl SerialExecutor {
         };
         let activity_guard = self.activity.acquire();
         let tracked: Operation = Box::new(move |admission| {
-            let _write_guard = write_guard;
+            // Drop the write gate guard before `_activity_guard` wakes
+            // `wait_idle_within()` so an idle executor never leaves a stale
+            // `pending_writes()` count on another thread.
             let _activity_guard = activity_guard;
+            let _write_guard = write_guard;
             job(admission);
         });
         if let Err(error) = self.sender.try_send(tracked) {
@@ -1497,5 +1500,16 @@ mod tests {
         release_tx.send(()).unwrap();
         assert!(write_exec.wait_idle_within(test_wait()));
         assert_eq!(gate.pending_writes(), 0);
+    }
+
+    #[test]
+    fn write_gate_guard_drops_before_executor_becomes_idle() {
+        let gate = UpdateShutdownGate::isolated_for_test();
+        let write_exec = SerialExecutor::new_write_with_gate("test-drop-order", Arc::clone(&gate));
+        for _ in 0..200 {
+            let _rx = write_exec.submit(|| Ok(()));
+            assert!(write_exec.wait_idle_within(test_wait()));
+            assert_eq!(gate.pending_writes(), 0);
+        }
     }
 }
