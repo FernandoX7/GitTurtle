@@ -42,7 +42,8 @@ pub use keys::{
     APPLICATION_ID, CHANNEL_STABLE, DEFAULT_CHECK_INTERVAL_SECS, GITHUB_RELEASES_URL, KeyNum,
     KeyRing, LINUX_MANIFEST_SIG_URL, LINUX_MANIFEST_URL, MACOS_FEED_URL,
     MACOS_RELEASE_NOTES_BASE_URL, MIN_CHECK_INTERVAL_SECS, ParsedSignature, SPARKLE_PUBLIC_ED_KEY,
-    TRUSTED_PUBLIC_KEYS, TrustedKey, VerifiedStream, WEBSITE_URL, verify_bytes_with_comment,
+    TRUSTED_PUBLIC_KEYS, TrustedKey, VerifiedStream, WEBSITE_URL, validate_sparkle_public_ed_key,
+    verify_bytes_with_comment,
 };
 pub use manifest::{
     LINUX_TARGET_AARCH64, LINUX_TARGET_X86_64, LinuxManifest, SUPPORTED_LINUX_TARGETS, TargetAsset,

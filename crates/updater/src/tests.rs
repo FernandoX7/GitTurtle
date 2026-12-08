@@ -22,7 +22,8 @@ use crate::install::{
 use crate::keys::{
     APPLICATION_ID, CHANNEL_STABLE, KeyRing, LINUX_MANIFEST_SIG_URL, LINUX_MANIFEST_URL,
     MACOS_FEED_URL, MACOS_RELEASE_NOTES_BASE_URL, ParsedSignature, SPARKLE_PUBLIC_ED_KEY,
-    TRUSTED_PUBLIC_KEYS, VerifiedStream, encode_b64, encode_hex_lower, verify_bytes_with_comment,
+    TRUSTED_PUBLIC_KEYS, VerifiedStream, encode_b64, encode_hex_lower,
+    validate_sparkle_public_ed_key, verify_bytes_with_comment,
 };
 use crate::manifest::{
     LINUX_TARGET_AARCH64, LINUX_TARGET_X86_64, expected_linux_archive_name,
@@ -431,6 +432,16 @@ fn compiled_constants_match_updater_config_json_verbatim() {
         macos["sparkle_public_ed_key"].as_str(),
         Some(SPARKLE_PUBLIC_ED_KEY)
     );
+    assert!(validate_sparkle_public_ed_key(SPARKLE_PUBLIC_ED_KEY).is_ok());
+    assert!(validate_sparkle_public_ed_key("").is_err());
+    assert!(
+        validate_sparkle_public_ed_key("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").is_err()
+    );
+    assert!(validate_sparkle_public_ed_key(&format!(" {SPARKLE_PUBLIC_ED_KEY}")).is_err());
+    assert!(
+        validate_sparkle_public_ed_key("ldamx0FsY3OaZxMIaKDoR5En/svdTGeh222pGGECpxN=").is_err()
+    );
+    assert!(validate_sparkle_public_ed_key("AAAA").is_err());
 
     let linux = root["linux"].as_object().unwrap();
     assert_eq!(linux["manifest_url"].as_str(), Some(LINUX_MANIFEST_URL));

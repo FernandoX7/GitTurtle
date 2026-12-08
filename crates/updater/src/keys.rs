@@ -46,6 +46,21 @@ pub const SPARKLE_PUBLIC_ED_KEY: &str = "ldamx0FsY3OaZxMIaKDoR5En/svdTGeh222pGGE
 pub const TRUSTED_PUBLIC_KEYS: &[&str] =
     &["RWTaFxgwAEGYkYEEQeDZvo3JUbRt+OiARkLojOx/31a40fmyQ6UXWZmK"];
 
+/// Validates a canonical base64-encoded 32-byte non-zero Sparkle Ed25519 public key.
+pub fn validate_sparkle_public_ed_key(encoded: &str) -> Result<[u8; 32], UpdaterError> {
+    let raw = decode_canonical_b64(encoded, 32).ok_or(UpdaterError::InvalidKeyRing(
+        "malformed or non-canonical Sparkle Ed25519 public key",
+    ))?;
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&raw);
+    if key == [0u8; 32] {
+        return Err(UpdaterError::InvalidKeyRing(
+            "Sparkle Ed25519 public key is all zeros",
+        ));
+    }
+    Ok(key)
+}
+
 /// Raw 8-byte minisign key identifier (`raw[2..10]`).
 pub type KeyNum = [u8; 8];
 
