@@ -2,11 +2,14 @@
 
 ## Tagged release workflow
 
-**Status: source preparation and local simulated tests.** No release, protected
-environment, signing credential or published download is established by these
-files. The coordinator's [C4 checkpoint](development/commit-inspector-and-ci.md#c4--release-rehearsal-and-macos-distribution)
-remains open. The user will verify macOS separately. Complete C0 license notices
-are mandatory for every public binary, including temporary Actions artifacts.
+**Status: live for Apple Silicon macOS (`v0.1.4`, run `48351547209`); Linux release next.**
+Protected GitHub environments (`gitturtle-macos-signing`, `gitturtle-sparkle-signing`,
+`gitturtle-linux-signing`, and `gitturtle-release`) and active `v*` tag protection
+are configured; the coordinator's [C4 checkpoint](development/commit-inspector-and-ci.md#c4--release-rehearsal-and-macos-distribution)
+is completed for Apple Silicon macOS ([December 2026 validation log](validation/2026-12.md)),
+while Linux public release publication follows separately after Linux updater
+verification. Complete C0 license notices are mandatory for every public binary,
+including temporary Actions artifacts.
 
 [`release.yml`](../.github/workflows/release.yml) is an explicitly dispatched
 workflow. Ordinary PR, main and tag pushes cannot publish. It supports exactly
@@ -191,15 +194,15 @@ new complete reviewed run. Build timestamps/signing may change asset bytes, so a
 fresh run never establishes an identical publication retry merely by sharing a
 version number.
 
-### Owner `v0.1.0` launch runbook (held pending owner approval)
+### Public macOS `v0.1.4` release record & Linux launch runbook
 
-All repository-side prerequisites for `v0.1.0` are prepared on `main` (complete C0 notices across all declared targets, CycloneDX 1.5 SBOM + SLSA provenance in `release.yml`, canonical GitHub Releases URL allowlist in `website/check.py`, automated `website/visual_qa.py`, and Linux tarball / AUR / `.deb` / Flatpak recipes). Remaining actions are strictly owner-driven and intentionally unexecuted:
+**macOS release completed (2026-12-09):** Protected GitHub environment `gitturtle-release` (`id: 29965987291`, `main`-only, reviewer `FernandoX7`) and active tag protection ruleset `Release tag protection (v*)` (`id: 29002577`, deletion and non-fast-forward disabled) are live alongside `gitturtle-macos-signing` (`id: 29639935458`), `gitturtle-sparkle-signing` (`id: 29782073804`), and `gitturtle-linux-signing` (`id: 29782135088`). GitTurtle **`v0.1.4`** (`cb04839e3fbaa546908393b24fbdde118a3662f2`, `tag_object: 4ee03ee1bc7f77f933698976fc798e465163f439`, `build_number: 5`, `Quality` run `48335013795`) was built, Developer ID signed, dual-notarized, Sparkle EdDSA signed, assembled, published to [GitHub Releases](https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.4), and attested with Sigstore SLSA v1 provenance via `release.yml` run `48351547209` (`approval_sha256: 776a5d2dd19b292290119981c0aab871c5b04f64da83e124e7182675ae99999d`; assembly manifest `6bb3eb4cb0c9bccb6ddab2cb3a1edf02fc5c57024ffb3e414ac021173c81aa98`). Pre-launch annotated tags `v0.1.0`–`v0.1.3` remain immutable and unpublished (zero GitHub Releases) from hosted CI hardening passes (PRs `#272`–`#276`). All activation variables (`GITTURTLE_*_CONTEXT`) were cleared immediately after each gate. Full verification evidence (notary IDs, `SHA256SUMS`, SLSA verification, quarantined Gatekeeper, and Sparkle feed checks) is recorded in [docs/validation/2026-12.md](validation/2026-12.md).
 
-1. **Physical desktop QA:** Complete the deferred macOS (Apple Silicon, VoiceOver, Gatekeeper), Omarchy/Hyprland, and Ubuntu 24.04 GNOME desktop checks listed in [STATE.md](development/STATE.md).
-2. **Governance & signing choice:** Decide between a Linux-first `v0.1.0` (`platforms: linux`) or a Developer ID notarized macOS release (`gitturtle-macos-signing` environment + secrets + `GITTURTLE_SIGNING_CONTEXT`). Create the protected `gitturtle-release` GitHub environment with required reviewer approval and a `v*` tag protection ruleset.
-3. **Tag, rehearse, and publish:** Create signed/annotated tag `v0.1.0` on a green `main` Quality run, run `release.yml` with `publish: false` first to verify hashes/SBOM/install/rollback, then run `release.yml` with `publish: true` and approve `gitturtle-release`.
-4. **AUR & website launch:** Populate `packaging/aur/gitturtle-bin/{PKGBUILD,.SRCINFO}` from the live `v0.1.0` assets, validate with `packaging/aur/test-local.sh`, and push to AUR; switch `website/public/index.html`, `website/guides/reference/{releases,install}.html`, and `website/guides/reference/install/*.html` to verified `v0.1.0` links, run `website/build_guides.py`, `website/check.py --write-sitemap`, `website/visual_qa.py`, deploy via Wrangler Direct Upload, and verify with `website/smoke.py`.
-5. **Phase 5 prerequisite (before public `v0.1.0`):** In-app auto-updating is **accepted** ([ADR 0005](decisions/0005-in-app-auto-updater.md), [updater.md](updater.md)) and must be implemented and verified end-to-end on Apple Silicon macOS (Sparkle `2.10.1`) and Linux (`crates/updater`) satisfying all five invariants in [security-review.md](development/security-review.md#auto-update-security-invariants) **before** executing steps 3–4 above.
+**Remaining Linux release actions (owner-driven):**
+
+1. **Phase 5 Slice 5 — Linux live updater rehearsal:** Complete disposable-key minisign upgrade (`~/.local/bin/gitturtle` swap, `single_instance` relaunch, rollback, dual-key rotation, and AUR/`.deb`/Flatpak package-manager deference) and physical Ubuntu 24.04 GNOME desktop checks listed in [STATE.md](development/STATE.md).
+2. **Tag, assemble, and publish Linux release:** Cut the next immutable `v*` tag on a green `main` `Quality` run, run `release.yml` with `linux` (or `linux,macos`) and `sign_updates: true`, verify `linux.json` + `linux.json.minisig` + `.tar.gz.minisig` + SBOM + install/rollback locally, and approve `gitturtle-release`.
+3. **AUR & website Linux update:** Populate `packaging/aur/gitturtle-bin/{PKGBUILD,.SRCINFO}` from the live Linux release assets, validate with `packaging/aur/test-local.sh`, push to AUR, deploy `website/public/updates/linux.json{,.minisig}`, and update the Linux website install/release guides via `website/build_guides.py`, `website/check.py --write-sitemap`, `website/visual_qa.py`, Wrangler Direct Upload, and `website/smoke.py`.
 
 ### Release contents and signing provenance
 
@@ -300,18 +303,16 @@ Fixtures exercise real local archive/hash/manifest validation with fabricated
 binary headers, an in-memory GitHub service and explicitly simulated Apple
 commands. They cover exact-source checks, selected platforms, complete notices,
 unsafe paths, digest failures, changed certificates, final signing transforms,
-collisions and uncertain publication. They do not establish hosted workflow
-success, downloadable assets, Apple notarization or native launch. Primary
-GitHub references were checked on 2026-09-15; hosted C4 rehearsal remains required.
+collisions and uncertain publication. Local fixture tests do not by themselves
+establish hosted workflow success, downloadable assets, Apple notarization, or
+native launch; hosted Apple Silicon macOS C4 evidence is recorded separately in
+[docs/validation/2026-12.md](validation/2026-12.md), while hosted Linux release
+publication remains pending.
 
 
 ## macOS Developer ID signing component
 
-**Status:** source preparation only. The local tests simulate Apple tools and
-service responses. They do not establish Developer ID signing, notarization,
-Gatekeeper acceptance, a downloaded package, or native launch. The initiative's
-[C4 checkpoint](development/commit-inspector-and-ci.md#c4--release-rehearsal-and-macos-distribution)
-remains open; macOS verification is assigned to the user.
+**Status:** live-verified on hosted macOS 26 CI through public release **`v0.1.4`** (`release.yml` run `48351547209`, dual Apple notarization `Accepted` with `0` errors/`0` warnings, quarantined Gatekeeper and isolated launch verified in [docs/validation/2026-12.md](validation/2026-12.md)). The local unit tests below simulate Apple tools and service responses for fast offline regression coverage; real Apple signing, notarization, and downloaded Gatekeeper evidence comes from the hosted release record.
 
 [`scripts/release/sign-macos.py`](../scripts/release/sign-macos.py) owns the
 credential lifetime and the transformation of one trusted app into **both**
@@ -587,8 +588,7 @@ user's installed app/state. On macOS 14 and later, `syspolicy_check distribution
 is useful additional preflight; command-line assessment alone does not establish
 the user flow. Follow [Apple DTS's distribution test procedure](https://developer.apple.com/forums/thread/130560)
 and the [GitTurtle macOS package procedure](../.agents/skills/gitturtle-native-qa/references/macos-package.md).
-Real signature/Gatekeeper/launch evidence remains pending until the user supplies
-it; a successful mocked service response cannot close C4.
+Clean-Mac offline download/launch checks remain a separate owner pass; macOS `v0.1.4` live signed, notarized, SLSA-attested, and quarantined Gatekeeper evidence is recorded in [docs/validation/2026-12.md](validation/2026-12.md).
 
 ### Source validation
 

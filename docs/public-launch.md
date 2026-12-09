@@ -1,8 +1,10 @@
 # Public launch checklist
 
-The owner made the repository public on September 14, 2026. No binary release
-has been published. This record separates source publication and repository
-settings from the remaining requirements for a public binary release.
+The owner made the repository public on September 14, 2026, and published the
+first official Apple Silicon macOS binary release (`v0.1.4`) on December 9,
+2026. Public Linux binaries and AUR publication remain separate next steps. This
+record tracks source publication, repository settings, completed macOS release
+checks, and remaining Linux/desktop release requirements.
 
 ## Source publication and repository settings
 
@@ -83,17 +85,21 @@ The [retirement record](ci-codeql.md) documents the exact GitHub changes and the
 rollback procedure. Historical launch observations below describe the checks in
 use at the time; they do not imply that CodeQL is currently enabled.
 
-## Current source-preview preparation
+## Current release status (macOS `v0.1.4` live; Linux next)
 
-The November 2026 release-readiness work landed on `main` across PRs #241–#249 and the final release-readiness pass: write-safe close/quit guards, safe `objc2` PDFKit bindings, architectural invariant & vendor patch audits, free-tier CI scheduling & SLSA/SBOM release assembly, runtime performance and large-repo scalability, pure headless domain crates (`gitturtle-theme`, `gitturtle-diff-model`, `gitturtle-github`, `gitturtle-prefs`) with `proptest`/`cargo-fuzz` targets, everyday Git & GitHub collaboration workflows, macOS native desktop craft, Omarchy & Linux desktop craft (dynamic `libdav1d.so.7` loading, seccomp 3D helpers, GPU recovery, `.deb`/Flatpak packaging recipes), automated website visual QA, and opt-in Linux headless / macOS QA helpers. No public binary release, tag, or AUR publication has been executed; those remain explicitly held for owner approval.
+On **December 9, 2026**, GitTurtle published its first official public macOS binary release — **`v0.1.4`** (`cb04839e3fbaa546908393b24fbdde118a3662f2`, build `5`, `release.yml` run `48351547209`) for Apple Silicon macOS 12+ on [GitHub Releases](https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.4) — with CloakShell Developer ID signing, dual Apple notarization (`Accepted`, `0` errors/`0` warnings), stapled `ULFO` `.dmg` + `.zip`, CycloneDX 1.5 SBOM, Sigstore SLSA v1 build provenance, signed Sparkle EdDSA update feed (`website/public/updates/macos/`), and live downloaded Gatekeeper/launch verification ([December 2026 validation log](validation/2026-12.md)). Public Linux binary releases, Linux in-app updates, and AUR/`.deb`/Flatpak publication follow separately after Linux Slice 5 updater verification.
+
+Historical November 2026 readiness note: release-readiness work landed on `main` across PRs `#241`–`#249`, followed by Phase 5 auto-updater slices (`#266`–`#270`) and hosted release hardening (`#272`–`#276`).
 
 Historical September 14, 2026 baseline note: the [draft preview notes](preview-release-notes.md), [refresh validation](benchmarks/2026-09-14-refresh-reliability.md), and [native investigation](benchmarks/2026-09-14-native-preview.md) record the initial source-preview verification (`417b5e8` / merge `483782d`); subsequent CI runs are recorded in [docs/ci.md](ci.md).
 
 The [website](../website/README.md) lives separately in `website/public/` and
 requires no native build or package-manager installation. It presents real app
-screenshots and source-build guidance, with no binary Download button. Its
-README records screenshot provenance, automated static/visual QA checks,
-completed browser checks, remaining checks, and the Cloudflare Pages deployment.
+screenshots, direct `v0.1.4` notarized macOS downloads and checksum verification,
+signed Sparkle update feeds under `website/public/updates/macos/`, and Linux
+source-build guidance. Its README records screenshot provenance, automated
+static/visual QA checks, completed browser checks, remaining checks, and the
+Cloudflare Pages deployment.
 
 Website publication was separately approved and completed:
 
@@ -131,18 +137,23 @@ instructions. Website publication does not clear or authorize a binary release.
   build (GitHub Releases is the release channel), and macOS archives stay held
   until macOS distribution and signing are decided (`HOSTED_UPLOAD_PLATFORMS` in
   `scripts/ci/packages.py`; [CI package downloads](ci-artifacts.md#license-boundary-and-availability)).
-- [ ] Build and test the exact release source/target, record the executable and
-  archive hashes, and include the generated licenses and any required sources.
-  Establish the source identity separately when using `--no-build`. Compare
-  the executable's `--build-info` output with the package metadata, retain
-  the previous installation, and record an installation/rollback check using
-  the packaged payload. Wait for active Git operations to finish before
-  replacing a local installation.
-- [ ] Complete the relevant real macOS and Ubuntu 24.04 x86-64 desktop checks,
-  including native menus, shortcut help, picker, window controls, and scaling.
+- [x] **Apple Silicon macOS (`v0.1.4`):** Built and tested exact release source
+  `cb04839e3fbaa546908393b24fbdde118a3662f2` (`Quality` `48335013795`, `release.yml`
+  `48351547209`), recorded executable/archive SHA-256 hashes, complete license
+  notices, `--build-info` parity, dual Apple notarization, SLSA provenance,
+  Sparkle EdDSA feed, and quarantined Gatekeeper + isolated launch checks
+  ([December 2026 log](validation/2026-12.md)). **Linux public release:**
+  remains open pending Linux Slice 5 updater rehearsal and Linux archive
+  publication.
+- [ ] Complete remaining physical desktop checks: Ubuntu 24.04 x86-64 GNOME
+  desktop pass, clean-Mac offline download/launch check, and live VoiceOver /
+  Orca speech-synthesis passes (macOS Apple Silicon native QA, custom `.dmg`,
+  and Sparkle updater passes are recorded in [validation/2026-12.md](validation/2026-12.md)).
   Do not describe an ad-hoc-signed local macOS bundle as notarized, or a local
   Linux archive as an officially published/downloadable release.
-- [ ] Obtain separate owner approval to publish binaries or release notes.
+- [x] Obtain separate owner approval to publish macOS `v0.1.4` binaries, signed
+  Sparkle feed, and release notes (Linux binary / AUR publication remains held
+  for separate owner approval).
 
 ## September 14, 2026 audit record
 

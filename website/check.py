@@ -393,6 +393,7 @@ def check_headers(public):
     Actual response status, routing and effective headers belong to smoke.py.
     """
     rules = {}
+    detached = {}
     current = None
     errors = []
     for number, line in enumerate((public / "_headers").read_text().splitlines(), 1):
@@ -403,7 +404,15 @@ def check_headers(public):
             if not current.startswith("/") or current in rules:
                 errors.append(f"_headers:{number}: expected a unique local path rule")
             rules[current] = {}
-        elif current is None or ":" not in line:
+            detached[current] = set()
+        elif current is None:
+            errors.append(f"_headers:{number}: header must follow a path rule")
+        elif line.strip().startswith("!"):
+            header = line.strip()[1:].strip().lower()
+            if not re.fullmatch(r"[a-z0-9-]+", header) or header in detached[current]:
+                errors.append(f"_headers:{number}: invalid or duplicate detach directive")
+            detached[current].add(header)
+        elif ":" not in line:
             errors.append(f"_headers:{number}: header must follow a path rule")
         else:
             name, value = line.strip().split(":", 1)
