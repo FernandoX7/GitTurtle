@@ -103,11 +103,29 @@ class PackageDebTests(unittest.TestCase):
                 control = (staged / "DEBIAN/control").read_text(encoding="utf-8")
                 self.assertIn(f"Architecture: {deb_arch}\n", control)
                 self.assertIn("Version: 0.1.0\n", control)
+                self.assertIn("Homepage: https://gitturtle.com\n", control)
                 depends_line = next(line for line in control.splitlines() if line.startswith("Depends:"))
                 recommends_line = next(line for line in control.splitlines() if line.startswith("Recommends:"))
+                self.assertIn("libc6 (>= 2.39)", depends_line)
                 self.assertNotIn("libdav1d", depends_line)
                 self.assertIn("libdav1d7", recommends_line)
                 self.assertNotIn("libdav1d8", recommends_line)
+                for recommended in (
+                    "curl",
+                    "mesa-vulkan-drivers",
+                    "libwayland-cursor0",
+                    "gnome-keyring | kwallet6 | keepassxc",
+                ):
+                    self.assertIn(recommended, recommends_line)
+                self.assertNotIn("org.freedesktop.secrets", control)
+
+                metainfo_dest = staged / f"usr/share/metainfo/{APP_ID}.metainfo.xml"
+                self.assertTrue(metainfo_dest.is_file())
+                self.assertEqual(stat.S_IMODE(metainfo_dest.stat().st_mode), 0o644)
+                self.assertEqual(
+                    metainfo_dest.read_bytes(),
+                    (ROOT / f"packaging/flatpak/{APP_ID}.metainfo.xml").read_bytes(),
+                )
 
                 desktop = (staged / f"usr/share/applications/{APP_ID}.desktop").read_text(encoding="utf-8")
                 self.assertIn("SingleMainWindow=true\n", desktop)
