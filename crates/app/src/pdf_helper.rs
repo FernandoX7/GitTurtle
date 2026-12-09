@@ -279,7 +279,7 @@ fn close_inherited() -> Result<(), i32> {
     if unsafe { libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 0u32) } == 0 {
         return Ok(());
     }
-    if io::Error::last_os_error().raw_os_error() != Some(libc::ENOSYS) {
+    if !should_fallback_from_close_range(io::Error::last_os_error().raw_os_error()) {
         return Err(exit::SETUP);
     }
     let listed: Vec<libc::c_int> = std::fs::read_dir("/proc/self/fd")
@@ -292,6 +292,13 @@ fn close_inherited() -> Result<(), i32> {
         unsafe { libc::close(fd) };
     }
     Ok(())
+}
+
+/// Returns whether a failed `SYS_close_range` should fall back to scanning
+/// `/proc/self/fd` (older kernels return `ENOSYS`; container/Flatpak seccomp
+/// profiles often deny `close_range` with `EPERM`).
+fn should_fallback_from_close_range(raw_errno: Option<i32>) -> bool {
+    matches!(raw_errno, Some(libc::ENOSYS | libc::EPERM))
 }
 
 /// (g) Lowers `resource` to `soft` and `hard`, keeping a lower current value.
@@ -1359,5 +1366,19 @@ fn classify_search(outcome: Outcome) -> Result<gitturtle_preview::PdfSearchReply
         Ok(Ok(found)) => Ok(found),
         Ok(Err(kind)) => Err(Failure::Document { kind, page: 0 }),
         Err(_) => Err(Failure::Unreadable),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_fallback_from_close_range;
+
+    #[test]
+    fn close_range_falls_back_on_enosys_and_eperm_only() {
+        assert!(should_fallback_from_close_range(Some(libc::ENOSYS)));
+        assert!(should_fallback_from_close_range(Some(libc::EPERM)));
+        assert!(!should_fallback_from_close_range(Some(libc::EINVAL)));
+        assert!(!should_fallback_from_close_range(Some(libc::EBADF)));
+        assert!(!should_fallback_from_close_range(None));
     }
 }

@@ -686,17 +686,37 @@ impl UpdateReviewBody {
                 .store_path
                 .as_ref()
                 .map(|path| format!("File: {}", sanitize_text(&path.display().to_string())));
-            let spoken: SharedString = match &path_line {
-                Some(line) => {
-                    format!("Updater state file could not be read. {clean_corrupt}. {line}").into()
-                }
-                None => format!("Updater state file could not be read. {clean_corrupt}").into(),
+            let reset_error_line = snap
+                .reset_error
+                .as_ref()
+                .map(|err| format!("Reset failed: {}", sanitize_text(err)));
+            let mut spoken_parts = vec![
+                "Updater state file could not be read.".to_owned(),
+                format!("{clean_corrupt}."),
+            ];
+            if let Some(line) = &path_line {
+                spoken_parts.push(line.clone());
+            }
+            if let Some(err_line) = &reset_error_line {
+                spoken_parts.push(err_line.clone());
+            }
+            let spoken: SharedString = spoken_parts.join(" ").into();
+            let reset_in_flight = snap.reset_in_flight;
+            let reset_label = if reset_in_flight {
+                "Resetting…"
+            } else {
+                "Reset Updater State"
             };
             let reset_handle = self.body.focus("update-reset-store", cx);
-            let reset_btn = button("update-reset-store", "Reset Updater State", "", false)
+            let reset_btn = button("update-reset-store", reset_label, "", false)
                 .primary()
+                .disabled(reset_in_flight)
                 .debug_selector(|| "update-reset-store".into())
-                .on_click(|_, _, cx| AppUpdater::reset_corrupt_store(cx));
+                .on_click(move |_, _, cx| {
+                    if !reset_in_flight {
+                        AppUpdater::reset_corrupt_store(cx);
+                    }
+                });
             return div()
                 .w_full()
                 .min_w_0()
@@ -730,13 +750,26 @@ impl UpdateReviewBody {
                         .child(div().min_w_0().child(clean_corrupt))
                         .when_some(path_line, |el, line| {
                             el.child(div().min_w_0().code_font(cx).child(line))
+                        })
+                        .when_some(reset_error_line, |el, line| {
+                            el.child(
+                                div()
+                                    .debug_selector(|| "update-corrupt-reset-error".into())
+                                    .min_w_0()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(line),
+                            )
                         }),
                 ))
                 .child(div().flex().flex_wrap().gap_2().child(self.wrap_action(
                     reset_handle,
                     room,
                     reset_btn,
-                    |_, cx| AppUpdater::reset_corrupt_store(cx),
+                    move |_, cx| {
+                        if !reset_in_flight {
+                            AppUpdater::reset_corrupt_store(cx);
+                        }
+                    },
                 )))
                 .into_any_element();
         }

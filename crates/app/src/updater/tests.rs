@@ -19,8 +19,9 @@ use gpui_kit::TestAppContext;
 
 use super::worker::{WorkerBackend, WorkerEvent};
 use super::{
-    AppUpdater, drain_writes_and_drafts_with_gate, format_bytes, format_last_checked,
-    is_check_overdue, remaining_check_delay, sanitize_ui_text,
+    AppUpdater, BACKUP_PRUNE_RETRY_DELAYS, UpdaterSnapshot, drain_writes_and_drafts_with_gate,
+    format_bytes, format_last_checked, is_check_overdue, prune_previous_backups_with_retry,
+    refresh_sparkle_before_manual_check, remaining_check_delay, sanitize_ui_text,
 };
 use crate::gpui;
 use crate::operations::{DrainOutcome, SerialExecutor, UpdateShutdownGate, test_wait};
@@ -1644,4 +1645,255 @@ fn macos_delta_candidate_validates_direct_cap_and_unique_parent_appcast() {
 
     // Non-delta full parent candidate validates independently without needing the appcast snapshot.
     assert!(validate_loaded_macos_candidate(&installed, 1, &parent, None).is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn backup_prune_retries_strictly_on_already_locked_and_stops_on_other_errors() {
+    // Production retry schedule totals 2 seconds.
+    let total: Duration = BACKUP_PRUNE_RETRY_DELAYS.iter().copied().sum();
+    assert_eq!(total, Duration::from_secs(2));
+
+    let fast_delays = [
+        Duration::from_millis(1),
+        Duration::from_millis(1),
+        Duration::from_millis(1),
+    ];
+
+    // Retries on AlreadyLocked and succeeds once the exiting process releases flock.
+    let mut attempts = 0usize;
+    let res = prune_previous_backups_with_retry(&fast_delays, || {
+        attempts += 1;
+        if attempts < 3 {
+            Err(UpdaterError::AlreadyLocked)
+        } else {
+            Ok(2)
+        }
+    });
+    assert_eq!(res, Ok(2));
+    assert_eq!(attempts, 3);
+
+    // Non-lock errors fail immediately without retrying.
+    let mut non_lock_attempts = 0usize;
+    let non_lock = prune_previous_backups_with_retry(&fast_delays, || {
+        non_lock_attempts += 1;
+        Err(UpdaterError::UnsafePath("symlinked dir"))
+    });
+    assert!(matches!(non_lock, Err(UpdaterError::UnsafePath(_))));
+    assert_eq!(non_lock_attempts, 1);
+
+    // Exhausting all retries returns AlreadyLocked cleanly.
+    let mut locked_attempts = 0usize;
+    let exhausted = prune_previous_backups_with_retry(&fast_delays, || {
+        locked_attempts += 1;
+        Err(UpdaterError::AlreadyLocked)
+    });
+    assert_eq!(exhausted, Err(UpdaterError::AlreadyLocked));
+    assert_eq!(locked_attempts, fast_delays.len() + 1);
+}
+
+#[test]
+fn sparkle_manual_check_re_queries_can_check_for_updates_when_previously_disabled() {
+    let mut snap = UpdaterSnapshot::default_uninitialized();
+    snap.origin = InstallOrigin::MacosBundle;
+    snap.uses_sparkle = true;
+    snap.recompute_derived(Some(false));
+    assert!(!snap.can_check_manually);
+
+    // After Sparkle's first-run dialog closes, re-querying flips can_check_manually to true.
+    let (can_proceed, changed) = refresh_sparkle_before_manual_check(&mut snap, |s| {
+        s.consent = UpdateConsent::Allowed;
+        s.auto_check_updates = true;
+        true
+    });
+    assert!(can_proceed);
+    assert!(changed);
+    assert!(snap.can_check_manually);
+    assert_eq!(snap.consent, UpdateConsent::Allowed);
+
+    // Corrupt store still blocks manual checks even if Sparkle reports canCheckForUpdates = true.
+    let mut corrupt_snap = UpdaterSnapshot::default_uninitialized();
+    corrupt_snap.origin = InstallOrigin::MacosBundle;
+    corrupt_snap.uses_sparkle = true;
+    corrupt_snap.store_corrupt = Some("invalid json".to_owned());
+    corrupt_snap.recompute_derived(Some(false));
+    let (can_proceed, changed) = refresh_sparkle_before_manual_check(&mut corrupt_snap, |_| true);
+    assert!(!can_proceed);
+    assert!(!changed);
+    assert!(!corrupt_snap.can_check_manually);
+
+    // Draining for restart still blocks manual checks.
+    let mut draining_snap = UpdaterSnapshot::default_uninitialized();
+    draining_snap.origin = InstallOrigin::MacosBundle;
+    draining_snap.uses_sparkle = true;
+    draining_snap.draining_for_restart = true;
+    draining_snap.recompute_derived(Some(false));
+    let (can_proceed, changed) = refresh_sparkle_before_manual_check(&mut draining_snap, |_| true);
+    assert!(!can_proceed);
+    assert!(!changed);
+    assert!(!draining_snap.can_check_manually);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn gpui_corrupt_store_reset_failure_populates_sanitized_reset_error_and_avoids_duplicate_path(
+    cx: &mut TestAppContext,
+) {
+    use std::os::unix::fs::PermissionsExt;
+
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let locked_subdir = dir.path().join("readonly");
+    fs::create_dir(&locked_subdir).expect("create subdir");
+    let store_path = locked_subdir.join("updater-state.json");
+    fs::write(&store_path, b"{corrupt!!!").expect("write corrupt store");
+
+    let loaded = updater_state::load_at(&store_path);
+    assert!(loaded.is_corrupt());
+
+    let transport = MockTransport::with_feed(MANIFEST_V0_1_1, SIG_V0_1_1);
+    cx.update(|cx| {
+        AppUpdater::init_for_test_at(
+            InstallOrigin::UserLocal {
+                executable: PathBuf::from("/home/user/.local/bin/gitturtle"),
+            },
+            store_path.clone(),
+            loaded,
+            transport,
+            test_keyring(),
+            test_installed_linux(),
+            cx,
+        );
+    });
+
+    // Initial corrupt summary holds only the reason (never duplicates store_path).
+    let initial = cx.read(AppUpdater::snapshot);
+    let reason = initial.store_corrupt.as_deref().expect("corrupt reason");
+    assert!(
+        !reason.contains(&store_path.display().to_string()),
+        "store_corrupt must not duplicate store_path: {reason:?}"
+    );
+    assert_eq!(initial.store_path.as_deref(), Some(store_path.as_path()));
+    assert_eq!(initial.reset_error, None);
+    assert!(!initial.reset_in_flight);
+
+    struct RestoreDirMode(PathBuf);
+    impl Drop for RestoreDirMode {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    // Make parent directory read-only so atomic temp-file creation during reset fails.
+    fs::set_permissions(&locked_subdir, fs::Permissions::from_mode(0o555)).expect("chmod 0555");
+    let _restore_guard = RestoreDirMode(locked_subdir.clone());
+
+    cx.update(AppUpdater::reset_corrupt_store);
+    let during = cx.read(AppUpdater::snapshot);
+    assert!(during.reset_in_flight);
+    assert_eq!(during.status_summary, "Resetting updater state file…");
+
+    flush_prefs_writer(cx);
+    let failed = cx.read(AppUpdater::snapshot);
+    assert!(!failed.reset_in_flight);
+    assert!(
+        failed.store_corrupt.is_some(),
+        "failed reset must keep corrupt fail-closed state latched"
+    );
+    assert!(
+        failed.reset_error.is_some(),
+        "failed reset must surface reset_error inside snapshot"
+    );
+    assert!(
+        failed
+            .status_summary
+            .starts_with("Could not reset updater state:"),
+        "status summary must surface reset_error instead of masking it: {:?}",
+        failed.status_summary
+    );
+
+    // Restoring directory permissions allows a follow-up reset to succeed and clear reset_error.
+    fs::set_permissions(&locked_subdir, fs::Permissions::from_mode(0o755)).expect("chmod 0755");
+    cx.update(AppUpdater::reset_corrupt_store);
+    flush_prefs_writer(cx);
+    let recovered = cx.read(AppUpdater::snapshot);
+    assert!(!recovered.reset_in_flight);
+    assert_eq!(recovered.store_corrupt, None);
+    assert_eq!(recovered.reset_error, None);
+    assert!(recovered.can_check_manually);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn gpui_restart_install_reopens_gate_and_surfaces_error_when_confined_helpers_time_out(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let transport = MockTransport::with_feed(MANIFEST_V0_1_1, SIG_V0_1_1);
+    cx.update(|cx| {
+        AppUpdater::init_for_test(
+            InstallOrigin::UserLocal {
+                executable: PathBuf::from("/home/user/.local/bin/gitturtle"),
+            },
+            LoadOutcome::Missing(StoredState::default()),
+            transport,
+            test_keyring(),
+            test_installed_linux(),
+            cx,
+        );
+        AppUpdater::set_helper_stop_override_for_test(Some(false), cx);
+        AppUpdater::begin_linux_restart_install_for_test(
+            AvailableUpdate {
+                version: "0.1.1".to_owned(),
+                build: 2,
+                published_at: "2026-12-15T18:00:00Z".to_owned(),
+                summary: "Update".to_owned(),
+                release_notes_url: "https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.1"
+                    .to_owned(),
+                archive_size: Some(1024),
+                stale_feed_note: None,
+            },
+            cx,
+        );
+    });
+
+    let gate = cx.read(AppUpdater::shutdown_gate_for_test);
+    wait_until(cx, "helper teardown timeout to reopen drain gate", |cx| {
+        !gate.is_draining() && !cx.read(AppUpdater::snapshot).draining_for_restart
+    });
+    let snap = cx.read(AppUpdater::snapshot);
+    assert!(!gate.is_draining());
+    assert!(!snap.draining_for_restart);
+    assert!(
+        matches!(snap.state, EngineState::Error { ref message } if message.contains("helper")),
+        "expected helper-stop timeout error, got {:?}",
+        snap.state
+    );
+}
+
+#[gpui::test]
+fn gpui_graceful_quit_still_exits_cleanly_when_confined_helpers_time_out(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let transport = MockTransport::with_feed(MANIFEST_V0_1_1, SIG_V0_1_1);
+    cx.update(|cx| {
+        AppUpdater::init_for_test(
+            InstallOrigin::UserLocal {
+                executable: PathBuf::from("/home/user/.local/bin/gitturtle"),
+            },
+            LoadOutcome::Missing(StoredState::default()),
+            transport,
+            test_keyring(),
+            test_installed_linux(),
+            cx,
+        );
+        AppUpdater::set_helper_stop_override_for_test(Some(false), cx);
+        AppUpdater::begin_graceful_quit(cx);
+    });
+
+    wait_until(
+        cx,
+        "graceful quit to finish even after helper stop timeout",
+        |cx| cx.read(AppUpdater::quit_dispatched_for_test),
+    );
+    assert!(cx.read(AppUpdater::quit_dispatched_for_test));
 }

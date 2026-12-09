@@ -5809,27 +5809,7 @@ pub fn run() {
         .detach();
         cx.activate(true);
         #[cfg(target_os = "linux")]
-        let ipc_channel = {
-            let (ipc_tx, ipc_rx) =
-                futures::channel::mpsc::channel::<single_instance::Activation>(16);
-            single_instance::listen(ipc_tx).map(|guard| {
-                let guard = std::sync::Arc::new(std::sync::Mutex::new(Some(guard)));
-                *SINGLE_INSTANCE_LISTENER
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::clone(&guard));
-                let quit_guard = std::sync::Arc::clone(&guard);
-                cx.on_app_quit(move |_| {
-                    if let Ok(mut slot) = quit_guard.lock()
-                        && let Some(mut listener) = slot.take()
-                    {
-                        listener.shutdown();
-                    }
-                    async {}
-                })
-                .detach();
-                (guard, ipc_rx)
-            })
-        };
+        let ipc_channel = start_single_instance_listener(cx);
         cx.spawn(async move |cx| {
             #[cfg(target_os = "linux")]
             {
@@ -5885,46 +5865,8 @@ pub fn run() {
             cx.update(updater::AppUpdater::record_clean_startup_after_settle);
 
             #[cfg(target_os = "linux")]
-            if let Some((guard, mut ipc_rx)) = ipc_channel {
-                cx.spawn(async move |cx| {
-                    use futures::StreamExt as _;
-                    let _keep_alive = guard;
-                    while let Some(activation) = ipc_rx.next().await {
-                        let dirs = resolve_external_open_dirs(&activation.paths);
-                        let token = activation.activation_token;
-                        cx.update(|cx| {
-                            if let Some(token) = token {
-                                let _ = gpui_linux::activate_wayland_window_with_token(token);
-                            }
-                            if let Some((handle, entity)) = frontmost_app_window(cx) {
-                                let _ = handle.update(cx, |_, window, cx| {
-                                    window.activate_window();
-                                    if !dirs.is_empty()
-                                        && !window.has_active_dialog(cx)
-                                        && !window.has_active_sheet(cx)
-                                    {
-                                        entity.update(cx, |this, cx| {
-                                            this.open_external_paths(&dirs, window, cx);
-                                        });
-                                    }
-                                });
-                                cx.activate(true);
-                            } else {
-                                let post_open: Option<PostOpenHook> = (!dirs.is_empty()).then(|| {
-                                    Box::new(
-                                        move |this: &mut GitTurtle,
-                                              window: &mut Window,
-                                              cx: &mut Context<GitTurtle>| {
-                                            this.open_external_paths(&dirs, window, cx);
-                                        },
-                                    ) as PostOpenHook
-                                });
-                                open_fresh_app_window(None, false, post_open, cx);
-                            }
-                        });
-                    }
-                })
-                .detach();
+            if let Some((guard, ipc_rx)) = ipc_channel {
+                spawn_single_instance_consumer(guard, ipc_rx, cx);
             }
 
             // Drain any Finder "Open With", Dock drop, or `gitturtle://open`
@@ -6019,13 +5961,24 @@ pub(crate) fn any_window_operation_busy_excluding(
 }
 
 #[cfg(target_os = "linux")]
-static SINGLE_INSTANCE_LISTENER: std::sync::Mutex<
-    Option<std::sync::Arc<std::sync::Mutex<Option<single_instance::ListenerGuard>>>>,
-> = std::sync::Mutex::new(None);
+type SingleInstanceGuardHolder =
+    std::sync::Arc<std::sync::Mutex<Option<single_instance::ListenerGuard>>>;
+
+#[cfg(target_os = "linux")]
+static SINGLE_INSTANCE_LISTENER: std::sync::Mutex<Option<SingleInstanceGuardHolder>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(target_os = "linux")]
+static SINGLE_INSTANCE_WAS_ACTIVE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// Shut down and unlink the Linux single-instance IPC socket before spawning a
 /// relaunched binary after self-update so the new instance does not hand off to
 /// this exiting process and quit silently.
+///
+/// If relaunch subsequently fails and rolls back, call
+/// [`restore_single_instance_listener`] on the UI thread so the surviving
+/// process resumes handling CLI handoffs.
 pub(crate) fn shutdown_single_instance_listener() {
     #[cfg(target_os = "linux")]
     {
@@ -6038,6 +5991,109 @@ pub(crate) fn shutdown_single_instance_listener() {
         {
             listener.shutdown();
         }
+    }
+}
+
+/// Starts and registers the Linux single-instance IPC socket listener and its
+/// `on_app_quit` shutdown hook, returning `(guard, ipc_rx)` for the consumer task.
+#[cfg(target_os = "linux")]
+fn start_single_instance_listener(
+    cx: &mut App,
+) -> Option<(
+    SingleInstanceGuardHolder,
+    futures::channel::mpsc::Receiver<single_instance::Activation>,
+)> {
+    let (ipc_tx, ipc_rx) = futures::channel::mpsc::channel::<single_instance::Activation>(16);
+    single_instance::listen(ipc_tx).map(|guard| {
+        SINGLE_INSTANCE_WAS_ACTIVE.store(true, std::sync::atomic::Ordering::Release);
+        let guard = std::sync::Arc::new(std::sync::Mutex::new(Some(guard)));
+        *SINGLE_INSTANCE_LISTENER
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::clone(&guard));
+        let quit_guard = std::sync::Arc::clone(&guard);
+        cx.on_app_quit(move |_| {
+            if let Ok(mut slot) = quit_guard.lock()
+                && let Some(mut listener) = slot.take()
+            {
+                listener.shutdown();
+            }
+            async {}
+        })
+        .detach();
+        (guard, ipc_rx)
+    })
+}
+
+/// Spawns the app-lifetime task consuming single-instance IPC activations.
+#[cfg(target_os = "linux")]
+fn spawn_single_instance_consumer(
+    guard: SingleInstanceGuardHolder,
+    mut ipc_rx: futures::channel::mpsc::Receiver<single_instance::Activation>,
+    cx: &mut AsyncApp,
+) {
+    cx.spawn(async move |cx| {
+        use futures::StreamExt as _;
+        let _keep_alive = guard;
+        while let Some(activation) = ipc_rx.next().await {
+            let dirs = resolve_external_open_dirs(&activation.paths);
+            let token = activation.activation_token;
+            cx.update(|cx| {
+                if let Some(token) = token {
+                    let _ = gpui_linux::activate_wayland_window_with_token(token);
+                }
+                if let Some((handle, entity)) = frontmost_app_window(cx) {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        window.activate_window();
+                        if !dirs.is_empty()
+                            && !window.has_active_dialog(cx)
+                            && !window.has_active_sheet(cx)
+                        {
+                            entity.update(cx, |this, cx| {
+                                this.open_external_paths(&dirs, window, cx);
+                            });
+                        }
+                    });
+                    cx.activate(true);
+                } else {
+                    let post_open: Option<PostOpenHook> = (!dirs.is_empty()).then(|| {
+                        Box::new(
+                            move |this: &mut GitTurtle,
+                                  window: &mut Window,
+                                  cx: &mut Context<GitTurtle>| {
+                                this.open_external_paths(&dirs, window, cx);
+                            },
+                        ) as PostOpenHook
+                    });
+                    open_fresh_app_window(None, false, post_open, cx);
+                }
+            });
+        }
+    })
+    .detach();
+}
+
+/// Re-binds the Linux single-instance IPC listener on the UI thread after a
+/// failed update relaunch + rollback if a listener had been active prior to
+/// [`shutdown_single_instance_listener`]. No-op if the listener is still active
+/// (for example when `apply()` failed before shutdown) or was never enabled.
+#[cfg(target_os = "linux")]
+pub(crate) fn restore_single_instance_listener(cx: &mut App) {
+    if !SINGLE_INSTANCE_WAS_ACTIVE.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
+    let already_active = SINGLE_INSTANCE_LISTENER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some();
+    if already_active {
+        return;
+    }
+
+    if let Some((guard, ipc_rx)) = start_single_instance_listener(cx) {
+        cx.spawn(async move |cx| {
+            spawn_single_instance_consumer(guard, ipc_rx, cx);
+        })
+        .detach();
     }
 }
 
