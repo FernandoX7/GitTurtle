@@ -185,6 +185,17 @@ or authorizes publication.
    verify hashes and package identity again, and retain the applicable install
    and native observations. Only then update user-facing download links. Clear
    both activation variables when the approved operation is finished.
+8. **Homebrew Cask bump (macOS releases):** After `appcast.xml` is deployed on
+   `gitturtle.com`, run [`scripts/release/update-homebrew-cask.py`](../scripts/release/update-homebrew-cask.py)
+   against the verified `release-manifest.json`, `SHA256SUMS`, and `appcast.xml`
+   to update [`packaging/homebrew/gitturtle.rb`](../packaging/homebrew/gitturtle.rb)
+   and `Casks/gitturtle.rb` in [`FernandoX7/homebrew-tap`](https://github.com/FernandoX7/homebrew-tap)
+   (never from an unverified download). Verify `brew style`,
+   `brew livecheck --cask --verbose fernandox7/tap/gitturtle`, and
+   `brew audit --cask --strict --online fernandox7/tap/gitturtle` on Apple
+   Silicon macOS before pushing the tap update ([Homebrew cask guide](../packaging/homebrew/README.md),
+   which also records eligibility thresholds for future submission to official
+   `homebrew/homebrew-cask`).
 
 A rehearsal is useful evidence, not authorization to publish a later arbitrary
 version. The context digest deliberately excludes workflow run IDs so the same
@@ -196,7 +207,7 @@ version number.
 
 ### Public macOS `v0.1.4` release record & Linux launch runbook
 
-**macOS release completed (2026-12-09):** Protected GitHub environment `gitturtle-release` (`id: 29965987291`, `main`-only, reviewer `FernandoX7`) and active tag protection ruleset `Release tag protection (v*)` (`id: 29002577`, deletion and non-fast-forward disabled) are live alongside `gitturtle-macos-signing` (`id: 29639935458`), `gitturtle-sparkle-signing` (`id: 29782073804`), and `gitturtle-linux-signing` (`id: 29782135088`). GitTurtle **`v0.1.4`** (`cb04839e3fbaa546908393b24fbdde118a3662f2`, `tag_object: 4ee03ee1bc7f77f933698976fc798e465163f439`, `build_number: 5`, `Quality` run `48335013795`) was built, Developer ID signed, dual-notarized, Sparkle EdDSA signed, assembled, published to [GitHub Releases](https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.4), and attested with Sigstore SLSA v1 provenance via `release.yml` run `48351547209` (`approval_sha256: 776a5d2dd19b292290119981c0aab871c5b04f64da83e124e7182675ae99999d`; assembly manifest `6bb3eb4cb0c9bccb6ddab2cb3a1edf02fc5c57024ffb3e414ac021173c81aa98`). Pre-launch annotated tags `v0.1.0`–`v0.1.3` remain immutable and unpublished (zero GitHub Releases) from hosted CI hardening passes (PRs `#272`–`#276`). All activation variables (`GITTURTLE_*_CONTEXT`) were cleared immediately after each gate. Full verification evidence (notary IDs, `SHA256SUMS`, SLSA verification, quarantined Gatekeeper, and Sparkle feed checks) is recorded in [docs/validation/2026-12.md](validation/2026-12.md).
+**macOS release completed (2026-12-09):** Protected GitHub environment `gitturtle-release` (`id: 29965987291`, `main`-only, reviewer `FernandoX7`) and active tag protection ruleset `Release tag protection (v*)` (`id: 29002577`, deletion and non-fast-forward disabled) are live alongside `gitturtle-macos-signing` (`id: 29639935458`), `gitturtle-sparkle-signing` (`id: 29782073804`), and `gitturtle-linux-signing` (`id: 29782135088`). GitTurtle **`v0.1.4`** (`cb04839e3fbaa546908393b24fbdde118a3662f2`, `tag_object: 4ee03ee1bc7f77f933698976fc798e465163f439`, `build_number: 5`, `Quality` run `48335013795`) was built, Developer ID signed, dual-notarized, Sparkle EdDSA signed, assembled, published to [GitHub Releases](https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.4), published in the official Homebrew Cask tap [`FernandoX7/homebrew-tap`](https://github.com/FernandoX7/homebrew-tap) (`brew install --cask fernandox7/tap/gitturtle`, commit `683ccd2`), and attested with Sigstore SLSA v1 provenance via `release.yml` run `48351547209` (`approval_sha256: 776a5d2dd19b292290119981c0aab871c5b04f64da83e124e7182675ae99999d`; assembly manifest `6bb3eb4cb0c9bccb6ddab2cb3a1edf02fc5c57024ffb3e414ac021173c81aa98`). Pre-launch annotated tags `v0.1.0`–`v0.1.3` remain immutable and unpublished (zero GitHub Releases) from hosted CI hardening passes (PRs `#272`–`#276`). All activation variables (`GITTURTLE_*_CONTEXT`) were cleared immediately after each gate. Full verification evidence (notary IDs, `SHA256SUMS`, SLSA verification, quarantined Gatekeeper, Sparkle feed, and end-to-end Homebrew Cask checks) is recorded in [docs/validation/2026-12.md](validation/2026-12.md).
 
 **Remaining Linux release actions (owner-driven):**
 
@@ -292,8 +303,9 @@ release record outside transient run storage before relying on it.
 ### Source validation for assembly and publication
 
 ```sh
-python3 -m py_compile scripts/release/identity.py scripts/release/github.py scripts/release/workflow.py scripts/release/build-dmg.py scripts/release/render-dmg-background.py
+python3 -m py_compile scripts/release/identity.py scripts/release/github.py scripts/release/workflow.py scripts/release/build-dmg.py scripts/release/render-dmg-background.py scripts/release/update-homebrew-cask.py
 python3 scripts/release/workflow.py --help
+python3 scripts/release/update-homebrew-cask.py --help
 python3 -m unittest discover -s scripts/ci/tests -p 'test_release*.py'
 python3 -m unittest scripts/ci/tests/test_build_dmg.py scripts/ci/tests/test_sign_macos.py scripts/ci/tests/test_package_macos.py
 actionlint -shellcheck='' -pyflakes='' .github/workflows/release.yml

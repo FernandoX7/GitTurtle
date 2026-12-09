@@ -16,7 +16,7 @@ GitTurtle ships macOS-first while keeping Rust/GPUI cleanly portable to Linux (A
 | Accessibility | VoiceOver (`accesskit_macos`) | Orca / AT-SPI (`accesskit_unix` + `accesskit_atspi_common`) |
 | Credentials & OS | Keychain, Quick Look, `/opt/homebrew/bin/gh` | Secret Service (`oo7`, note unlocked/unencrypted keyring warning), `ashpd` OpenURI, `gio`/`xdg-mime` polyglot checks |
 | Decoders | In-process ImageIO, PDFKit, `ufbx`, `meshopt`, `resvg` | Seccomp-confined Linux helper for image/PDF/AVIF/JP2 (`gitturtle-preview`); `ufbx`/`meshopt` currently in-process |
-| Packaging | `.app` bundle, Icon Composer, Developer ID signing & notarization | Release tarballs, `scripts/install-linux.py`, AUR `PKGBUILD` |
+| Packaging | `.app` bundle, Icon Composer, Developer ID signing & notarization, Homebrew Cask (`packaging/homebrew/`, `FernandoX7/homebrew-tap`) | Release tarballs, `scripts/install-linux.py`, AUR `PKGBUILD` |
 
 ## Cross-platform engineering rules
 
