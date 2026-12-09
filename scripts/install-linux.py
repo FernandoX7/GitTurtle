@@ -77,8 +77,101 @@ def desktop_command(path):
     return desktop_string('"' + quoted + '"')
 
 
+def _tighten_dir_fd(descriptor, path, tighten_mask):
+    """Verify `descriptor` is an euid-owned directory and strip bits in `tighten_mask`."""
+    info = os.fstat(descriptor)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+        fail(f"Refusing an invalid installation directory: {path}.")
+    current = stat.S_IMODE(info.st_mode)
+    target = current & ~tighten_mask
+    if current != target:
+        os.chmod(descriptor, target)
+
+
+def _open_nofollow_dir(path, *, dir_fd=None):
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    if hasattr(os, "O_CLOEXEC"):
+        flags |= os.O_CLOEXEC
+    try:
+        if dir_fd is None:
+            return os.open(path, flags)
+        return os.open(path, flags, dir_fd=dir_fd)
+    except OSError:
+        fail(f"Refusing an invalid installation directory: {path}.")
+
+
+def ensure_managed_dir(path, mode=0o755):
+    """Create missing directories up to `path` without widening restrictive umasks."""
+    strip_mask = (~mode) & 0o777
+    missing = []
+    probe = path
+    while True:
+        if probe.is_symlink():
+            if not probe.exists() or probe == path:
+                fail(f"Refusing an invalid installation directory: {probe}.")
+            break
+        if probe.exists():
+            break
+        missing.append(probe)
+        parent = probe.parent
+        if parent == probe:
+            break
+        probe = parent
+    for directory in reversed(missing):
+        try:
+            os.mkdir(directory, mode)
+        except FileExistsError:
+            pass
+        descriptor = _open_nofollow_dir(directory)
+        try:
+            _tighten_dir_fd(descriptor, directory, strip_mask)
+        finally:
+            os.close(descriptor)
+
+
+def ensure_owned_subdir(root, relative, mode=0o755, *, tighten_mask=0o022):
+    """Walk/create managed relative segments beneath `root` via dir_fd + O_NOFOLLOW."""
+    # `root` (HOME or XDG_DATA_HOME) may itself be a user-selected symlink; create it
+    # if absent (without widening restrictive umasks), then enforce O_NOFOLLOW on every
+    # managed descendant beneath it.
+    if not root.exists():
+        if root.is_symlink():
+            fail(f"Refusing an invalid installation directory: {root}.")
+        ensure_managed_dir(root, 0o755)
+    root_flags = os.O_RDONLY | os.O_DIRECTORY
+    if hasattr(os, "O_CLOEXEC"):
+        root_flags |= os.O_CLOEXEC
+    try:
+        parent_fd = os.open(root, root_flags)
+    except OSError:
+        fail(f"Refusing an invalid installation directory: {root}.")
+    current_path = root
+    try:
+        parts = Path(relative).parts
+        for index, part in enumerate(parts):
+            current_path = current_path / part
+            is_leaf = index == len(parts) - 1
+            seg_mode = mode if is_leaf else 0o755
+            seg_mask = (tighten_mask | ((~seg_mode) & 0o777)) if is_leaf else 0o022
+            try:
+                os.mkdir(part, seg_mode, dir_fd=parent_fd)
+            except FileExistsError:
+                pass
+            child_fd = _open_nofollow_dir(part, dir_fd=parent_fd)
+            try:
+                _tighten_dir_fd(child_fd, current_path, seg_mask)
+            except BaseException:
+                os.close(child_fd)
+                raise
+            os.close(parent_fd)
+            parent_fd = child_fd
+    finally:
+        os.close(parent_fd)
+    return current_path
+
+
 def replace_file(source, destination, mode):
-    destination.parent.mkdir(parents=True, exist_ok=True)
+    ensure_managed_dir(destination.parent, 0o755)
     descriptor, temporary = tempfile.mkstemp(prefix=".gitturtle-", dir=destination.parent)
     try:
         with os.fdopen(descriptor, "wb") as output:
@@ -176,8 +269,8 @@ def installed_targets(home, data):
 
 
 def save_backup(targets, home, data):
-    root = owned_directory(data, "gitturtle/install-backups")
-    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    ensure_owned_subdir(data, "gitturtle", mode=0o755, tighten_mask=0o022)
+    root = ensure_owned_subdir(data, "gitturtle/install-backups", mode=0o700, tighten_mask=0o077)
     directory = Path(tempfile.mkdtemp(prefix=f"{time.time_ns()}-", dir=root))
     entries = []
     try:
@@ -284,8 +377,7 @@ def install():
     home, data = Path.home(), data_path()
     if not home.is_absolute():
         fail("HOME must be an absolute path.")
-    support = owned_directory(data, "gitturtle")
-    support.mkdir(parents=True, exist_ok=True)
+    support = ensure_owned_subdir(data, "gitturtle", mode=0o755, tighten_mask=0o022)
     lock_path = support / "install.lock"
     if lock_path.is_symlink() or (lock_path.exists() and not lock_path.is_file()):
         fail("Invalid installation lock file.")
@@ -390,6 +482,10 @@ def install_bundle(home, data):
         if had_installation:
             write_json({"backup": backup.name}, data / "gitturtle/previous-installation.json")
         try:
+            # Ensure managed directories are non-group-writable even under umask 0002
+            # without widening restrictive user umasks such as 0077.
+            ensure_owned_subdir(home, ".local/bin", mode=0o755, tighten_mask=0o022)
+            ensure_owned_subdir(data, "gitturtle", mode=0o755, tighten_mask=0o022)
             # Preserve a local recovery command after the extracted bundle is removed.
             replace_file(bundle / "install.py", data / "gitturtle/install.py", 0o755)
             for source, destination, mode in payload:
