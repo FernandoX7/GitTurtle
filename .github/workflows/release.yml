@@ -639,7 +639,12 @@ jobs:
   publish:
     name: Publish the reviewed release assembly
     needs: [context, assemble]
-    if: inputs.publish && needs.assemble.result == 'success'
+    # Include !cancelled() so GitHub Actions does not prepend implicit success(),
+    # which evaluates false whenever a transitive ancestor (e.g. sign-linux-updates
+    # on macos-only runs or sign/sign-sparkle on linux-only/ad-hoc runs) was skipped.
+    if: >-
+      !cancelled() && inputs.publish &&
+      needs.context.result == 'success' && needs.assemble.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     environment: gitturtle-release
