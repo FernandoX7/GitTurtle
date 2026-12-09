@@ -18,6 +18,7 @@ import unicodedata
 ROOT = Path(__file__).resolve().parent
 ORIGIN = "https://gitturtle.com"
 REPOSITORY = "https://github.com/FernandoX7/GitTurtle"
+HOMEBREW_TAP_REPOSITORY = "https://github.com/FernandoX7/homebrew-tap"
 GITHUB_DOMAINS = ("github.com", "githubusercontent.com", "github.io", "github.dev", "githubassets.com", "git.io")
 RELEASE_PATH_RE = re.compile(
     r"^/FernandoX7/GitTurtle/releases"
@@ -46,8 +47,8 @@ def _normalized_host(ref):
 
 
 def allowed_github_url(ref):
-    """Allow only the canonical repository URL or canonical GitHub Release URLs for this project."""
-    if ref == REPOSITORY:
+    """Allow only the canonical repository, official Homebrew tap, or canonical GitHub Release URLs."""
+    if ref in (REPOSITORY, HOMEBREW_TAP_REPOSITORY):
         return True
     if not ref or not ref.isascii() or "?" in ref or "#" in ref or "\\" in ref or any(ch.isspace() or ord(ch) < 32 for ch in ref):
         return False

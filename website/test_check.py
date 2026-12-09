@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from check import ORIGIN, REPOSITORY, allowed_github_url, check_site
+from check import HOMEBREW_TAP_REPOSITORY, ORIGIN, REPOSITORY, allowed_github_url, check_site
 
 
 class PageChecks(unittest.TestCase):
@@ -95,6 +95,7 @@ class PageChecks(unittest.TestCase):
     def test_canonical_github_release_urls_allowed_and_smuggling_rejected(self):
         allowed = (
             REPOSITORY,
+            HOMEBREW_TAP_REPOSITORY,
             f"{REPOSITORY}/releases",
             f"{REPOSITORY}/releases/latest",
             f"{REPOSITORY}/releases/tag/v0.1.0",
@@ -112,6 +113,10 @@ class PageChecks(unittest.TestCase):
 
         rejected = (
             f"{REPOSITORY}/issues",
+            f"{HOMEBREW_TAP_REPOSITORY}/issues",
+            f"{HOMEBREW_TAP_REPOSITORY}/blob/main/Casks/gitturtle.rb",
+            f"{HOMEBREW_TAP_REPOSITORY}?ref=1",
+            "https://github.com/OtherOwner/homebrew-tap",
             f"{REPOSITORY}/blob/main/README.md",
             f"{REPOSITORY}/releases/",
             f"{REPOSITORY}/releases/tag/latest",

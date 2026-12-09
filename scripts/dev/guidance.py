@@ -105,7 +105,7 @@ def guidance_files(root: Path) -> list[Path]:
         "DESIGN.md", "CODE_OF_CONDUCT.md",
         "crates/git-core/README.md", "scripts/native_qa/README.md",
         "website/guides/README.md", "docs/licenses/README.md",
-        "packaging/aur/README.md", "assets/icons/README.md",
+        "packaging/aur/README.md", "packaging/homebrew/README.md", "assets/icons/README.md",
     ):
         candidate = root / optional
         if candidate.is_file() and not candidate.is_symlink():
