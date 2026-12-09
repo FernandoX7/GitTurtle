@@ -48,6 +48,8 @@ const DATA_STAGE_DIR_PREFIX: &str = ".gitturtle-data-stage-";
 const ARCHIVE_STAGE_NAME: &str = "archive.tar.gz";
 const PROBE_TIMEOUT_SECS: u64 = 5;
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
+const MAX_ETC_ACCOUNT_BYTES: usize = 1024 * 1024;
+const MAX_ETC_NSSWITCH_BYTES: usize = 64 * 1024;
 const STALE_FEED_MESSAGE: &str =
     "The signed update manifest timestamp predates this build's timestamp.";
 
@@ -183,16 +185,37 @@ pub fn resolve_xdg_data_home(
 }
 
 /// Walks `path` component-by-component from `/` using
-/// `openat(..., O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)`.
+/// `openat(..., O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)` and returns
+/// `(dir_fd, confined_to_euid)`.
 ///
-/// Ancestors strictly above `expected_owner_from` must be owned by `root` (`0`) or `euid`
-/// with `mode & 0o022 == 0`. `expected_owner_from` and every descendant through `path`
-/// must be owned by `euid` with `mode & 0o022 == 0`. Symlinks at any segment are rejected.
+/// Ancestors strictly above `expected_owner_from` must be owned by `root` (`0`) or `euid`.
+/// `expected_owner_from` and every descendant through `path` must be owned by `euid`.
+/// Symlinks at any segment are rejected.
+///
+/// Once an `euid`-owned ancestor is strictly confined to `euid` (`(mode & 0o077) == 0`,
+/// e.g. `0700`, or `(mode & 0o007) == 0` with a proven single-user private group), `euid`-owned
+/// non-symlink child directories beneath it are permitted regardless of group/other mode bits
+/// (such as `~/.local/share/icons` `0777` beneath `0700` `~/.local/share`). Outside a confined
+/// ancestor, world-write (`0o002`) is always rejected and group-write (`0o020`) is allowed on
+/// `euid`-owned directories solely when bounded root-owned `/etc/nsswitch.conf`, `/etc/passwd`,
+/// and `/etc/group` reads prove a strict single-user private group.
 pub fn walk_dir_nofollow(
     path: &Path,
     expected_owner_from: &Path,
     euid: u32,
-) -> Result<OwnedFd, UpdaterError> {
+) -> Result<(OwnedFd, bool), UpdaterError> {
+    walk_dir_nofollow_with_upg(path, expected_owner_from, euid, is_strict_upg)
+}
+
+pub(crate) fn walk_dir_nofollow_with_upg<F>(
+    path: &Path,
+    expected_owner_from: &Path,
+    euid: u32,
+    is_upg: F,
+) -> Result<(OwnedFd, bool), UpdaterError>
+where
+    F: FnMut(u32, u32) -> bool,
+{
     let path_segs = split_canonical_abs(path, "path must be canonical and absolute")?;
     let owner_segs = split_canonical_abs(
         expected_owner_from,
@@ -204,6 +227,7 @@ pub fn walk_dir_nofollow(
         ));
     }
 
+    let mut upg = UpgMemo::new(is_upg);
     let mut current = openat(
         CWD,
         "/",
@@ -213,7 +237,14 @@ pub fn walk_dir_nofollow(
     .map_err(|_| UpdaterError::UnsafePath("failed opening root directory"))?;
     let root_st =
         fstat(&current).map_err(|_| UpdaterError::UnsafePath("failed stating root directory"))?;
-    check_dir_stat(&root_st, owner_segs.is_empty(), euid)?;
+    let mut confined = check_dir_stat_with(
+        current.as_fd(),
+        &root_st,
+        owner_segs.is_empty(),
+        euid,
+        false,
+        |u, g| upg.is_strict_upg(u, g),
+    )?;
 
     for (idx, &seg) in path_segs.iter().enumerate() {
         let next = openat(
@@ -226,35 +257,524 @@ pub fn walk_dir_nofollow(
         let st = fstat(&next)
             .map_err(|_| UpdaterError::UnsafePath("failed stating directory component"))?;
         let must_be_user_owned = (idx + 1) >= owner_segs.len();
-        check_dir_stat(&st, must_be_user_owned, euid)?;
+        confined = check_dir_stat_with(
+            next.as_fd(),
+            &st,
+            must_be_user_owned,
+            euid,
+            confined,
+            |u, g| upg.is_strict_upg(u, g),
+        )?;
         current = next;
     }
 
-    Ok(current)
+    Ok((current, confined))
 }
 
-fn check_dir_stat(st: &Stat, must_be_user_owned: bool, euid: u32) -> Result<(), UpdaterError> {
+struct UpgMemo<F> {
+    check: F,
+    cached: Option<(u32, bool)>,
+}
+
+impl<F: FnMut(u32, u32) -> bool> UpgMemo<F> {
+    fn new(check: F) -> Self {
+        Self {
+            check,
+            cached: None,
+        }
+    }
+
+    fn is_strict_upg(&mut self, euid: u32, gid: u32) -> bool {
+        if let Some((cached_gid, result)) = self.cached
+            && cached_gid == gid
+        {
+            return result;
+        }
+        let result = (self.check)(euid, gid);
+        self.cached = Some((gid, result));
+        result
+    }
+}
+
+fn check_dir_stat_with<F>(
+    fd: BorrowedFd<'_>,
+    st: &Stat,
+    must_be_user_owned: bool,
+    euid: u32,
+    confined_to_euid: bool,
+    is_upg: F,
+) -> Result<bool, UpdaterError>
+where
+    F: FnMut(u32, u32) -> bool,
+{
     if FileType::from_raw_mode(st.st_mode) != FileType::Directory {
         return Err(UpdaterError::UnsafePath(
             "path component is not a directory",
         ));
     }
+    check_dir_policy(
+        st.st_uid,
+        st.st_gid,
+        raw_mode(st),
+        must_be_user_owned,
+        euid,
+        confined_to_euid,
+        is_upg,
+        || dir_has_no_posix_acl(fd),
+    )
+}
+
+/// Returns `true` strictly when the opened directory fd is confirmed to carry no
+/// extended POSIX.1e access ACL (`system.posix_acl_access`). Fails closed (`false`)
+/// if an ACL is present or on any unexpected xattr error, because extended POSIX ACLs
+/// map `ACL_MASK` onto the `0o070` group mode bits while keeping `st_gid == euid`'s UPG.
+fn dir_has_no_posix_acl(fd: BorrowedFd<'_>) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        matches!(
+            rustix::fs::fgetxattr_query(fd, "system.posix_acl_access"),
+            Err(Errno::NODATA | Errno::OPNOTSUPP | Errno::NOSYS)
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = fd;
+        true
+    }
+}
+
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn check_dir_policy<F, A>(
+    st_uid: u32,
+    st_gid: u32,
+    mode: u32,
+    must_be_user_owned: bool,
+    euid: u32,
+    confined_to_euid: bool,
+    mut is_upg: F,
+    mut has_no_posix_acl: A,
+) -> Result<bool, UpdaterError>
+where
+    F: FnMut(u32, u32) -> bool,
+    A: FnMut() -> bool,
+{
     let owner_ok = if must_be_user_owned {
-        st.st_uid == euid
+        st_uid == euid
     } else {
-        st.st_uid == 0 || st.st_uid == euid
+        st_uid == 0 || st_uid == euid
     };
     if !owner_ok {
         return Err(UpdaterError::UnsafePath(
             "directory component has unexpected owner",
         ));
     }
-    if (raw_mode(st) & 0o022) != 0 {
-        return Err(UpdaterError::UnsafePath(
-            "directory component is group- or world-writable",
-        ));
+
+    if st_uid == euid {
+        if confined_to_euid {
+            // Beneath an `euid`-confined ancestor (`0700` or `07x0` with strict UPG and
+            // no extended POSIX ACL), `euid`-owned non-symlink child directories (for
+            // example `~/.local/share/icons` 0777 or `~/.local/share/gitturtle` 0775)
+            // cannot be traversed by other local users.
+            return Ok(true);
+        }
+
+        // Outside a confined ancestor, world-write (`0o002`) is never permitted.
+        if (mode & 0o002) != 0 {
+            return Err(UpdaterError::UnsafePath(
+                "directory component is group- or world-writable",
+            ));
+        }
+
+        let mut cached_upg_and_acl: Option<bool> = None;
+        let mut check_upg_without_acl = || {
+            *cached_upg_and_acl.get_or_insert_with(|| is_upg(euid, st_gid) && has_no_posix_acl())
+        };
+
+        // Permit group-write (`0o020`, e.g. 0775 under `umask 0002`) on `euid`-owned dirs
+        // only when `st_gid` is proven to be a strict single-user private group AND no
+        // extended POSIX ACL is present on the directory.
+        if (mode & 0o020) != 0 && !check_upg_without_acl() {
+            return Err(UpdaterError::UnsafePath(
+                "directory component is group- or world-writable",
+            ));
+        }
+
+        // Pure `0700` (`(mode & 0o077) == 0`) zeroes `ACL_MASK`, masking all extended ACL
+        // entries; `07x0` confinement additionally requires strict UPG and no POSIX ACL.
+        let now_confined = (mode & 0o077) == 0 || ((mode & 0o007) == 0 && check_upg_without_acl());
+        Ok(now_confined)
+    } else {
+        // Root-owned ancestor (`st_uid == 0`, reachable only when `!must_be_user_owned`).
+        if (mode & 0o022) != 0 {
+            return Err(UpdaterError::UnsafePath(
+                "directory component is group- or world-writable",
+            ));
+        }
+        Ok(confined_to_euid)
     }
-    Ok(())
+}
+
+/// Proves via bounded `O_NOFOLLOW` root-owned regular-file reads of `/etc/nsswitch.conf`,
+/// `/etc/passwd`, and `/etc/group` (zero `unsafe`) that `gid` is a strict single-user
+/// private group belonging solely to `euid`. Fails closed on any error, remote NSS,
+/// shared group, duplicate UID/GID/name, symlink, or unexpected file permissions.
+fn is_strict_upg(euid: u32, gid: u32) -> bool {
+    if euid == 0 || gid == 0 {
+        return false;
+    }
+    let Ok(root_fd) = openat(
+        CWD,
+        "/",
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) else {
+        return false;
+    };
+    let Ok(root_st) = fstat(&root_fd) else {
+        return false;
+    };
+    if FileType::from_raw_mode(root_st.st_mode) != FileType::Directory
+        || root_st.st_uid != 0
+        || (raw_mode(&root_st) & 0o022) != 0
+    {
+        return false;
+    }
+    let Ok(etc_fd) = openat(
+        &root_fd,
+        "etc",
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) else {
+        return false;
+    };
+    let Ok(etc_st) = fstat(&etc_fd) else {
+        return false;
+    };
+    if FileType::from_raw_mode(etc_st.st_mode) != FileType::Directory
+        || etc_st.st_uid != 0
+        || (raw_mode(&etc_st) & 0o022) != 0
+    {
+        return false;
+    }
+
+    let Some(nsswitch) =
+        read_root_etc_file(etc_fd.as_fd(), "nsswitch.conf", MAX_ETC_NSSWITCH_BYTES)
+    else {
+        return false;
+    };
+    let Some(passwd) = read_root_etc_file(etc_fd.as_fd(), "passwd", MAX_ETC_ACCOUNT_BYTES) else {
+        return false;
+    };
+    let Some(group) = read_root_etc_file(etc_fd.as_fd(), "group", MAX_ETC_ACCOUNT_BYTES) else {
+        return false;
+    };
+
+    is_strict_upg_from_tables(euid, gid, &nsswitch, &passwd, &group)
+}
+
+fn read_root_etc_file(etc_fd: BorrowedFd<'_>, name: &str, max_bytes: usize) -> Option<String> {
+    let fd = openat(
+        etc_fd,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+    .ok()?;
+    let st = fstat(&fd).ok()?;
+    if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile
+        || st.st_uid != 0
+        || (raw_mode(&st) & 0o022) != 0
+    {
+        return None;
+    }
+    let size = file_size(&st).ok()?;
+    if size > max_bytes as u64 {
+        return None;
+    }
+
+    let file = std::fs::File::from(fd);
+    let cap_plus_one = (max_bytes as u64).saturating_add(1);
+    let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or(0).min(max_bytes));
+    file.take(cap_plus_one).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > max_bytes {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+pub(crate) fn is_strict_upg_from_tables(
+    euid: u32,
+    gid: u32,
+    nsswitch: &str,
+    passwd: &str,
+    group: &str,
+) -> bool {
+    if euid == 0 || gid == 0 {
+        return false;
+    }
+    if !nsswitch_is_strictly_local(nsswitch) {
+        return false;
+    }
+
+    // Parse `/etc/passwd` strictly: exactly 7 fields per line, no NIS +/- lines,
+    // unique `uid == euid` with `primary_gid == gid`, no other user sharing `gid`,
+    // and unique username matching `target_user`.
+    let mut matched_user: Option<&str> = None;
+    for line in passwd.lines() {
+        if line.is_empty()
+            || line.starts_with('+')
+            || line.starts_with('-')
+            || line.starts_with('#')
+        {
+            return false;
+        }
+        let mut fields = line.split(':');
+        let Some(name) = fields.next() else {
+            return false;
+        };
+        let Some(_pw) = fields.next() else {
+            return false;
+        };
+        let Some(uid_str) = fields.next() else {
+            return false;
+        };
+        let Some(gid_str) = fields.next() else {
+            return false;
+        };
+        let Some(_gecos) = fields.next() else {
+            return false;
+        };
+        let Some(_home) = fields.next() else {
+            return false;
+        };
+        let Some(_shell) = fields.next() else {
+            return false;
+        };
+        if fields.next().is_some() {
+            return false;
+        }
+        if name.is_empty() || name.bytes().any(|b| b <= 0x20 || b >= 0x7f) {
+            return false;
+        }
+        let Some(entry_uid) = parse_strict_u32(uid_str) else {
+            return false;
+        };
+        let Some(entry_gid) = parse_strict_u32(gid_str) else {
+            return false;
+        };
+
+        if entry_uid == euid {
+            if matched_user.is_some() || entry_gid != gid {
+                return false;
+            }
+            matched_user = Some(name);
+        } else if entry_gid == gid {
+            // Another account shares this primary GID.
+            return false;
+        }
+    }
+    let Some(target_user) = matched_user else {
+        return false;
+    };
+
+    // Second pass over `/etc/passwd` to fail closed on duplicate usernames with distinct UIDs.
+    let mut name_matches = 0usize;
+    for line in passwd.lines() {
+        if let Some((name, _)) = line.split_once(':')
+            && name == target_user
+        {
+            name_matches += 1;
+        }
+    }
+    if name_matches != 1 {
+        return false;
+    }
+
+    // Parse `/etc/group` strictly: exactly 4 fields per line, no NIS +/- lines,
+    // unique `gid` whose name equals `target_user`, no duplicate group name, and
+    // zero supplementary members other than `target_user`.
+    let mut matched_group = false;
+    for line in group.lines() {
+        if line.is_empty()
+            || line.starts_with('+')
+            || line.starts_with('-')
+            || line.starts_with('#')
+        {
+            return false;
+        }
+        let mut fields = line.split(':');
+        let Some(group_name) = fields.next() else {
+            return false;
+        };
+        let Some(_pw) = fields.next() else {
+            return false;
+        };
+        let Some(gid_str) = fields.next() else {
+            return false;
+        };
+        let Some(members_str) = fields.next() else {
+            return false;
+        };
+        if fields.next().is_some() {
+            return false;
+        }
+        if group_name.is_empty() || group_name.bytes().any(|b| b <= 0x20 || b >= 0x7f) {
+            return false;
+        }
+        let Some(entry_gid) = parse_strict_u32(gid_str) else {
+            return false;
+        };
+
+        if entry_gid == gid {
+            if matched_group || group_name != target_user {
+                return false;
+            }
+            if !members_str.is_empty() {
+                for member in members_str.split(',') {
+                    if member.is_empty() || member != target_user {
+                        return false;
+                    }
+                }
+            }
+            matched_group = true;
+        } else if group_name == target_user {
+            // Duplicate group name with a different GID.
+            return false;
+        }
+    }
+
+    matched_group
+}
+
+fn parse_strict_u32(raw: &str) -> Option<u32> {
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse::<u32>().ok()
+}
+
+fn nsswitch_is_strictly_local(nsswitch: &str) -> bool {
+    let mut logical_lines = Vec::new();
+    let mut current = String::new();
+    for raw_line in nsswitch.lines() {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let without_comment = match line.split_once('#') {
+            Some((before, _)) => before,
+            None => line,
+        };
+        if let Some(prefix) = without_comment.strip_suffix('\\') {
+            current.push_str(prefix);
+            current.push(' ');
+        } else {
+            current.push_str(without_comment);
+            logical_lines.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        logical_lines.push(current);
+    }
+
+    let mut passwd_ok = false;
+    let mut group_ok = false;
+    let mut initgroups_seen = false;
+
+    for logical in logical_lines {
+        let trimmed = logical.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some((db, rest)) = trimmed.split_once(':') else {
+            return false;
+        };
+        let db_lower = db.trim().to_ascii_lowercase();
+        match db_lower.as_str() {
+            "passwd" => {
+                if passwd_ok || !nss_sources_local_only(rest, false) {
+                    return false;
+                }
+                passwd_ok = true;
+            }
+            "group" => {
+                if group_ok || !nss_sources_local_only(rest, true) {
+                    return false;
+                }
+                group_ok = true;
+            }
+            "initgroups" => {
+                if initgroups_seen || !nss_sources_local_only(rest, false) {
+                    return false;
+                }
+                initgroups_seen = true;
+            }
+            _ => {}
+        }
+    }
+
+    passwd_ok && group_ok
+}
+
+fn nss_sources_local_only(spec: &str, allow_merge: bool) -> bool {
+    let mut sources = Vec::new();
+    let mut rest = spec.trim();
+    while !rest.is_empty() {
+        if rest.starts_with('[') {
+            if sources.is_empty() {
+                return false;
+            }
+            let Some(end) = rest.find(']') else {
+                return false;
+            };
+            let inside = &rest[1..end];
+            if !nss_action_allowed(inside, allow_merge) {
+                return false;
+            }
+            rest = rest[end + 1..].trim_start();
+        } else {
+            let end = rest
+                .find(|c: char| c.is_ascii_whitespace() || c == '[')
+                .unwrap_or(rest.len());
+            let token = &rest[..end];
+            if token.is_empty() {
+                return false;
+            }
+            sources.push(token);
+            rest = rest[end..].trim_start();
+        }
+    }
+
+    matches!(sources.as_slice(), ["files"] | ["files", "systemd"])
+}
+
+fn nss_action_allowed(inside: &str, allow_merge: bool) -> bool {
+    let mut count = 0usize;
+    for item in inside.split_ascii_whitespace() {
+        count += 1;
+        let (negated, expr) = match item.strip_prefix('!') {
+            Some(stripped) => (true, stripped),
+            None => (false, item),
+        };
+        let Some((status, action)) = expr.split_once('=') else {
+            return false;
+        };
+        let is_success = status.eq_ignore_ascii_case("success");
+        let is_non_success = status.eq_ignore_ascii_case("notfound")
+            || status.eq_ignore_ascii_case("unavail")
+            || status.eq_ignore_ascii_case("tryagain");
+        if !is_success && !is_non_success {
+            return false;
+        }
+        let action_ok = if negated {
+            // Negating `SUCCESS` (`[!SUCCESS=return]`) would continue past a match in `files`.
+            is_non_success && action.eq_ignore_ascii_case("return")
+        } else {
+            action.eq_ignore_ascii_case("return")
+                || (allow_merge && is_success && action.eq_ignore_ascii_case("merge"))
+        };
+        if !action_ok {
+            return false;
+        }
+    }
+    count > 0
 }
 
 /// Stages, verifies, extracts, and probes a signed Linux update inside a private `0700`
@@ -311,7 +831,7 @@ pub fn stage_linux_update(
     )?;
 
     let bin_dir = paths.home.join(".local/bin");
-    let bin_dir_fd = walk_dir_nofollow(&bin_dir, &paths.home, euid)?;
+    let (bin_dir_fd, _) = walk_dir_nofollow(&bin_dir, &paths.home, euid)?;
     check_mount_flags(bin_dir_fd.as_fd())?;
 
     let expected_bin_dev_ino =
@@ -329,6 +849,7 @@ pub fn stage_linux_update(
         stage_dir_fd,
         home: paths.home.clone(),
         xdg_data_home: paths.xdg_data_home.clone(),
+        xdg_root_confined: false,
         installed_build: installed.build,
         expected_bin_dev_ino,
         extracted: ExtractedBundle::default(),
@@ -507,6 +1028,7 @@ pub struct StagedUpdate {
     stage_dir_fd: OwnedFd,
     home: PathBuf,
     xdg_data_home: PathBuf,
+    xdg_root_confined: bool,
     installed_build: u64,
     expected_bin_dev_ino: (u64, u64),
     extracted: ExtractedBundle,
@@ -549,9 +1071,16 @@ impl StagedUpdate {
     /// [`UpdaterError::SwapRolledBack`] (or [`UpdaterError::SwapFailed`] if rollback
     /// itself could not finish).
     pub fn apply(mut self) -> Result<AppliedSwap, UpdaterError> {
-        let xdg_root_fd = open_or_create_xdg_root(&self.home, &self.xdg_data_home, self.euid)?;
-        let data_gitturtle_fd =
-            ensure_dir_nofollow(xdg_root_fd.as_fd(), &["gitturtle"], self.euid, mode_0755())?;
+        let (xdg_root_fd, xdg_root_confined) =
+            open_or_create_xdg_root(&self.home, &self.xdg_data_home, self.euid)?;
+        self.xdg_root_confined = xdg_root_confined;
+        let (data_gitturtle_fd, _) = ensure_dir_nofollow(
+            xdg_root_fd.as_fd(),
+            &["gitturtle"],
+            self.euid,
+            mode_0755(),
+            self.xdg_root_confined,
+        )?;
 
         // Stage updated metadata/licenses/icons inside a same-FS 0700 dir under $XDG_DATA_HOME/gitturtle.
         let (data_stage_name, data_stage_fd) =
@@ -676,6 +1205,7 @@ impl StagedUpdate {
         let executable_path = self.bin_dir_path.join("gitturtle");
         let bin_stage_name = std::mem::take(&mut self.stage_dir_name);
         let euid = self.euid;
+        let xdg_root_confined = self.xdg_root_confined;
 
         let mut applied = AppliedSwap {
             _lock_fd: applied_lock_fd,
@@ -684,6 +1214,7 @@ impl StagedUpdate {
             bin_stage_name,
             backup_name,
             xdg_root_fd,
+            xdg_root_confined,
             data_gitturtle_fd,
             data_stage_name,
             data_stage_fd,
@@ -773,8 +1304,8 @@ impl StagedUpdate {
                 let Some((leaf, parents)) = parts.split_last() else {
                     continue;
                 };
-                let dst_parent =
-                    ensure_dir_nofollow(data_stage_fd, parents, self.euid, mode_0755())?;
+                let (dst_parent, _) =
+                    ensure_dir_nofollow(data_stage_fd, parents, self.euid, mode_0755(), true)?;
                 copy_rel_file_nofollow(
                     self.stage_dir_fd.as_fd(),
                     rel,
@@ -848,6 +1379,7 @@ pub struct AppliedSwap {
     bin_stage_name: String,
     backup_name: String,
     xdg_root_fd: OwnedFd,
+    xdg_root_confined: bool,
     data_gitturtle_fd: OwnedFd,
     data_stage_name: String,
     data_stage_fd: OwnedFd,
@@ -963,11 +1495,12 @@ impl AppliedSwap {
         staged_name: &str,
         backup_name: &str,
     ) -> Result<(), &'static str> {
-        let parent_fd = ensure_dir_nofollow(
+        let (parent_fd, _) = ensure_dir_nofollow(
             self.xdg_root_fd.as_fd(),
             dest_parents,
             self.euid,
             mode_0755(),
+            self.xdg_root_confined,
         )
         .map_err(|_| "failed opening metadata destination directory safely")?;
 
@@ -1021,6 +1554,7 @@ impl AppliedSwap {
                         self.xdg_root_fd.as_fd(),
                         &parent_refs,
                         self.euid,
+                        self.xdg_root_confined,
                     ) {
                         Ok(parent_fd) => {
                             let has_backup = backup_name.is_some();
@@ -1133,7 +1667,7 @@ pub fn spawn_relaunch(executable: &Path) -> Result<(), UpdaterError> {
 pub fn prune_previous_backups(home: &Path) -> Result<usize, UpdaterError> {
     let euid = rustix::process::geteuid().as_raw();
     let bin_dir = home.join(".local/bin");
-    let bin_dir_fd = walk_dir_nofollow(&bin_dir, home, euid)?;
+    let (bin_dir_fd, _) = walk_dir_nofollow(&bin_dir, home, euid)?;
     let _lock_fd = acquire_update_lock(bin_dir_fd.as_fd(), euid)?;
 
     let list_fd = dup_dir_fd(bin_dir_fd.as_fd())?;
@@ -1333,9 +1867,9 @@ fn open_or_create_xdg_root(
     home: &Path,
     xdg_data_home: &Path,
     euid: u32,
-) -> Result<OwnedFd, UpdaterError> {
+) -> Result<(OwnedFd, bool), UpdaterError> {
     if let Ok(rel) = xdg_data_home.strip_prefix(home) {
-        let home_fd = walk_dir_nofollow(home, home, euid)?;
+        let (home_fd, home_confined) = walk_dir_nofollow(home, home, euid)?;
         let mut parts = Vec::new();
         for comp in rel.components() {
             match comp {
@@ -1353,9 +1887,9 @@ fn open_or_create_xdg_root(
             }
         }
         if parts.is_empty() {
-            Ok(home_fd)
+            Ok((home_fd, home_confined))
         } else {
-            ensure_dir_nofollow(home_fd.as_fd(), &parts, euid, mode_0755())
+            ensure_dir_nofollow(home_fd.as_fd(), &parts, euid, mode_0755(), home_confined)
         }
     } else {
         walk_dir_nofollow(xdg_data_home, xdg_data_home, euid)
@@ -1367,7 +1901,30 @@ fn ensure_dir_nofollow(
     segments: &[&str],
     euid: u32,
     mode: Mode,
-) -> Result<OwnedFd, UpdaterError> {
+    confined_to_euid: bool,
+) -> Result<(OwnedFd, bool), UpdaterError> {
+    ensure_dir_nofollow_with_upg(
+        base_fd,
+        segments,
+        euid,
+        mode,
+        confined_to_euid,
+        is_strict_upg,
+    )
+}
+
+pub(crate) fn ensure_dir_nofollow_with_upg<F>(
+    base_fd: BorrowedFd<'_>,
+    segments: &[&str],
+    euid: u32,
+    mode: Mode,
+    mut confined_to_euid: bool,
+    is_upg: F,
+) -> Result<(OwnedFd, bool), UpdaterError>
+where
+    F: FnMut(u32, u32) -> bool,
+{
+    let mut upg = UpgMemo::new(is_upg);
     let mut current = dup_dir_fd(base_fd)?;
     for &seg in segments {
         match mkdirat(&current, seg, mode) {
@@ -1383,17 +1940,35 @@ fn ensure_dir_nofollow(
         .map_err(|_| UpdaterError::UnsafePath("destination directory missing or symlinked"))?;
         let st = fstat(&next)
             .map_err(|_| UpdaterError::UnsafePath("failed stating destination directory"))?;
-        check_dir_stat(&st, true, euid)?;
+        confined_to_euid =
+            check_dir_stat_with(next.as_fd(), &st, true, euid, confined_to_euid, |u, g| {
+                upg.is_strict_upg(u, g)
+            })?;
         current = next;
     }
-    Ok(current)
+    Ok((current, confined_to_euid))
 }
 
 fn open_existing_dir_nofollow(
     base_fd: BorrowedFd<'_>,
     segments: &[&str],
     euid: u32,
+    confined_to_euid: bool,
 ) -> Result<OwnedFd, UpdaterError> {
+    open_existing_dir_nofollow_with_upg(base_fd, segments, euid, confined_to_euid, is_strict_upg)
+}
+
+pub(crate) fn open_existing_dir_nofollow_with_upg<F>(
+    base_fd: BorrowedFd<'_>,
+    segments: &[&str],
+    euid: u32,
+    mut confined_to_euid: bool,
+    is_upg: F,
+) -> Result<OwnedFd, UpdaterError>
+where
+    F: FnMut(u32, u32) -> bool,
+{
+    let mut upg = UpgMemo::new(is_upg);
     let mut current = dup_dir_fd(base_fd)?;
     for &seg in segments {
         let next = openat(
@@ -1405,7 +1980,10 @@ fn open_existing_dir_nofollow(
         .map_err(|_| UpdaterError::UnsafePath("rollback directory missing or symlinked"))?;
         let st = fstat(&next)
             .map_err(|_| UpdaterError::UnsafePath("failed stating rollback directory"))?;
-        check_dir_stat(&st, true, euid)?;
+        confined_to_euid =
+            check_dir_stat_with(next.as_fd(), &st, true, euid, confined_to_euid, |u, g| {
+                upg.is_strict_upg(u, g)
+            })?;
         current = next;
     }
     Ok(current)

@@ -67,7 +67,11 @@ executable at `~/.local/bin/gitturtle`. Icons and the application entry go under
 in these paths; desktop `Exec` restrictions require the executable path to
 exclude newlines, tabs, `=` and `%`. `XDG_DATA_HOME` must be absolute. A user-selected home/data root may itself be
 a symlink, but managed descendants, payload paths, backups and the installation
-lock must not redirect through symlinks.
+lock must not redirect through symlinks. Managed directories (`~/.local`,
+`~/.local/bin`, `$XDG_DATA_HOME/gitturtle`, and `$XDG_DATA_HOME/gitturtle/install-backups`)
+are verified via `dir_fd` `O_NOFOLLOW` and tightened against group/world write
+bits (for example `0775 -> 0755` under `umask 0002`, and `0700` for backups)
+without widening restrictive user umasks such as `0077`.
 
 Open **GitTurtle** in the application menu. Its desktop file is
 `applications/com.gitturtle.GitTurtle.desktop`, named after the application ID,
@@ -343,9 +347,15 @@ Launch tool lookup also includes `$XDG_DATA_HOME/omarchy/bin`.
   auto-repeat.
 - **Packaging preparation (local/unpublished):** Alongside the portable `.tar.gz`
   bundle (`scripts/package-linux.sh`) and Arch AUR recipe
-  (`packaging/aur/gitturtle-bin/`), the repository includes local Debian/Ubuntu
-  `.deb` packaging (`scripts/package-deb.sh`) and Flatpak manifest preparation
-  (`packaging/flatpak/com.gitturtle.GitTurtle.yml`). None are published yet.
+  (`packaging/aur/gitturtle-bin/`, listing `curl` in `optdepends` for in-app
+  update checks), the repository includes local Debian/Ubuntu `.deb` packaging
+  (`scripts/package-deb.sh`, setting `Homepage: https://gitturtle.com`,
+  `Depends: libc6 (>= 2.39)`, `Recommends` including `curl`,
+  `mesa-vulkan-drivers`, `libwayland-cursor0`, and
+  `gnome-keyring | kwallet6 | keepassxc`, and installing AppStream metainfo to
+  `/usr/share/metainfo/com.gitturtle.GitTurtle.metainfo.xml`) and Flatpak
+  manifest preparation (`packaging/flatpak/com.gitturtle.GitTurtle.yml`). None
+  are published yet.
 
 **Menu → Open repository in editor** opens the repository in your Omarchy editor
 (what `omarchy launch editor` opens; Neovim and other terminal editors run in your
@@ -753,8 +763,10 @@ menu item. Linux keyboard shortcuts use Control instead of Command.
   `ufbx` and GLB `EXT_meshopt_compression` views via `meshopt`) run on x86-64
   and AArch64 in GitTurtle's own helper process: the app starts its own
   executable per request, the helper preloads optional `libdav1d.so.7` before
-  confining itself (resource limits, one thread, `no_new_privs` and a seccomp
-  filter that allows no file, network or process calls) and decodes with
+  confining itself (closing inherited descriptors via `close_range` with
+  `/proc/self/fd` fallback on `ENOSYS` or `EPERM`, resource limits, one thread,
+  `no_new_privs` and a seccomp filter that allows no file, network or process
+  calls) and decodes with
   [hayro](https://github.com/LaurenzV/hayro) for PDF, its `hayro-jpeg2000` for
   JPEG 2000, `mp4parse` with optional system `libdav1d` for AVIF, and
   `ufbx`/`meshopt` for 3D native geometry, and the app kills it after 10

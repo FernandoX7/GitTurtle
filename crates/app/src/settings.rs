@@ -638,6 +638,7 @@ impl GitTurtle {
     }
 
     pub(super) fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        crate::updater::AppUpdater::refresh_sparkle_settings(cx);
         self.ensure_settings_ui(window, cx);
         self.ensure_theme_cards(cx);
         if self.page != AppPage::Settings {
@@ -2468,6 +2469,15 @@ impl GitTurtle {
                         crate::updater::sanitize_ui_text(&path.display().to_string())
                     )
                 });
+                let reset_error_line = snap.reset_error.as_ref().map(|err| {
+                    format!("Reset failed: {}", crate::updater::sanitize_ui_text(err))
+                });
+                let reset_in_flight = snap.reset_in_flight;
+                let reset_label = if reset_in_flight {
+                    "Resetting…"
+                } else {
+                    "Reset Updater State"
+                };
                 let reset_keep = vec![Some(reset_focus.clone())];
                 col.child(
                     div()
@@ -2495,6 +2505,15 @@ impl GitTurtle {
                         .when_some(path_line, |box_el, line| {
                             box_el.child(div().min_w_0().code_font(cx).child(line))
                         })
+                        .when_some(reset_error_line, |box_el, line| {
+                            box_el.child(
+                                div()
+                                    .debug_selector(|| "settings-updates-reset-error".into())
+                                    .min_w_0()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(line),
+                            )
+                        })
                         .child(
                             div()
                                 .on_children_prepainted(self.keep_in_view(reset_keep, cx))
@@ -2503,16 +2522,19 @@ impl GitTurtle {
                                     crate::tags::bordered_in_place(
                                         button(
                                             "settings-updates-reset-store",
-                                            "Reset Updater State",
+                                            reset_label,
                                             "",
                                             false,
                                         ),
                                         crate::appearance::ui_size(crate::LABEL_INSET),
                                     )
+                                    .disabled(reset_in_flight)
                                     .track_focus(&reset_focus)
                                     .debug_selector(|| "settings-updates-reset-store".into())
-                                    .on_click(|_, _, cx| {
-                                        crate::updater::AppUpdater::reset_corrupt_store(cx);
+                                    .on_click(move |_, _, cx| {
+                                        if !reset_in_flight {
+                                            crate::updater::AppUpdater::reset_corrupt_store(cx);
+                                        }
                                     }),
                                 ),
                         ),

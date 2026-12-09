@@ -17,6 +17,7 @@ pkgbase = gitturtle-bin
 	depends = libglvnd
 	depends = git
 	depends = hicolor-icon-theme
+	optdepends = curl: check for signed GitTurtle updates in-app
 	optdepends = dav1d: AVIF image preview decoding (loaded dynamically in the confined helper)
 	optdepends = git-lfs: download Git LFS files on request
 	optdepends = github-cli: connect a GitHub account and review pull requests

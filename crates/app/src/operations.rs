@@ -136,6 +136,10 @@ impl UpdateShutdownGate {
             .draining
     }
 
+    pub(crate) fn syncs_linux_helpers(&self) -> bool {
+        self.sync_linux_helpers
+    }
+
     pub(crate) fn pending_writes(&self) -> usize {
         self.inner
             .lock()

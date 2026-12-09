@@ -101,6 +101,7 @@ class AurPackageTests(unittest.TestCase):
         self.assertEqual(values["arch"], list(LABELS))
         self.assertEqual((values["provides"], values["conflicts"], values["license"], values["url"]),
                          (["gitturtle"], ["gitturtle"], ["MIT"], [REPOSITORY]))
+        self.assertIn("curl: check for signed GitTurtle updates in-app", values["optdepends"])
 
     def test_sources_are_the_release_assets_of_each_architecture(self):
         self.assertRegex(self.commit, r"\A[0-9a-f]{40}\Z")

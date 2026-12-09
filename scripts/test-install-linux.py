@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -426,6 +427,142 @@ class BundlePayloadTests(unittest.TestCase):
         installer.backup_entries(backup, self.home, self.data)
         self.assertFalse((self.data / "gitturtle/licenses/LICENSE").exists())
 
+    def test_umask_0002_enforces_0755_and_tightens_existing_0775_managed_dirs(self):
+        old_umask = os.umask(0o002)
+        try:
+            # 1. Fresh install under umask 0002 creates all managed dirs as 0755 (never 0775),
+            #    while preserving an existing 0700 XDG_DATA_HOME root without widening it.
+            fresh_home = self.root / "fresh-home"
+            fresh_home.mkdir(mode=0o750)
+            os.chmod(fresh_home, 0o750)
+            fresh_data = fresh_home / ".local/share"
+            (fresh_home / ".local").mkdir(mode=0o755)
+            os.chmod(fresh_home / ".local", 0o755)
+            fresh_data.mkdir(mode=0o700)
+            os.chmod(fresh_data, 0o700)
+
+            context, _ = self.native_doubles()
+            with context:
+                installer.install_bundle(fresh_home, fresh_data)
+
+            self.assertEqual(stat.S_IMODE(fresh_data.stat().st_mode), 0o700)
+            for managed in (
+                fresh_home / ".local",
+                fresh_home / ".local/bin",
+                fresh_data / "gitturtle",
+                fresh_data / "gitturtle/licenses",
+                fresh_data / "applications",
+                fresh_data / "icons",
+                fresh_data / "icons/hicolor/16x16/apps",
+            ):
+                self.assertEqual(
+                    stat.S_IMODE(managed.stat().st_mode),
+                    0o755,
+                    f"expected 0755 for {managed}",
+                )
+
+            # 2. Pre-existing 0775 user-owned ~/.local, ~/.local/bin, and ~/.local/share/gitturtle
+            #    are tightened to 0755 on upgrade, and install-backups is 0700.
+            for dir_path in (
+                fresh_home / ".local",
+                fresh_home / ".local/bin",
+                fresh_data / "gitturtle",
+            ):
+                os.chmod(dir_path, 0o775)
+                self.assertEqual(stat.S_IMODE(dir_path.stat().st_mode), 0o775)
+
+            context, _ = self.native_doubles()
+            with context:
+                installer.install_bundle(fresh_home, fresh_data)
+
+            self.assertEqual(stat.S_IMODE(fresh_data.stat().st_mode), 0o700)
+            for dir_path in (
+                fresh_home / ".local",
+                fresh_home / ".local/bin",
+                fresh_data / "gitturtle",
+            ):
+                self.assertEqual(
+                    stat.S_IMODE(dir_path.stat().st_mode),
+                    0o755,
+                    f"expected tightened 0755 for {dir_path}",
+                )
+            self.assertEqual(
+                stat.S_IMODE((fresh_data / "gitturtle/install-backups").stat().st_mode),
+                0o700,
+            )
+
+            # 3. Existing 0700 ~/.local/bin is never widened to 0755.
+            os.chmod(fresh_home / ".local/bin", 0o700)
+            context, _ = self.native_doubles()
+            with context:
+                installer.install_bundle(fresh_home, fresh_data)
+            self.assertEqual(stat.S_IMODE((fresh_home / ".local/bin").stat().st_mode), 0o700)
+        finally:
+            os.umask(old_umask)
+
+    def test_tighten_refuses_symlinked_managed_dirs_without_chmodding_target(self):
+        external = self.root / "external-0775"
+        external.mkdir()
+        os.chmod(external, 0o775)
+        sym_home = self.root / "sym-home"
+        (sym_home / ".local").mkdir(parents=True)
+        (sym_home / ".local/bin").symlink_to(external, target_is_directory=True)
+
+        context, _ = self.native_doubles()
+        with context, self.assertRaisesRegex(RuntimeError, "symlink|invalid installation directory"):
+            installer.install_bundle(sym_home, self.data)
+        self.assertEqual(stat.S_IMODE(external.stat().st_mode), 0o775)
+
+        # Broken/dangling symlink at managed directory is also refused cleanly.
+        dangling_home = self.root / "dangling-home"
+        (dangling_home / ".local").mkdir(parents=True)
+        (dangling_home / ".local/bin").symlink_to(self.root / "does-not-exist", target_is_directory=True)
+        context, _ = self.native_doubles()
+        with context, self.assertRaisesRegex(RuntimeError, "symlink|invalid installation directory"):
+            installer.install_bundle(dangling_home, self.data)
+
+    def test_umask_0077_preserves_0700_and_non_owned_managed_dir_fails_closed(self):
+        old_umask = os.umask(0o077)
+        try:
+            private_home = self.root / "private-home"
+            private_home.mkdir(mode=0o700)
+            os.chmod(private_home, 0o700)
+            private_data = private_home / ".local/share"
+
+            context, _ = self.native_doubles()
+            with context:
+                installer.install_bundle(private_home, private_data)
+
+            for managed in (
+                private_home / ".local",
+                private_home / ".local/bin",
+                private_data,
+                private_data / "gitturtle",
+                private_data / "gitturtle/licenses",
+            ):
+                self.assertEqual(
+                    stat.S_IMODE(managed.stat().st_mode),
+                    0o700,
+                    f"umask 0077 must not be widened for {managed}",
+                )
+        finally:
+            os.umask(old_umask)
+
+        # Foreign-owned managed directory fails closed instead of installing into it.
+        foreign_uid = os.geteuid() + 1
+        real_fstat = os.fstat
+
+        def fake_foreign_fstat(fd):
+            st = real_fstat(fd)
+            return os.stat_result((
+                st.st_mode, st.st_ino, st.st_dev, st.st_nlink,
+                foreign_uid, st.st_gid, st.st_size, st.st_atime, st.st_mtime, st.st_ctime,
+            ))
+
+        with patch.object(installer.os, "fstat", side_effect=fake_foreign_fstat):
+            with self.assertRaisesRegex(RuntimeError, "invalid installation directory"):
+                installer.ensure_owned_subdir(self.data, "gitturtle")
+
 
 class InstallationLockTests(unittest.TestCase):
     def setUp(self):
@@ -466,6 +603,21 @@ class InstallationLockTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Invalid installation lock"):
             self.invoke()
         self.assertEqual(marker.read_text(), "preserve")
+
+    def test_install_tightens_support_dir_under_umask_0002(self):
+        old_umask = os.umask(0o002)
+        try:
+            os.chmod(self.support, 0o775)
+            with (patch.object(installer.Path, "home", return_value=self.home),
+                  patch.object(installer, "data_path", return_value=self.data),
+                  patch.object(installer.platform, "system", return_value="Linux"),
+                  patch.object(installer.platform, "machine", return_value="x86_64"),
+                  patch.object(sys, "argv", ["install.py"]),
+                  patch.object(installer, "install_bundle")):
+                installer.install()
+            self.assertEqual(stat.S_IMODE(self.support.stat().st_mode), 0o755)
+        finally:
+            os.umask(old_umask)
 
 
 if __name__ == "__main__":

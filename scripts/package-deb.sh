@@ -110,15 +110,24 @@ trap 'rm -rf "$staging"' EXIT
 
 pkg="$staging/pkg"
 app_id="com.gitturtle.GitTurtle"
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+metainfo_src="$repo_root/packaging/flatpak/${app_id}.metainfo.xml"
+if [[ ! -f "$metainfo_src" || -L "$metainfo_src" ]]; then
+  echo "Missing regular AppStream metainfo file: $metainfo_src" >&2
+  exit 1
+fi
+
 mkdir -p \
   "$pkg/DEBIAN" \
   "$pkg/usr/bin" \
   "$pkg/usr/share/applications" \
+  "$pkg/usr/share/metainfo" \
   "$pkg/usr/share/doc/gitturtle/licenses"
 
 install -m755 "$bundle/bin/gitturtle" "$pkg/usr/bin/gitturtle"
 install -m644 "$bundle/README.md" "$pkg/usr/share/doc/gitturtle/README.md"
 install -m644 "$bundle/licenses/LICENSE" "$pkg/usr/share/doc/gitturtle/copyright"
+install -m644 "$metainfo_src" "$pkg/usr/share/metainfo/${app_id}.metainfo.xml"
 
 while IFS= read -r -d '' rel; do
   rel="${rel#./}"
@@ -166,9 +175,9 @@ Priority: optional
 Architecture: ${deb_arch}
 Installed-Size: ${installed_kb}
 Maintainer: GitTurtle Contributors <gitturtle@users.noreply.github.com>
-Homepage: https://github.com/FernandoX7/GitTurtle
-Depends: libc6, libgcc-s1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1, libvulkan1, libegl1, git, hicolor-icon-theme
-Recommends: libdav1d7, xdg-desktop-portal, xdg-utils, libglib2.0-0t64 | libglib2.0-0, fontconfig, openssh-client
+Homepage: https://gitturtle.com
+Depends: libc6 (>= 2.39), libgcc-s1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1, libvulkan1, libegl1, git, hicolor-icon-theme
+Recommends: libdav1d7, curl, mesa-vulkan-drivers, libwayland-cursor0, gnome-keyring | kwallet6 | keepassxc, xdg-desktop-portal, xdg-utils, libglib2.0-0t64 | libglib2.0-0, fontconfig, openssh-client
 Suggests: git-lfs, gh
 Description: Fast native Git client for history inspection and everyday Git work
  GitTurtle is a fast native Rust/GPUI Git client built for clear history

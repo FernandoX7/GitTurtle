@@ -786,6 +786,18 @@ pub(super) fn current_unix_secs() -> i64 {
 /// socket listener, spawns the relaunched binary with zero CLI arguments, and
 /// explicitly removes all staging directories before the caller exits.
 ///
+/// `AppliedSwap` keeps its `O_CLOEXEC` exclusive `flock` held across
+/// `spawn_relaunch()`, `rollback()`, and `cleanup_staging()` so no concurrent
+/// updater or pruner can race a rollback or cleanup; the relaunched child's
+/// startup pruner (`spawn_backup_prune`) retries with bounded backoff strictly
+/// on `UpdaterError::AlreadyLocked`.
+///
+/// `shutdown_single_instance_listener()` runs strictly after `apply()` succeeds
+/// and before `spawn_relaunch()` so the new process does not hand off to this
+/// exiting instance; if `spawn_relaunch()` returns `Err`, `applied.rollback()`
+/// restores the prior binary and metadata and the UI caller re-binds the
+/// single-instance listener via `crate::restore_single_instance_listener(cx)`.
+///
 /// Must run strictly off the UI thread after active Git writes, pending drafts,
 /// and confined helper processes have drained.
 pub(super) fn execute_linux_swap_and_relaunch(staged: StagedUpdate) -> Result<(), String> {

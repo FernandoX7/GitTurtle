@@ -332,14 +332,22 @@ pub fn parse_dpkg_query_owner(stdout: &str) -> Option<String> {
     None
 }
 
-/// Verifies via `O_NOFOLLOW` / `lstat` that a fixed system tool binary (such as
-/// `/usr/bin/curl`, `/usr/bin/pacman`, or `/usr/bin/dpkg-query`) is an executable
-/// regular file owned by `root` (or UID `65534` when `allow_flatpak_nobody` is true)
-/// with no setuid/setgid/sticky or group/world write bits (`mode & 0o7022 == 0`),
-/// located beneath non-writable root-owned directories.
+/// Verifies via `O_NOFOLLOW` directory traversal and regular-file opening that a
+/// fixed system tool binary (such as `/usr/bin/curl`, `/usr/bin/pacman`, or
+/// `/usr/bin/dpkg-query`) is an executable regular file with no setuid/setgid/sticky
+/// or group/world write bits (`mode & 0o7022 == 0`), located beneath non-writable
+/// trusted directories.
+///
+/// On the host (`in_flatpak == false`), every directory and the executable leaf must
+/// be owned by `root` (`uid == 0`). Inside a Flatpak sandbox (`in_flatpak == true`),
+/// UID `65534` (`nobody`) is permitted, and for `--user` Flatpak sandboxes `st_uid == euid`
+/// is additionally permitted on `/` (when `(mode & 0o022) == 0`) and on `/usr`,
+/// `/usr/bin`, and the opened regular-file leaf (`O_RDONLY | O_NOFOLLOW | O_CLOEXEC`,
+/// never `O_PATH`) solely when `fstatvfs` confirms `StatVfsMountFlags::RDONLY`.
 #[cfg(unix)]
-pub fn verify_system_tool(path: &Path, allow_flatpak_nobody: bool) -> Result<(), UpdaterError> {
-    use rustix::fs::{AtFlags, CWD, FileType, Mode, OFlags, fstat, openat, statat};
+pub fn verify_system_tool(path: &Path, in_flatpak: bool) -> Result<(), UpdaterError> {
+    use rustix::fs::{CWD, FileType, Mode, OFlags, StatVfsMountFlags, fstat, fstatvfs, openat};
+    use std::ffi::OsStr;
 
     if !path.is_absolute() {
         return Err(UpdaterError::TransportUnavailable(
@@ -365,8 +373,9 @@ pub fn verify_system_tool(path: &Path, allow_flatpak_nobody: bool) -> Result<(),
         ));
     };
 
-    let owner_allowed =
-        |uid: u32| uid == 0 || (allow_flatpak_nobody && uid == FLATPAK_MAPPED_NOBODY_UID);
+    let euid = rustix::process::geteuid().as_raw();
+    let in_usr_bin =
+        matches!(parents, [p0, p1] if *p0 == OsStr::new("usr") && *p1 == OsStr::new("bin"));
 
     let mut dir_fd = openat(
         CWD,
@@ -377,7 +386,9 @@ pub fn verify_system_tool(path: &Path, allow_flatpak_nobody: bool) -> Result<(),
     .map_err(|_| UpdaterError::TransportUnavailable("unable to open root directory"))?;
     let root_st = fstat(&dir_fd)
         .map_err(|_| UpdaterError::TransportUnavailable("unable to stat root directory"))?;
-    if !owner_allowed(root_st.st_uid) || (root_st.st_mode & 0o022) != 0 {
+    if FileType::from_raw_mode(root_st.st_mode) != FileType::Directory
+        || !system_tool_root_dir_allowed(root_st.st_uid, stat_mode_u32(&root_st), in_flatpak, euid)
+    {
         return Err(UpdaterError::TransportUnavailable(
             "root directory has unsafe ownership or write permissions",
         ));
@@ -398,9 +409,20 @@ pub fn verify_system_tool(path: &Path, allow_flatpak_nobody: bool) -> Result<(),
         let st = fstat(&next).map_err(|_| {
             UpdaterError::TransportUnavailable("unable to stat system tool parent directory")
         })?;
+        let is_rdonly = if in_flatpak && in_usr_bin && st.st_uid == euid && st.st_uid != 0 {
+            fstatvfs(&next).is_ok_and(|vfs| vfs.f_flag.contains(StatVfsMountFlags::RDONLY))
+        } else {
+            false
+        };
         if FileType::from_raw_mode(st.st_mode) != FileType::Directory
-            || !owner_allowed(st.st_uid)
-            || (st.st_mode & 0o022) != 0
+            || !system_tool_parent_dir_allowed(
+                st.st_uid,
+                stat_mode_u32(&st),
+                is_rdonly,
+                in_flatpak,
+                in_usr_bin,
+                euid,
+            )
         {
             return Err(UpdaterError::TransportUnavailable(
                 "system tool parent directory has unsafe ownership or write permissions",
@@ -409,29 +431,103 @@ pub fn verify_system_tool(path: &Path, allow_flatpak_nobody: bool) -> Result<(),
         dir_fd = next;
     }
 
-    let st = statat(&dir_fd, *leaf, AtFlags::SYMLINK_NOFOLLOW)
-        .map_err(|_| UpdaterError::TransportUnavailable("system tool is missing or unreadable"))?;
+    let leaf_fd = openat(
+        &dir_fd,
+        *leaf,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+    .map_err(|_| {
+        UpdaterError::TransportUnavailable("system tool is missing, unreadable, or symlinked")
+    })?;
+    let st = fstat(&leaf_fd)
+        .map_err(|_| UpdaterError::TransportUnavailable("unable to stat system tool"))?;
     if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
         return Err(UpdaterError::TransportUnavailable(
             "system tool must be a regular file (symlinks rejected)",
         ));
     }
-    if !owner_allowed(st.st_uid) {
+    let leaf_mode = stat_mode_u32(&st);
+    let is_rdonly = if in_flatpak && in_usr_bin && st.st_uid == euid && st.st_uid != 0 {
+        fstatvfs(&leaf_fd).is_ok_and(|vfs| vfs.f_flag.contains(StatVfsMountFlags::RDONLY))
+    } else {
+        false
+    };
+    if !system_tool_leaf_owner_allowed(st.st_uid, is_rdonly, in_flatpak, in_usr_bin, euid) {
         return Err(UpdaterError::TransportUnavailable(
             "system tool is not owned by root",
         ));
     }
-    if (st.st_mode & 0o7022) != 0 {
+    if (leaf_mode & 0o7022) != 0 {
         return Err(UpdaterError::TransportUnavailable(
             "system tool has unsafe write or special permission bits",
         ));
     }
-    if (st.st_mode & 0o111) == 0 {
+    if (leaf_mode & 0o111) == 0 {
         return Err(UpdaterError::TransportUnavailable(
             "system tool is not executable",
         ));
     }
     Ok(())
+}
+
+#[cfg(unix)]
+pub(crate) fn system_tool_root_dir_allowed(
+    uid: u32,
+    mode: u32,
+    in_flatpak: bool,
+    euid: u32,
+) -> bool {
+    if (mode & 0o022) != 0 {
+        return false;
+    }
+    uid == 0 || (in_flatpak && (uid == FLATPAK_MAPPED_NOBODY_UID || uid == euid))
+}
+
+#[cfg(unix)]
+pub(crate) fn system_tool_parent_dir_allowed(
+    uid: u32,
+    mode: u32,
+    is_rdonly_mount: bool,
+    in_flatpak: bool,
+    in_usr_bin: bool,
+    euid: u32,
+) -> bool {
+    if (mode & 0o022) != 0 {
+        return false;
+    }
+    if uid == 0 {
+        return true;
+    }
+    in_flatpak
+        && (uid == FLATPAK_MAPPED_NOBODY_UID || (in_usr_bin && uid == euid && is_rdonly_mount))
+}
+
+#[cfg(unix)]
+pub(crate) fn system_tool_leaf_owner_allowed(
+    uid: u32,
+    is_rdonly_mount: bool,
+    in_flatpak: bool,
+    in_usr_bin: bool,
+    euid: u32,
+) -> bool {
+    if uid == 0 {
+        return true;
+    }
+    in_flatpak
+        && (uid == FLATPAK_MAPPED_NOBODY_UID || (in_usr_bin && uid == euid && is_rdonly_mount))
+}
+
+#[cfg(unix)]
+fn stat_mode_u32(st: &rustix::fs::Stat) -> u32 {
+    #[cfg(target_os = "macos")]
+    {
+        u32::from(st.st_mode)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        st.st_mode
+    }
 }
 
 fn path_from_bytes(bytes: &[u8]) -> PathBuf {
@@ -634,7 +730,7 @@ impl OriginProbe for LiveLinuxProbe {
         }
 
         let euid = self.euid();
-        let Ok(bin_dir_fd) = crate::install::walk_dir_nofollow(&bin_dir, &home, euid) else {
+        let Ok((bin_dir_fd, _)) = crate::install::walk_dir_nofollow(&bin_dir, &home, euid) else {
             return UserLocalCheck {
                 is_expected_path: true,
                 ancestors_valid: false,

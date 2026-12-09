@@ -44,14 +44,14 @@ use futures::channel::{mpsc, oneshot};
 use gitturtle_prefs::updater_state::{
     self, LoadOutcome, StartupRecord, StoreError, UpdateConsent, UpdaterState as StoredUpdaterState,
 };
-#[cfg(unix)]
-use gitturtle_updater::AvailableUpdate;
 #[cfg(all(unix, not(target_os = "macos")))]
 use gitturtle_updater::CurlTransport;
 #[cfg(test)]
 use gitturtle_updater::HttpTransport;
 #[cfg(any(test, all(unix, not(target_os = "macos"))))]
 use gitturtle_updater::KeyRing;
+#[cfg(unix)]
+use gitturtle_updater::{AvailableUpdate, UpdaterError};
 use gitturtle_updater::{
     DEFAULT_CHECK_INTERVAL_SECS, InstallOrigin, InstalledIdentity, UpdaterState as EngineState,
 };
@@ -63,6 +63,23 @@ use crate::operations::{DrainOutcome, SerialExecutor, UpdateShutdownGate, global
 const MAX_DRAIN_FLUSH_PASSES: usize = 4;
 const PREFS_WRITER_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 const CONFINED_HELPERS_STOP_TIMEOUT: Duration = Duration::from_secs(5);
+#[cfg(unix)]
+const HELPER_STOP_TIMEOUT_ERROR: &str =
+    "Preview helper processes did not stop in time before restarting to update.";
+/// Bounded retry schedule (~2 s total) when startup backup pruning contends on
+/// the exclusive `.gitturtle-update.lock` held briefly by an exiting pre-relaunch
+/// instance while it finishes `cleanup_staging()`.
+#[cfg(unix)]
+const BACKUP_PRUNE_RETRY_DELAYS: &[Duration] = &[
+    Duration::from_millis(20),
+    Duration::from_millis(40),
+    Duration::from_millis(80),
+    Duration::from_millis(160),
+    Duration::from_millis(300),
+    Duration::from_millis(400),
+    Duration::from_millis(500),
+    Duration::from_millis(500),
+];
 
 const KIB: u64 = 1024;
 const MIB: u64 = 1024 * KIB;
@@ -85,6 +102,8 @@ pub(crate) struct UpdaterSnapshot {
     pub highest_seen_build: u64,
     pub store_corrupt: Option<String>,
     pub store_path: Option<PathBuf>,
+    pub reset_error: Option<String>,
+    pub reset_in_flight: bool,
     pub show_consent_prompt: bool,
     pub banner_dismissed_build: Option<u64>,
     pub ready_on_quit: Option<(String, u64)>,
@@ -115,6 +134,8 @@ impl UpdaterSnapshot {
             highest_seen_build: BUILD_NUMBER,
             store_corrupt: None,
             store_path: None,
+            reset_error: None,
+            reset_in_flight: false,
             show_consent_prompt: false,
             banner_dismissed_build: None,
             ready_on_quit: None,
@@ -246,6 +267,12 @@ fn compute_can_check_manually(snapshot: &UpdaterSnapshot, sparkle_can_check: Opt
 
 fn compute_status_summary(snapshot: &UpdaterSnapshot) -> String {
     if snapshot.store_corrupt.is_some() {
+        if let Some(reset_err) = &snapshot.reset_error {
+            return format!("Could not reset updater state: {reset_err}");
+        }
+        if snapshot.reset_in_flight {
+            return "Resetting updater state file…".to_owned();
+        }
         return "Updater state file is unreadable; automatic checks are paused.".to_owned();
     }
     if snapshot.draining_for_restart {
@@ -319,12 +346,40 @@ fn compute_status_summary(snapshot: &UpdaterSnapshot) -> String {
     }
 }
 
-fn format_corrupt_summary(path: &std::path::Path, reason: &str) -> String {
-    if path.as_os_str().is_empty() {
-        reason.to_owned()
-    } else {
-        format!("{reason} ({})", path.display())
+fn format_corrupt_summary(reason: &str) -> String {
+    sanitize_ui_text(reason)
+}
+
+/// Re-evaluates `snapshot.can_check_manually` after re-querying Sparkle's live
+/// `canCheckForUpdates` flag (for example right after Sparkle's first-run
+/// permission dialog closes). Returns `(can_proceed, snapshot_changed)`.
+#[cfg_attr(
+    all(not(target_os = "macos"), not(test)),
+    expect(
+        dead_code,
+        reason = "invoked on macOS Sparkle manual-check path and cross-platform unit tests"
+    )
+)]
+fn refresh_sparkle_before_manual_check(
+    snapshot: &mut UpdaterSnapshot,
+    query_sparkle_can_check: impl FnOnce(&mut UpdaterSnapshot) -> bool,
+) -> (bool, bool) {
+    if snapshot.can_check_manually {
+        return (true, false);
     }
+    let prev_can_check = snapshot.can_check_manually;
+    let prev_consent = snapshot.consent;
+    let prev_auto_check = snapshot.auto_check_updates;
+    let prev_auto_install = snapshot.auto_install_on_quit;
+    let prev_last_checked = snapshot.last_checked_unix;
+    let sparkle_can_check = query_sparkle_can_check(snapshot);
+    snapshot.recompute_derived(Some(sparkle_can_check));
+    let changed = snapshot.can_check_manually != prev_can_check
+        || snapshot.consent != prev_consent
+        || snapshot.auto_check_updates != prev_auto_check
+        || snapshot.auto_install_on_quit != prev_auto_install
+        || snapshot.last_checked_unix != prev_last_checked;
+    (snapshot.can_check_manually, changed)
 }
 
 #[cfg(unix)]
@@ -432,6 +487,10 @@ pub(crate) struct AppUpdater {
     prune_home_override: Option<PathBuf>,
     #[cfg(test)]
     skip_backup_prune_in_test: bool,
+    #[cfg(test)]
+    helper_stop_override: Option<bool>,
+    #[cfg(test)]
+    quit_dispatched: bool,
 }
 
 impl Global for AppUpdater {}
@@ -608,6 +667,8 @@ impl AppUpdater {
             highest_seen_build: stored_state.highest_seen_build,
             store_corrupt: store_corrupt_text,
             store_path,
+            reset_error: None,
+            reset_in_flight: false,
             show_consent_prompt: false,
             banner_dismissed_build: None,
             ready_on_quit: None,
@@ -677,6 +738,10 @@ impl AppUpdater {
             prune_home_override: None,
             #[cfg(test)]
             skip_backup_prune_in_test: true,
+            #[cfg(test)]
+            helper_stop_override: None,
+            #[cfg(test)]
+            quit_dispatched: false,
         });
     }
 
@@ -808,6 +873,45 @@ impl AppUpdater {
             .unwrap_or_else(UpdaterSnapshot::default_uninitialized)
     }
 
+    /// Re-reads macOS Sparkle settings (such as `canCheckForUpdates` after
+    /// Sparkle's first-run permission dialog closes) and refreshes the UI
+    /// snapshot if anything changed. No-op on non-Sparkle backends.
+    pub(crate) fn refresh_sparkle_settings(cx: &mut App) {
+        #[cfg(target_os = "macos")]
+        {
+            let mut changed = false;
+            if let Some(updater) = try_global_mut(cx)
+                && let Backend::Sparkle(bridge) = &updater.backend
+            {
+                let settings = bridge.read_settings();
+                let prev_can_check = updater.snapshot.can_check_manually;
+                let prev_consent = updater.snapshot.consent;
+                let prev_auto_check = updater.snapshot.auto_check_updates;
+                let prev_auto_install = updater.snapshot.auto_install_on_quit;
+                let prev_last_checked = updater.snapshot.last_checked_unix;
+                apply_sparkle_settings(&mut updater.snapshot, settings);
+                updater
+                    .snapshot
+                    .recompute_derived(Some(settings.can_check_for_updates));
+                if updater.snapshot.can_check_manually != prev_can_check
+                    || updater.snapshot.consent != prev_consent
+                    || updater.snapshot.auto_check_updates != prev_auto_check
+                    || updater.snapshot.auto_install_on_quit != prev_auto_install
+                    || updater.snapshot.last_checked_unix != prev_last_checked
+                {
+                    updater.snapshot.revision_count =
+                        updater.snapshot.revision_count.wrapping_add(1);
+                    changed = true;
+                }
+            }
+            if changed {
+                crate::notify_all_app_windows(cx);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = cx;
+    }
+
     /// Triggers an explicit user-initiated update check.
     ///
     /// On macOS bundled builds, delegates to `SPUStandardUpdaterController`'s
@@ -816,31 +920,46 @@ impl AppUpdater {
     pub(crate) fn check_for_updates_manual(cx: &mut App) {
         let mut changed = false;
         if let Some(updater) = try_global_mut(cx) {
-            if !updater.snapshot.can_check_manually {
-                return;
-            }
-            let highest = updater.highest_seen_build.load(Ordering::Acquire);
-            let skipped = updater.snapshot.skipped_build;
-            match &mut updater.backend {
-                Backend::Inactive => return,
-                #[cfg(target_os = "macos")]
-                Backend::Sparkle(bridge) => {
-                    if bridge.check_for_updates() {
-                        updater.snapshot.state = EngineState::Checking;
-                    }
-                    let settings = bridge.read_settings();
-                    apply_sparkle_settings(&mut updater.snapshot, settings);
-                    updater.refresh_snapshot_with_sparkle(Some(settings.can_check_for_updates));
+            #[cfg(target_os = "macos")]
+            if !updater.snapshot.can_check_manually
+                && let Backend::Sparkle(bridge) = &updater.backend
+            {
+                let (_can_proceed, refreshed) =
+                    refresh_sparkle_before_manual_check(&mut updater.snapshot, |snapshot| {
+                        let settings = bridge.read_settings();
+                        apply_sparkle_settings(snapshot, settings);
+                        settings.can_check_for_updates
+                    });
+                if refreshed {
+                    updater.snapshot.revision_count =
+                        updater.snapshot.revision_count.wrapping_add(1);
                     changed = true;
                 }
-                #[cfg(unix)]
-                Backend::Worker(worker) => {
-                    updater.open_review_dialog = true;
-                    updater.snapshot.banner_dismissed_build = None;
-                    worker.check_now(true, highest, skipped, false);
-                    updater.snapshot.state = EngineState::Checking;
-                    updater.refresh_snapshot();
-                    changed = true;
+            }
+            if updater.snapshot.can_check_manually {
+                let highest = updater.highest_seen_build.load(Ordering::Acquire);
+                let skipped = updater.snapshot.skipped_build;
+                match &mut updater.backend {
+                    Backend::Inactive => {}
+                    #[cfg(target_os = "macos")]
+                    Backend::Sparkle(bridge) => {
+                        if bridge.check_for_updates() {
+                            updater.snapshot.state = EngineState::Checking;
+                        }
+                        let settings = bridge.read_settings();
+                        apply_sparkle_settings(&mut updater.snapshot, settings);
+                        updater.refresh_snapshot_with_sparkle(Some(settings.can_check_for_updates));
+                        changed = true;
+                    }
+                    #[cfg(unix)]
+                    Backend::Worker(worker) => {
+                        updater.open_review_dialog = true;
+                        updater.snapshot.banner_dismissed_build = None;
+                        worker.check_now(true, highest, skipped, false);
+                        updater.snapshot.state = EngineState::Checking;
+                        updater.refresh_snapshot();
+                        changed = true;
+                    }
                 }
             }
         }
@@ -1364,10 +1483,14 @@ impl AppUpdater {
                 return None;
             }
             u.reset_in_flight = true;
+            u.snapshot.reset_in_flight = true;
+            u.snapshot.reset_error = None;
+            u.refresh_snapshot();
             Some((u.installed.build, u.store_path_for_write()))
         }) else {
             return;
         };
+        crate::notify_all_app_windows(cx);
 
         let writer = crate::shared_preferences_writer(cx);
         let receiver = writer.submit(move || match store_override {
@@ -1381,6 +1504,7 @@ impl AppUpdater {
                 let mut changed = false;
                 if let Some(updater) = try_global_mut(cx) {
                     updater.reset_in_flight = false;
+                    updater.snapshot.reset_in_flight = false;
                     match reply {
                         Ok(Ok(Ok(fresh))) => {
                             updater.store_corrupt.store(false, Ordering::Release);
@@ -1388,6 +1512,7 @@ impl AppUpdater {
                                 .highest_seen_build
                                 .store(fresh.highest_seen_build, Ordering::Release);
                             updater.snapshot.store_corrupt = None;
+                            updater.snapshot.reset_error = None;
                             updater.snapshot.highest_seen_build = fresh.highest_seen_build;
                             #[cfg(any(test, target_os = "linux"))]
                             {
@@ -1419,23 +1544,18 @@ impl AppUpdater {
                             }
                         }
                         Ok(Ok(Err(err))) => {
-                            updater.snapshot.state = EngineState::Error {
-                                message: err.to_string(),
-                            };
+                            updater.snapshot.reset_error = Some(sanitize_ui_text(&err.to_string()));
                             updater.refresh_snapshot();
                             changed = true;
                         }
                         Ok(Err(err)) => {
-                            updater.snapshot.state = EngineState::Error {
-                                message: err.to_string(),
-                            };
+                            updater.snapshot.reset_error = Some(sanitize_ui_text(&err.to_string()));
                             updater.refresh_snapshot();
                             changed = true;
                         }
                         Err(_) => {
-                            updater.snapshot.state = EngineState::Error {
-                                message: "Unable to reset updater state file.".to_owned(),
-                            };
+                            updater.snapshot.reset_error =
+                                Some("Unable to reset updater state file.".to_owned());
                             updater.refresh_snapshot();
                             changed = true;
                         }
@@ -1457,6 +1577,7 @@ impl AppUpdater {
     pub(crate) fn begin_graceful_quit(cx: &mut App) {
         let writer = crate::shared_preferences_writer(cx);
         let gate = shutdown_gate_for(cx);
+        let stop_helpers = stop_helpers_for(cx);
 
         let drain_generation = if let Some(updater) = try_global_mut(cx) {
             if updater.quit_in_flight
@@ -1478,8 +1599,10 @@ impl AppUpdater {
         crate::notify_all_app_windows(cx);
 
         let task = cx.spawn(async move |cx| {
-            let outcome = drain_writes_and_drafts_with_gate(Arc::clone(&gate), writer, cx).await;
-            if outcome != DrainOutcome::Drained {
+            let outcome =
+                drain_writes_and_drafts_with_stopper(Arc::clone(&gate), writer, stop_helpers, cx)
+                    .await;
+            if outcome == HelperDrainOutcome::Aborted {
                 cx.update(|cx| {
                     if let Some(updater) = try_global_mut(cx)
                         && drain_generation == Some(updater.drain_generation)
@@ -1492,6 +1615,7 @@ impl AppUpdater {
                 });
                 return;
             }
+            let helpers_stopped = outcome == HelperDrainOutcome::Drained;
 
             cx.update(|cx| {
                 let still_valid = gate.is_draining()
@@ -1512,24 +1636,32 @@ impl AppUpdater {
                 }
 
                 #[cfg(unix)]
-                let staged_entry = if let Some(updater) = try_global_mut(cx) {
-                    let allow_quit_swap = updater.snapshot.background_install_on_quit_enabled()
+                let quit_stage_action = if let Some(updater) = try_global_mut(cx) {
+                    let allow_quit_swap = helpers_stopped
+                        && updater.snapshot.background_install_on_quit_enabled()
                         && !updater.store_corrupt.load(Ordering::Acquire);
                     if let Backend::Worker(worker) = &mut updater.backend {
                         if allow_quit_swap {
-                            worker.take_staged_for_quit().inspect(|entry| {
+                            worker.take_staged_for_quit().map(|entry| {
                                 updater.snapshot.state = EngineState::Installing {
                                     update: entry.update.clone(),
                                 };
                                 updater.snapshot.ready_on_quit = None;
                                 updater.refresh_snapshot();
+                                (entry, true)
                             })
                         } else {
-                            worker.discard_staged_for_quit();
-                            if updater.snapshot.ready_on_quit.take().is_some() {
+                            let had_ready = updater.snapshot.ready_on_quit.take().is_some();
+                            let skipped = worker.take_staged_for_quit();
+                            if !helpers_stopped && (had_ready || skipped.is_some()) {
+                                eprintln!(
+                                    "GitTurtle update on quit skipped: preview helper processes did not stop in time."
+                                );
+                            }
+                            if had_ready || skipped.is_some() {
                                 updater.refresh_snapshot();
                             }
-                            None
+                            skipped.map(|entry| (entry, false))
                         }
                     } else {
                         None
@@ -1537,22 +1669,36 @@ impl AppUpdater {
                 } else {
                     None
                 };
+                #[cfg(not(unix))]
+                let _ = helpers_stopped;
 
                 #[cfg(unix)]
-                if let Some(entry) = staged_entry {
-                    // Detach the post-take_staged_for_quit swap + quit task so
-                    // nothing can cancel it mid-swap once `Installing` is latched.
+                if let Some((entry, should_apply)) = quit_stage_action {
+                    // Detach the post-take_staged_for_quit swap/cleanup + quit task so
+                    // nothing can cancel it mid-swap or drop staging cleanup before exit.
                     cx.spawn(async move |cx| {
-                        let result = run_on_dedicated_thread("gitturtle-updater-quit", move || {
-                            worker::execute_linux_swap_on_quit(entry.staged)
-                        })
-                        .await;
-                        if let Some(Err(message)) = result {
-                            eprintln!("GitTurtle update on quit failed: {message}");
+                        if should_apply {
+                            let result =
+                                run_on_dedicated_thread("gitturtle-updater-quit", move || {
+                                    worker::execute_linux_swap_on_quit(entry.staged)
+                                })
+                                .await;
+                            if let Some(Err(message)) = result {
+                                eprintln!("GitTurtle update on quit failed: {message}");
+                            }
+                        } else {
+                            let _ = run_on_dedicated_thread("gitturtle-updater-clean", move || {
+                                entry.staged.cleanup();
+                            })
+                            .await;
                         }
                         cx.update(|cx| {
                             #[cfg(all(target_os = "macos", not(test)))]
                             macos::approve_immediate_terminate();
+                            #[cfg(test)]
+                            if let Some(updater) = try_global_mut(cx) {
+                                updater.quit_dispatched = true;
+                            }
                             cx.quit();
                         });
                     })
@@ -1568,6 +1714,10 @@ impl AppUpdater {
                 macos::approve_immediate_terminate();
                 if let Some(updater) = try_global_mut(cx) {
                     updater.drain_task = None;
+                    #[cfg(test)]
+                    {
+                        updater.quit_dispatched = true;
+                    }
                 }
                 cx.quit();
             });
@@ -1602,6 +1752,7 @@ impl AppUpdater {
     fn begin_linux_restart_install(update: AvailableUpdate, cx: &mut App) {
         let writer = crate::shared_preferences_writer(cx);
         let gate = shutdown_gate_for(cx);
+        let stop_helpers = stop_helpers_for(cx);
 
         let Some(generation) = try_global_mut(cx).and_then(|updater| {
             if updater.store_corrupt.load(Ordering::Acquire)
@@ -1624,15 +1775,27 @@ impl AppUpdater {
         crate::notify_all_app_windows(cx);
 
         let task = cx.spawn(async move |cx| {
-            let outcome = drain_writes_and_drafts_with_gate(Arc::clone(&gate), writer, cx).await;
-            if outcome != DrainOutcome::Drained {
+            let outcome =
+                drain_writes_and_drafts_with_stopper(Arc::clone(&gate), writer, stop_helpers, cx)
+                    .await;
+            if outcome != HelperDrainOutcome::Drained {
                 cx.update(|cx| {
                     if let Some(updater) = try_global_mut(cx)
                         && updater.drain_generation == generation
                     {
+                        if let Backend::Worker(worker) = &mut updater.backend {
+                            worker.discard_non_quit_staged();
+                        }
+                        updater.drain_task = None;
                         gate.reopen();
                         updater.snapshot.draining_for_restart = false;
-                        updater.snapshot.state = EngineState::Idle;
+                        updater.snapshot.state = if outcome == HelperDrainOutcome::HelpersTimedOut {
+                            EngineState::Error {
+                                message: HELPER_STOP_TIMEOUT_ERROR.to_owned(),
+                            }
+                        } else {
+                            EngineState::Idle
+                        };
                         updater.refresh_snapshot();
                     }
                     crate::notify_all_app_windows(cx);
@@ -1734,6 +1897,8 @@ impl AppUpdater {
                         Err(message) => {
                             gate_for_swap.reopen();
                             cx.update(|cx| {
+                                #[cfg(target_os = "linux")]
+                                crate::restore_single_instance_listener(cx);
                                 if let Some(updater) = try_global_mut(cx) {
                                     updater.snapshot.draining_for_restart = false;
                                     updater.snapshot.ready_on_quit = None;
@@ -1879,7 +2044,11 @@ impl AppUpdater {
             updater.store_corrupt.store(true, Ordering::Release);
             updater.periodic_task = None;
             updater.snapshot.show_consent_prompt = false;
-            updater.snapshot.store_corrupt = Some(format_corrupt_summary(&path, &reason));
+            updater.snapshot.store_corrupt = Some(format_corrupt_summary(&reason));
+            updater.snapshot.reset_error = None;
+            if !updater.reset_in_flight {
+                updater.snapshot.reset_in_flight = false;
+            }
             if !path.as_os_str().is_empty() {
                 updater.snapshot.store_path = Some(path);
             }
@@ -2069,6 +2238,8 @@ impl AppUpdater {
             highest_seen_build: stored_state.highest_seen_build,
             store_corrupt: store_corrupt_text,
             store_path: store_path_override.clone().or(parsed_store_path),
+            reset_error: None,
+            reset_in_flight: false,
             show_consent_prompt: false,
             banner_dismissed_build: None,
             ready_on_quit: None,
@@ -2103,7 +2274,27 @@ impl AppUpdater {
             _test_temp_dir: temp_dir,
             prune_home_override: None,
             skip_backup_prune_in_test: true,
+            helper_stop_override: None,
+            quit_dispatched: false,
         });
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_helper_stop_override_for_test(value: Option<bool>, cx: &mut App) {
+        if let Some(updater) = try_global_mut(cx) {
+            updater.helper_stop_override = value;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn quit_dispatched_for_test(cx: &App) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|updater| updater.quit_dispatched)
+    }
+
+    #[cfg(all(test, unix))]
+    pub(super) fn begin_linux_restart_install_for_test(update: AvailableUpdate, cx: &mut App) {
+        Self::begin_linux_restart_install(update, cx);
     }
 
     /// Returns this `AppUpdater`'s isolated test shutdown gate (falling back to
@@ -2179,10 +2370,25 @@ impl AppUpdater {
                 _test_temp_dir: None,
                 prune_home_override: None,
                 skip_backup_prune_in_test: true,
+                helper_stop_override: None,
+                quit_dispatched: false,
             });
         }
         crate::notify_all_app_windows(cx);
     }
+}
+
+fn stop_helpers_for(cx: &App) -> Option<fn(Duration) -> bool> {
+    #[cfg(test)]
+    if let Some(override_val) = cx
+        .try_global::<AppUpdater>()
+        .and_then(|updater| updater.helper_stop_override)
+    {
+        return Some(if override_val { |_| true } else { |_| false });
+    }
+    #[cfg(not(test))]
+    let _ = cx;
+    None
 }
 
 fn shutdown_gate_for(cx: &App) -> Arc<UpdateShutdownGate> {
@@ -2224,8 +2430,29 @@ fn spawn_backup_prune(home: PathBuf) {
     let _ = std::thread::Builder::new()
         .name("gitturtle-prune-bak".to_owned())
         .spawn(move || {
-            let _ = gitturtle_updater::prune_previous_backups(&home);
+            let _ = prune_previous_backups_with_retry(BACKUP_PRUNE_RETRY_DELAYS, || {
+                gitturtle_updater::prune_previous_backups(&home)
+            });
         });
+}
+
+#[cfg(unix)]
+fn prune_previous_backups_with_retry<F>(
+    retry_delays: &[Duration],
+    mut prune_fn: F,
+) -> Result<usize, UpdaterError>
+where
+    F: FnMut() -> Result<usize, UpdaterError>,
+{
+    let mut result = prune_fn();
+    for &delay in retry_delays {
+        if !matches!(result, Err(UpdaterError::AlreadyLocked)) {
+            return result;
+        }
+        std::thread::sleep(delay);
+        result = prune_fn();
+    }
+    result
 }
 
 fn unpack_load_outcome(
@@ -2236,7 +2463,7 @@ fn unpack_load_outcome(
             (state, None, updater_state::store_path().ok())
         }
         LoadOutcome::Corrupt { path, reason } => {
-            let summary = format_corrupt_summary(&path, &reason);
+            let summary = format_corrupt_summary(&reason);
             let stored_path = if path.as_os_str().is_empty() {
                 updater_state::store_path().ok()
             } else {
@@ -2591,6 +2818,7 @@ fn handle_sparkle_event(event: macos::SparkleEvent, cx: &mut App) {
         macos::SparkleEvent::PostponeDrainRequested { version, build } => {
             let writer = crate::shared_preferences_writer(cx);
             let gate = shutdown_gate_for(cx);
+            let stop_helpers = stop_helpers_for(cx);
             gate.latch_draining();
 
             let update = placeholder_sparkle_update(version, build);
@@ -2610,8 +2838,13 @@ fn handle_sparkle_event(event: macos::SparkleEvent, cx: &mut App) {
             crate::notify_all_app_windows(cx);
 
             let task = cx.spawn(async move |cx| {
-                let outcome =
-                    drain_writes_and_drafts_with_gate(Arc::clone(&gate), writer, cx).await;
+                let outcome = drain_writes_and_drafts_with_stopper(
+                    Arc::clone(&gate),
+                    writer,
+                    stop_helpers,
+                    cx,
+                )
+                .await;
                 let install_block = cx.update(|cx| {
                     let Some(updater) = try_global_mut(cx) else {
                         gate.reopen();
@@ -2620,13 +2853,19 @@ fn handle_sparkle_event(event: macos::SparkleEvent, cx: &mut App) {
                     if updater.drain_generation != generation {
                         return None;
                     }
-                    if outcome != DrainOutcome::Drained
+                    if outcome != HelperDrainOutcome::Drained
                         || !gate.is_draining()
                         || gate.pending_writes() > 0
                         || updater.store_corrupt.load(Ordering::Acquire)
                     {
                         updater.snapshot.draining_for_restart = false;
-                        updater.snapshot.state = EngineState::Idle;
+                        updater.snapshot.state = if outcome == HelperDrainOutcome::HelpersTimedOut {
+                            EngineState::Error {
+                                message: HELPER_STOP_TIMEOUT_ERROR.to_owned(),
+                            }
+                        } else {
+                            EngineState::Idle
+                        };
                         gate.reopen();
                         sync_sparkle_snapshot(updater);
                         crate::notify_all_app_windows(cx);
@@ -2727,6 +2966,7 @@ fn handle_sparkle_event(event: macos::SparkleEvent, cx: &mut App) {
         macos::SparkleEvent::AppTerminateDrainRequested => {
             let writer = crate::shared_preferences_writer(cx);
             let gate = shutdown_gate_for(cx);
+            let stop_helpers = stop_helpers_for(cx);
             gate.latch_draining();
 
             let generation = try_global_mut(cx).map(|updater| {
@@ -2743,14 +2983,21 @@ fn handle_sparkle_event(event: macos::SparkleEvent, cx: &mut App) {
             // `NSTerminateLater` (reopening `gate` still aborts promptly and
             // replies `false`).
             cx.spawn(async move |cx| {
-                let outcome =
-                    drain_writes_and_drafts_with_gate(Arc::clone(&gate), writer, cx).await;
+                let outcome = drain_writes_and_drafts_with_stopper(
+                    Arc::clone(&gate),
+                    writer,
+                    stop_helpers,
+                    cx,
+                )
+                .await;
                 cx.update(|cx| {
                     let generation_matches = cx
                         .try_global::<AppUpdater>()
                         .is_none_or(|u| generation == Some(u.drain_generation));
-                    let should_terminate = outcome == DrainOutcome::Drained
-                        && gate.is_draining()
+                    let should_terminate = matches!(
+                        outcome,
+                        HelperDrainOutcome::Drained | HelperDrainOutcome::HelpersTimedOut
+                    ) && gate.is_draining()
                         && gate.pending_writes() == 0
                         && generation_matches;
                     if !should_terminate {
@@ -2791,18 +3038,44 @@ fn sync_sparkle_snapshot(updater: &mut AppUpdater) {
     updater.refresh_snapshot_with_sparkle(can_check);
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HelperDrainOutcome {
+    Drained,
+    Aborted,
+    HelpersTimedOut,
+}
+
 /// Non-reentrantly flushes all open window drafts and drains accepted
 /// background Git writes and preference saves off the UI thread (up to 4 flush
 /// passes so retry-queued savers can retry after `sync_channel(8)` clears),
 /// then stops confined Linux helper processes.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "convenience wrapper exercised by updater drain unit tests"
+    )
+)]
 async fn drain_writes_and_drafts_with_gate(
     gate: Arc<UpdateShutdownGate>,
     writer: SerialExecutor,
     cx: &mut AsyncApp,
 ) -> DrainOutcome {
+    match drain_writes_and_drafts_with_stopper(gate, writer, None, cx).await {
+        HelperDrainOutcome::Drained => DrainOutcome::Drained,
+        HelperDrainOutcome::Aborted | HelperDrainOutcome::HelpersTimedOut => DrainOutcome::Aborted,
+    }
+}
+
+async fn drain_writes_and_drafts_with_stopper(
+    gate: Arc<UpdateShutdownGate>,
+    writer: SerialExecutor,
+    stop_helpers_override: Option<fn(Duration) -> bool>,
+    cx: &mut AsyncApp,
+) -> HelperDrainOutcome {
     for _pass in 0..MAX_DRAIN_FLUSH_PASSES {
         if !gate.is_draining() {
-            return DrainOutcome::Aborted;
+            return HelperDrainOutcome::Aborted;
         }
         let any_pending = cx.update(crate::flush_all_drafts_non_destructive);
         let had_writes = gate.pending_writes() > 0;
@@ -2822,10 +3095,10 @@ async fn drain_writes_and_drafts_with_gate(
         })
         .await
         else {
-            return DrainOutcome::Aborted;
+            return HelperDrainOutcome::Aborted;
         };
         if outcome != DrainOutcome::Drained {
-            return outcome;
+            return HelperDrainOutcome::Aborted;
         }
         // When an active write finished during this pass, run another main-thread
         // draft flush pass so trailing `activity.finish()` -> `save_activity()`
@@ -2837,24 +3110,33 @@ async fn drain_writes_and_drafts_with_gate(
     }
 
     if !gate.is_draining() {
-        return DrainOutcome::Aborted;
+        return HelperDrainOutcome::Aborted;
     }
 
     let gate_for_helpers = Arc::clone(&gate);
     let helper_outcome = run_on_dedicated_thread("gitturtle-drain-helpers", move || {
-        let _ = crate::stop_confined_helpers_within(CONFINED_HELPERS_STOP_TIMEOUT);
-        if gate_for_helpers.is_draining() {
-            DrainOutcome::Drained
+        let helpers_stopped = match stop_helpers_override {
+            Some(stop_fn) => stop_fn(CONFINED_HELPERS_STOP_TIMEOUT),
+            None if gate_for_helpers.syncs_linux_helpers() => {
+                crate::stop_confined_helpers_within(CONFINED_HELPERS_STOP_TIMEOUT)
+            }
+            // Isolated test gates do not latch process-wide `pdf_helper::HELPERS`.
+            None => true,
+        };
+        if !gate_for_helpers.is_draining() {
+            HelperDrainOutcome::Aborted
+        } else if helpers_stopped {
+            HelperDrainOutcome::Drained
         } else {
-            DrainOutcome::Aborted
+            HelperDrainOutcome::HelpersTimedOut
         }
     })
     .await
-    .unwrap_or(DrainOutcome::Aborted);
-    if helper_outcome != DrainOutcome::Drained || !gate.is_draining() {
-        return DrainOutcome::Aborted;
+    .unwrap_or(HelperDrainOutcome::Aborted);
+    if !gate.is_draining() {
+        return HelperDrainOutcome::Aborted;
     }
-    DrainOutcome::Drained
+    helper_outcome
 }
 
 async fn run_on_dedicated_thread<T: Send + 'static>(

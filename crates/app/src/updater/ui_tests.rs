@@ -497,6 +497,8 @@ async fn waiting_for_git_writes_banner_shows_and_cancel_reopens_shutdown_gate(
         highest_seen_build: 1,
         store_corrupt: None,
         store_path: None,
+        reset_error: None,
+        reset_in_flight: false,
         show_consent_prompt: false,
         banner_dismissed_build: None,
         ready_on_quit: None,
@@ -571,6 +573,8 @@ async fn installing_state_hides_cancel_in_banner_dialog_and_settings(cx: &mut Te
         highest_seen_build: 1,
         store_corrupt: None,
         store_path: None,
+        reset_error: None,
+        reset_in_flight: false,
         show_consent_prompt: false,
         banner_dismissed_build: None,
         ready_on_quit: None,
@@ -643,6 +647,8 @@ async fn error_and_corrupt_dialog_expose_status_role_and_system_readonly_copy(
         highest_seen_build: 1,
         store_corrupt: None,
         store_path: None,
+        reset_error: None,
+        reset_in_flight: false,
         show_consent_prompt: false,
         banner_dismissed_build: None,
         ready_on_quit: None,
@@ -734,6 +740,8 @@ async fn linux_managed_install_notice_shows_exact_command_and_disables_self_upda
             highest_seen_build: 1,
             store_corrupt: None,
             store_path: None,
+            reset_error: None,
+            reset_in_flight: false,
             show_consent_prompt: false,
             banner_dismissed_build: None,
             ready_on_quit: None,
@@ -824,6 +832,8 @@ async fn update_review_dialog_keyboard_escape_closes_and_restores_focus(cx: &mut
         highest_seen_build: 1,
         store_corrupt: None,
         store_path: None,
+        reset_error: None,
+        reset_in_flight: false,
         show_consent_prompt: false,
         banner_dismissed_build: None,
         ready_on_quit: None,
@@ -888,6 +898,8 @@ async fn settings_updates_and_dialog_fit_narrow_460x480_at_18pt_both_densities_a
         highest_seen_build: 1,
         store_corrupt: None,
         store_path: None,
+        reset_error: None,
+        reset_in_flight: false,
         show_consent_prompt: false,
         banner_dismissed_build: None,
         ready_on_quit: None,
@@ -1106,6 +1118,8 @@ async fn sparkle_settings_hides_noop_cancel_and_redundant_error_review(cx: &mut 
         highest_seen_build: 1,
         store_corrupt: None,
         store_path: None,
+        reset_error: None,
+        reset_in_flight: false,
         show_consent_prompt: false,
         banner_dismissed_build: None,
         ready_on_quit: None,
@@ -1160,4 +1174,71 @@ async fn sparkle_settings_hides_noop_cancel_and_redundant_error_review(cx: &mut 
         settings::shown(cx, "settings-updates-cancel").is_some(),
         "Settings shows Cancel while postponing Sparkle restart for active Git writes"
     );
+}
+
+#[gpui::test]
+async fn corrupt_store_reset_failure_and_in_flight_render_in_settings_and_modal(
+    cx: &mut TestAppContext,
+) {
+    let (app, mut visual) = open_app_window(cx);
+    let cx = &mut visual;
+
+    let mut snap = cx.update(|_, cx| AppUpdater::snapshot(cx));
+    snap.origin = InstallOrigin::UserLocal {
+        executable: PathBuf::from("/home/tester/.local/bin/gitturtle"),
+    };
+    snap.uses_sparkle = false;
+    snap.can_check_manually = false;
+    snap.store_corrupt = Some("unexpected EOF".to_owned());
+    snap.store_path = Some(PathBuf::from("/tmp/gt/updater-state.json"));
+    snap.reset_error = Some("permission\x07 denied\u{202E}".to_owned());
+    snap.reset_in_flight = false;
+    snap.status_summary = "Could not reset updater state: permission denied".to_owned();
+
+    cx.update(|_, cx| AppUpdater::set_snapshot_for_test(snap.clone(), cx));
+    app.update_in(cx, |this, window, cx| this.show_settings(window, cx));
+    draw(cx);
+    assert!(
+        settings::shown(cx, "settings-updates-corrupt").is_some(),
+        "Settings must render corrupt-store notice"
+    );
+    assert!(
+        settings::shown(cx, "settings-updates-reset-error").is_some(),
+        "Settings must render reset_error inside corrupt-store notice"
+    );
+
+    native_accessibility::written::forget();
+    app.update_in(cx, |this, window, cx| {
+        this.open_update_review_dialog(window, cx);
+    });
+    draw(cx);
+    assert!(
+        cx.debug_bounds("update-corrupt-notice").is_some(),
+        "Modal must render corrupt-store notice"
+    );
+    assert!(
+        cx.debug_bounds("update-corrupt-reset-error").is_some(),
+        "Modal must render reset_error inside corrupt-store notice"
+    );
+    let node = native_accessibility::written::get("update-dialog-status")
+        .expect("corrupt-store notice exposes AccessKit status node");
+    let label = node.node.label().expect("status node label");
+    assert!(
+        label.contains("Reset failed: permission denied"),
+        "AccessKit status must include sanitized reset_error: {label:?}"
+    );
+    assert_eq!(
+        label.matches("/tmp/gt/updater-state.json").count(),
+        1,
+        "store path must appear exactly once without duplication: {label:?}"
+    );
+
+    // While reset is in flight, both modal and Settings stay rendered cleanly with reset disabled.
+    snap.reset_in_flight = true;
+    snap.reset_error = None;
+    snap.status_summary = "Resetting updater state file…".to_owned();
+    cx.update(|_, cx| AppUpdater::set_snapshot_for_test(snap, cx));
+    draw(cx);
+    assert!(cx.debug_bounds("update-reset-store").is_some());
+    assert!(cx.debug_bounds("update-corrupt-reset-error").is_none());
 }

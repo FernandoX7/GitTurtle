@@ -384,7 +384,7 @@ fn canonical_test_root() -> tempfile::TempDir {
         if walk_dir_nofollow(&canonical, &canonical, euid).is_err()
             && let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR")
             && let Ok(rt_canon) = PathBuf::from(runtime_dir).canonicalize()
-            && let Ok(rt_fd) = walk_dir_nofollow(&rt_canon, &rt_canon, euid)
+            && let Ok((rt_fd, _)) = walk_dir_nofollow(&rt_canon, &rt_canon, euid)
             && let Ok(vfs) = rustix::fs::fstatvfs(&rt_fd)
         {
             #[cfg(target_os = "linux")]
@@ -1653,16 +1653,112 @@ fn linux_origin_all_8_tiers_and_parsers() {
         InstallOrigin::CustomOrDev { .. }
     ));
 
-    // verify_system_tool sanity on host `/usr/bin/curl` and rejecting non-root file.
+    // verify_system_tool sanity on host `/usr/bin/curl` and rejecting non-root / writable / symlink files.
     if Path::new("/usr/bin/curl").exists() {
         assert!(verify_system_tool(Path::new("/usr/bin/curl"), false).is_ok());
+        assert!(verify_system_tool(Path::new("/usr/bin/curl"), true).is_ok());
     }
     let tmp = canonical_test_root();
     let user_file = tmp.path().join("fake-curl");
     std::fs::write(&user_file, b"#!/bin/sh\n").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&user_file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     assert!(matches!(
         verify_system_tool(&user_file, false),
         Err(UpdaterError::TransportUnavailable(_))
+    ));
+    assert!(matches!(
+        verify_system_tool(&user_file, true),
+        Err(UpdaterError::TransportUnavailable(_))
+    ));
+    if Path::new("/usr/bin/curl").exists() {
+        let sym_curl = tmp.path().join("sym-curl");
+        std::os::unix::fs::symlink("/usr/bin/curl", &sym_curl).unwrap();
+        assert!(matches!(
+            verify_system_tool(&sym_curl, true),
+            Err(UpdaterError::TransportUnavailable(_))
+        ));
+    }
+}
+
+#[test]
+fn verify_system_tool_flatpak_user_and_host_policy_matrix() {
+    use crate::origin::{
+        system_tool_leaf_owner_allowed, system_tool_parent_dir_allowed,
+        system_tool_root_dir_allowed,
+    };
+
+    const EUID: u32 = 1000;
+    const NOBODY: u32 = 65_534;
+    const OTHER: u32 = 1001;
+
+    // Host mode (in_flatpak = false): strictly root-owned only, never relaxed even on RDONLY /usr/bin.
+    assert!(system_tool_root_dir_allowed(0, 0o755, false, EUID));
+    assert!(!system_tool_root_dir_allowed(0, 0o775, false, EUID));
+    assert!(!system_tool_root_dir_allowed(NOBODY, 0o755, false, EUID));
+    assert!(!system_tool_root_dir_allowed(EUID, 0o755, false, EUID));
+
+    assert!(system_tool_parent_dir_allowed(
+        0, 0o755, false, false, true, EUID
+    ));
+    assert!(!system_tool_parent_dir_allowed(
+        NOBODY, 0o755, true, false, true, EUID
+    ));
+    assert!(!system_tool_parent_dir_allowed(
+        EUID, 0o755, true, false, true, EUID
+    ));
+
+    assert!(system_tool_leaf_owner_allowed(0, false, false, true, EUID));
+    assert!(!system_tool_leaf_owner_allowed(
+        NOBODY, true, false, true, EUID
+    ));
+    assert!(!system_tool_leaf_owner_allowed(
+        EUID, true, false, true, EUID
+    ));
+
+    // Flatpak mode (in_flatpak = true): `/` permits root, nobody, or euid when (mode & 0o022) == 0.
+    assert!(system_tool_root_dir_allowed(0, 0o755, true, EUID));
+    assert!(system_tool_root_dir_allowed(NOBODY, 0o755, true, EUID));
+    assert!(system_tool_root_dir_allowed(EUID, 0o755, true, EUID));
+    assert!(!system_tool_root_dir_allowed(EUID, 0o775, true, EUID));
+    assert!(!system_tool_root_dir_allowed(EUID, 0o777, true, EUID));
+    assert!(!system_tool_root_dir_allowed(OTHER, 0o755, true, EUID));
+
+    // Flatpak mode on `/usr` and `/usr/bin`: euid requires RDONLY mount + in_usr_bin + non-0o022 mode.
+    assert!(system_tool_parent_dir_allowed(
+        EUID, 0o755, true, true, true, EUID
+    ));
+    assert!(!system_tool_parent_dir_allowed(
+        EUID, 0o755, false, true, true, EUID
+    ));
+    assert!(!system_tool_parent_dir_allowed(
+        EUID, 0o755, true, true, false, EUID
+    ));
+    assert!(!system_tool_parent_dir_allowed(
+        EUID, 0o775, true, true, true, EUID
+    ));
+    assert!(!system_tool_parent_dir_allowed(
+        OTHER, 0o755, true, true, true, EUID
+    ));
+    assert!(system_tool_parent_dir_allowed(
+        NOBODY, 0o755, false, true, true, EUID
+    ));
+
+    // Flatpak mode on leaf binary: euid requires RDONLY mount + in_usr_bin.
+    assert!(system_tool_leaf_owner_allowed(EUID, true, true, true, EUID));
+    assert!(!system_tool_leaf_owner_allowed(
+        EUID, false, true, true, EUID
+    ));
+    assert!(!system_tool_leaf_owner_allowed(
+        EUID, true, true, false, EUID
+    ));
+    assert!(!system_tool_leaf_owner_allowed(
+        OTHER, true, true, true, EUID
+    ));
+    assert!(system_tool_leaf_owner_allowed(
+        NOBODY, false, true, true, EUID
     ));
 }
 
@@ -1694,7 +1790,7 @@ fn tar_extraction_accepts_valid_ustar_and_gnu_longname_and_skips_helpers() {
     let gz = tb.finish_gz();
 
     let tmp = canonical_test_root();
-    let dir_fd =
+    let (dir_fd, _) =
         walk_dir_nofollow(tmp.path(), tmp.path(), rustix::process::geteuid().as_raw()).unwrap();
     let extracted = extract_tar_gz_to_dir(gz.as_slice(), dir_fd.as_fd(), &stem).unwrap();
     assert!(extracted.files.contains(&"bin/gitturtle".to_owned()));
@@ -1850,7 +1946,7 @@ fn tar_extraction_rejects_all_forbidden_types_paths_modes_and_caps() {
     // Byte & entry caps enforced.
     let tmp = canonical_test_root();
     use rustix::fd::AsFd;
-    let dir_fd =
+    let (dir_fd, _) =
         walk_dir_nofollow(tmp.path(), tmp.path(), rustix::process::geteuid().as_raw()).unwrap();
     let gz = minimal_valid_bundle_gz(stem, &[b'A'; 200], &[]);
     assert!(matches!(
@@ -2303,20 +2399,32 @@ fn walk_dir_nofollow_and_xdg_resolution_reject_symlinks_and_relative_paths() {
     std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
 
     let euid = rustix::process::geteuid().as_raw();
-    assert!(walk_dir_nofollow(&real_dir, tmp.path(), euid).is_ok());
+    let (_, confined) = walk_dir_nofollow(&real_dir, tmp.path(), euid).unwrap();
+    assert!(
+        confined,
+        "canonical_test_root() is 0700 so descendants are confined to euid"
+    );
     assert!(matches!(
         walk_dir_nofollow(&link_dir, tmp.path(), euid),
         Err(UpdaterError::UnsafePath(_))
     ));
 
-    // Group-writable directory rejected.
+    // Beneath the 0700-confined ancestor, euid-owned non-symlink children may be 0775 or 0777
+    // (such as ~/.local/share/gitturtle 0775 and ~/.local/share/icons 0777 under 0700 ~/.local/share).
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&real_dir, std::fs::Permissions::from_mode(0o775)).unwrap();
+    assert!(walk_dir_nofollow(&real_dir, tmp.path(), euid).is_ok());
+    std::fs::set_permissions(&real_dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+    assert!(walk_dir_nofollow(&real_dir, tmp.path(), euid).is_ok());
+    std::fs::set_permissions(&real_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Symlink inside a 0700-confined ancestor is still rejected.
+    let nested_link = real_dir.join("sym");
+    std::os::unix::fs::symlink(&real_dir, &nested_link).unwrap();
     assert!(matches!(
-        walk_dir_nofollow(&real_dir, tmp.path(), euid),
+        walk_dir_nofollow(&nested_link, tmp.path(), euid),
         Err(UpdaterError::UnsafePath(_))
     ));
-    std::fs::set_permissions(&real_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     // resolve_xdg_data_home checks.
     assert_eq!(
@@ -2349,6 +2457,405 @@ fn walk_dir_nofollow_and_xdg_resolution_reject_symlinks_and_relative_paths() {
         ),
         Err(UpdaterError::UnsafePath(_))
     ));
+}
+
+#[test]
+fn strict_upg_table_parsing_and_dir_confinement_policy() {
+    use crate::install::{check_dir_policy, is_strict_upg_from_tables};
+
+    let nss_local = "passwd: files\ngroup: files\n";
+    let nss_pop = "# comment\npasswd: files systemd\ngroup: files systemd\n";
+    let nss_arch = "passwd: files systemd\ngroup: files [SUCCESS=merge] systemd\n";
+    let passwd_ok = "root:x:0:0:root:/root:/bin/bash\nalice:x:1000:1000:Alice:/home/alice:/bin/bash\nbob:x:1001:1001:Bob:/home/bob:/bin/bash\n";
+    let group_ok = "root:x:0:\nalice:x:1000:\nbob:x:1001:\n";
+
+    // Positive strict UPG cases (including explicit local-only `initgroups`).
+    assert!(is_strict_upg_from_tables(
+        1000, 1000, nss_local, passwd_ok, group_ok
+    ));
+    assert!(is_strict_upg_from_tables(
+        1000, 1000, nss_pop, passwd_ok, group_ok
+    ));
+    assert!(is_strict_upg_from_tables(
+        1000, 1000, nss_arch, passwd_ok, group_ok
+    ));
+    assert!(is_strict_upg_from_tables(
+        1000,
+        1000,
+        "passwd: files\ngroup: files\ninitgroups: files systemd\n",
+        passwd_ok,
+        group_ok,
+    ));
+    assert!(is_strict_upg_from_tables(
+        1000,
+        1000,
+        nss_local,
+        passwd_ok,
+        "root:x:0:\nalice:x:1000:alice\n",
+    ));
+
+    // Root UID/GID always rejected.
+    assert!(!is_strict_upg_from_tables(
+        0, 0, nss_local, passwd_ok, group_ok
+    ));
+    assert!(!is_strict_upg_from_tables(
+        1000, 0, nss_local, passwd_ok, group_ok
+    ));
+
+    // Shared groups (primary GID shared in passwd, supplementary member in group, or non-matching group name).
+    assert!(!is_strict_upg_from_tables(
+        1000,
+        1000,
+        nss_local,
+        "alice:x:1000:1000::/home/alice:/bin/sh\nbob:x:1001:1000::/home/bob:/bin/sh\n",
+        group_ok,
+    ));
+    assert!(!is_strict_upg_from_tables(
+        1000,
+        1000,
+        nss_local,
+        passwd_ok,
+        "alice:x:1000:bob\n",
+    ));
+    assert!(!is_strict_upg_from_tables(
+        1000,
+        1000,
+        nss_local,
+        passwd_ok,
+        "alice:x:1000:alice,bob\n",
+    ));
+    assert!(!is_strict_upg_from_tables(
+        1000,
+        100,
+        nss_local,
+        "alice:x:1000:100::/home/alice:/bin/sh\n",
+        "users:x:100:\n",
+    ));
+
+    // Duplicate GIDs, duplicate UIDs, duplicate names, malformed / NIS lines.
+    assert!(!is_strict_upg_from_tables(
+        1000,
+        1000,
+        nss_local,
+        passwd_ok,
+        "alice:x:1000:\nextra:x:1000:\n",
+    ));
+    assert!(!is_strict_upg_from_tables(
+        1000,
+        1000,
+        nss_local,
+        "alice:x:1000:1000::/home/alice:/bin/sh\nshadow:x:1000:1000::/home/s:/bin/sh\n",
+        group_ok,
+    ));
+    assert!(!is_strict_upg_from_tables(
+        1000,
+        1000,
+        nss_local,
+        "alice:x:1000:1000::/home/alice:/bin/sh\nalice:x:1002:1002::/home/a2:/bin/sh\n",
+        group_ok,
+    ));
+    assert!(!is_strict_upg_from_tables(
+        1000,
+        1000,
+        nss_local,
+        passwd_ok,
+        "alice:x:1000:\nalice:x:1002:\n",
+    ));
+    assert!(!is_strict_upg_from_tables(
+        1000,
+        1000,
+        nss_local,
+        "alice:x:1000:1000::/home/alice:/bin/sh\n+::::::\n",
+        group_ok,
+    ));
+
+    // Remote / non-local / initgroups / mixed-case / malformed nsswitch.conf always fails closed.
+    for bad_nss in [
+        "passwd: files sss\ngroup: files sss\n",
+        "passwd: files ldap\ngroup: files\n",
+        "passwd: files\ngroup: files winbind\n",
+        "passwd: files\ngroup: files\ninitgroups: files sss\n",
+        "passwd: files\ngroup: files\ninitgroups: files [SUCCESS=continue] systemd\n",
+        "passwd: files\ngroup: files\ninitgroups: files\ninitgroups: files\n",
+        "passwd: files\ngroup: files\nINITGROUPS: files ldap\n",
+        "passwd: files\nGROUP: files sss\n",
+        "passwd: files\ngroup: files\nGROUP: files sss\n",
+        "passwd: compat\ngroup: compat\n",
+        "passwd: files db\ngroup: files\n",
+        "passwd: files extrausers\ngroup: files\n",
+        "passwd: systemd files\ngroup: files\n",
+        "passwd: files [SUCCESS=continue] systemd\ngroup: files\n",
+        "passwd: files [!SUCCESS=return] systemd\ngroup: files\n",
+        "passwd: files \\\n  ldap\ngroup: files\n",
+        "passwd: files\n",
+        "passwd: files\npasswd: files\ngroup: files\n",
+    ] {
+        assert!(
+            !is_strict_upg_from_tables(1000, 1000, bad_nss, passwd_ok, group_ok),
+            "expected remote/bad nsswitch to fail closed: {bad_nss:?}"
+        );
+    }
+
+    // Directory confinement, POSIX ACL, and UPG policy matrix.
+    // 1. Unconfined 0775 allowed ONLY with strict UPG and NO POSIX ACL;
+    //    world-write 0777 ALWAYS rejected unconfined.
+    assert_eq!(
+        check_dir_policy(1000, 1000, 0o775, true, 1000, false, |_, _| true, || true),
+        Ok(false)
+    );
+    assert!(matches!(
+        check_dir_policy(1000, 1000, 0o775, true, 1000, false, |_, _| true, || false),
+        Err(UpdaterError::UnsafePath(_))
+    ));
+    assert!(matches!(
+        check_dir_policy(1000, 100, 0o775, true, 1000, false, |_, _| false, || true),
+        Err(UpdaterError::UnsafePath(_))
+    ));
+    assert!(matches!(
+        check_dir_policy(1000, 1000, 0o777, true, 1000, false, |_, _| true, || true),
+        Err(UpdaterError::UnsafePath(_))
+    ));
+    // Root-owned ancestor with 0775 is always rejected even if is_upg would say true.
+    assert!(matches!(
+        check_dir_policy(0, 0, 0o775, false, 1000, false, |_, _| true, || true),
+        Err(UpdaterError::UnsafePath(_))
+    ));
+
+    // 2. Confinement establishment: 0700 always confines (ACL_MASK == 0 masks extended ACLs);
+    //    0750 / 0770 confines ONLY with strict UPG AND no extended POSIX ACL.
+    assert_eq!(
+        check_dir_policy(1000, 100, 0o700, true, 1000, false, |_, _| false, || false),
+        Ok(true)
+    );
+    assert_eq!(
+        check_dir_policy(1000, 1000, 0o750, true, 1000, false, |_, _| true, || true),
+        Ok(true)
+    );
+    assert_eq!(
+        check_dir_policy(1000, 1000, 0o750, true, 1000, false, |_, _| true, || false),
+        Ok(false)
+    );
+    assert_eq!(
+        check_dir_policy(1000, 100, 0o750, true, 1000, false, |_, _| false, || true),
+        Ok(false)
+    );
+    assert_eq!(
+        check_dir_policy(1000, 1000, 0o770, true, 1000, false, |_, _| true, || true),
+        Ok(true)
+    );
+    assert!(matches!(
+        check_dir_policy(1000, 1000, 0o770, true, 1000, false, |_, _| true, || false),
+        Err(UpdaterError::UnsafePath(_))
+    ));
+    assert!(matches!(
+        check_dir_policy(1000, 100, 0o770, true, 1000, false, |_, _| false, || true),
+        Err(UpdaterError::UnsafePath(_))
+    ));
+
+    // 3. Beneath a confined ancestor, euid-owned 0777 and 0775 children are allowed,
+    //    while non-euid children are still rejected.
+    assert_eq!(
+        check_dir_policy(1000, 1000, 0o777, true, 1000, true, |_, _| false, || false),
+        Ok(true)
+    );
+    assert_eq!(
+        check_dir_policy(1000, 100, 0o775, true, 1000, true, |_, _| false, || false),
+        Ok(true)
+    );
+    assert!(matches!(
+        check_dir_policy(1001, 1001, 0o755, true, 1000, true, |_, _| true, || true),
+        Err(UpdaterError::UnsafePath(_))
+    ));
+
+    // 4. Real on-disk fd checks via ensure_dir_nofollow_with_upg / open_existing_dir_nofollow_with_upg.
+    {
+        use crate::install::{ensure_dir_nofollow_with_upg, open_existing_dir_nofollow_with_upg};
+        use rustix::fd::AsFd;
+        use rustix::fs::Mode;
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = canonical_test_root();
+        let euid = rustix::process::geteuid().as_raw();
+        let (base_fd, _) = walk_dir_nofollow(tmp.path(), tmp.path(), euid).unwrap();
+        let sub = tmp.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let m755 = Mode::RUSR
+            | Mode::WUSR
+            | Mode::XUSR
+            | Mode::RGRP
+            | Mode::XGRP
+            | Mode::ROTH
+            | Mode::XOTH;
+
+        // 0775 unconfined: rejected when non-UPG, accepted when strict UPG.
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(matches!(
+            ensure_dir_nofollow_with_upg(base_fd.as_fd(), &["sub"], euid, m755, false, |_, _| {
+                false
+            }),
+            Err(UpdaterError::UnsafePath(_))
+        ));
+        assert!(matches!(
+            open_existing_dir_nofollow_with_upg(base_fd.as_fd(), &["sub"], euid, false, |_, _| {
+                false
+            }),
+            Err(UpdaterError::UnsafePath(_))
+        ));
+        let (_, conf) =
+            ensure_dir_nofollow_with_upg(base_fd.as_fd(), &["sub"], euid, m755, false, |_, _| true)
+                .unwrap();
+        assert!(!conf);
+        assert!(
+            open_existing_dir_nofollow_with_upg(base_fd.as_fd(), &["sub"], euid, false, |_, _| {
+                true
+            })
+            .is_ok()
+        );
+
+        // 0777 unconfined: ALWAYS rejected even with strict UPG; accepted ONLY when confined.
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(matches!(
+            ensure_dir_nofollow_with_upg(base_fd.as_fd(), &["sub"], euid, m755, false, |_, _| true),
+            Err(UpdaterError::UnsafePath(_))
+        ));
+        let (_, conf_yes) =
+            ensure_dir_nofollow_with_upg(base_fd.as_fd(), &["sub"], euid, m755, true, |_, _| false)
+                .unwrap();
+        assert!(conf_yes);
+        assert!(
+            open_existing_dir_nofollow_with_upg(base_fd.as_fd(), &["sub"], euid, true, |_, _| {
+                false
+            })
+            .is_ok()
+        );
+
+        // 0750 ancestor with strict UPG confines descendants (allowing 0777 child); without UPG it does not.
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o750)).unwrap();
+        let nested = sub.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        std::fs::set_permissions(&nested, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(matches!(
+            open_existing_dir_nofollow_with_upg(
+                base_fd.as_fd(),
+                &["sub", "nested"],
+                euid,
+                false,
+                |_, _| false
+            ),
+            Err(UpdaterError::UnsafePath(_))
+        ));
+        assert!(
+            open_existing_dir_nofollow_with_upg(
+                base_fd.as_fd(),
+                &["sub", "nested"],
+                euid,
+                false,
+                |_, _| true
+            )
+            .is_ok()
+        );
+    }
+}
+
+#[test]
+fn swap_and_rollback_honor_0700_confined_0777_icons_and_0775_gitturtle_dirs() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let tmp = canonical_test_root();
+    let home = tmp.path().join("home");
+    let xdg = home.join(".local/share");
+    std::fs::create_dir_all(home.join(".local/bin")).unwrap();
+    std::fs::create_dir_all(xdg.join("gitturtle/licenses")).unwrap();
+    std::fs::create_dir_all(xdg.join("icons/hicolor/64x64/apps")).unwrap();
+
+    // Mirror Pop!_OS / Ubuntu host layout: 0700 ~/.local/share containing 0777 icons and 0775 gitturtle.
+    std::fs::set_permissions(&xdg, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(xdg.join("icons"), std::fs::Permissions::from_mode(0o777)).unwrap();
+    std::fs::set_permissions(
+        xdg.join("gitturtle"),
+        std::fs::Permissions::from_mode(0o775),
+    )
+    .unwrap();
+
+    let bin = home.join(".local/bin/gitturtle");
+    std::fs::write(&bin, b"OLD-BIN-V1").unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        xdg.join("gitturtle/build-info.json"),
+        br#"{"version":"0.1.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(xdg.join("gitturtle/README.md"), b"OLD-README").unwrap();
+    std::fs::write(xdg.join("gitturtle/licenses/LICENSE"), b"old-mit").unwrap();
+    std::fs::write(xdg.join(format!("icons/{APPLICATION_ID}.png")), b"OLD-ICON").unwrap();
+
+    let meta = std::fs::symlink_metadata(&bin).unwrap();
+    let exe_id = Some((meta.dev(), meta.ino()));
+
+    let k1 = test_key_l1();
+    let stem = expected_linux_bundle_stem("0.1.1", TEST_REV, LINUX_TARGET_X86_64).unwrap();
+
+    let mut tb = TarBuilder::new();
+    tb.add_dir(&format!("{stem}/"), 0o755);
+    tb.add_file(&format!("{stem}/bin/gitturtle"), 0o755, b"NEW-BIN-V2");
+    tb.add_file(
+        &format!("{stem}/build-info.json"),
+        0o644,
+        br#"{"version":"0.1.1"}"#,
+    );
+    tb.add_file(&format!("{stem}/README.md"), 0o644, b"NEW-README");
+    tb.add_file(&format!("{stem}/licenses/LICENSE"), 0o644, b"new-mit");
+    tb.add_file(&format!("{stem}/icons/app-icon.png"), 0o644, b"NEW-ICON");
+    let archive_bytes = tb.finish_gz();
+
+    let (transport, ring, installed) =
+        signed_fixture(&k1, &k1, &archive_bytes, "2026-12-15T18:00:00Z");
+    let cancel = AtomicBool::new(false);
+    let CheckOutcome::UpdateAvailable {
+        manifest, keynum, ..
+    } = check_for_linux_update(&transport, &ring, &installed, 1, &cancel).unwrap()
+    else {
+        panic!("expected update available");
+    };
+
+    let mut paths = InstallPaths::new(home, xdg.clone());
+    paths.skip_elf_and_probe_for_test = true;
+
+    // 1. Apply succeeds across 0700 ~/.local/share -> 0777 icons & 0775 gitturtle,
+    //    and explicit rollback also succeeds across those exact confined dirs.
+    let staged = stage_linux_update(
+        &transport, &ring, &installed, 1, &manifest, keynum, &paths, exe_id, &cancel, None,
+    )
+    .unwrap();
+    let applied = staged.apply().unwrap();
+    assert_eq!(std::fs::read(&bin).unwrap(), b"NEW-BIN-V2");
+    assert_eq!(
+        std::fs::read(xdg.join(format!("icons/{APPLICATION_ID}.png"))).unwrap(),
+        b"NEW-ICON"
+    );
+    applied.rollback().unwrap();
+    assert_eq!(std::fs::read(&bin).unwrap(), b"OLD-BIN-V1");
+    assert_eq!(
+        std::fs::read(xdg.join(format!("icons/{APPLICATION_ID}.png"))).unwrap(),
+        b"OLD-ICON"
+    );
+    assert_eq!(
+        std::fs::read(xdg.join("gitturtle/build-info.json")).unwrap(),
+        br#"{"version":"0.1.0"}"#
+    );
+
+    // 2. Clean apply + cleanup_staging leaves new icon & metadata intact.
+    let staged = stage_linux_update(
+        &transport, &ring, &installed, 1, &manifest, keynum, &paths, exe_id, &cancel, None,
+    )
+    .unwrap();
+    let applied = staged.apply().unwrap();
+    applied.cleanup_staging();
+    assert_eq!(std::fs::read(&bin).unwrap(), b"NEW-BIN-V2");
+    assert_eq!(
+        std::fs::read(xdg.join(format!("icons/{APPLICATION_ID}.png"))).unwrap(),
+        b"NEW-ICON"
+    );
 }
 
 #[test]
@@ -2564,6 +3071,10 @@ fn extra_security_edge_cases_manifest_tar_elf_and_swap() {
     .unwrap();
     let replacement = home.join(".local/bin/other");
     std::fs::write(&replacement, b"INTERLOPER").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&replacement, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     std::fs::rename(&replacement, &bin).unwrap();
     assert!(matches!(staged.apply(), Err(UpdaterError::UnsafePath(_))));
     assert_eq!(std::fs::read(&bin).unwrap(), b"INTERLOPER");

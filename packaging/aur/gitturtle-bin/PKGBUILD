@@ -33,6 +33,7 @@ depends=(
   hicolor-icon-theme
 )
 optdepends=(
+  'curl: check for signed GitTurtle updates in-app'
   'dav1d: AVIF image preview decoding (loaded dynamically in the confined helper)'
   'git-lfs: download Git LFS files on request'
   'github-cli: connect a GitHub account and review pull requests'
