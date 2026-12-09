@@ -2,7 +2,7 @@
   "schema_version": 1,
   "application": "com.gitturtle.GitTurtle",
   "channel": "stable",
-  "build_number": 3,
+  "build_number": 4,
   "macos": {
     "minimum_system_version": "12.0",
     "feed_url": "https://gitturtle.com/updates/macos/appcast.xml",
