@@ -62,6 +62,8 @@ section[id], [id^="panel-"] { scroll-margin-top: 18px; }
 .mint-word { color: var(--accent); }
 .hero-intro { margin: 17px auto 0; color: var(--muted); font-size: clamp(1rem, 1.32vw, 1.2rem); line-height: 1.6; letter-spacing: -.025em; }
 .hero-actions { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 16px 27px; margin-top: 22px; }
+.hero-meta { margin: 14px auto 0; color: var(--muted); font-size: .8rem; line-height: 1.6; }
+.hero-meta a { font-weight: 650; }
 .walkthrough { padding: 0 clamp(12px, 1.75vw, 25px); background: #d8ecdc; border: 1px solid #c1dcca; border-radius: 14px; box-shadow: 0 22px 50px -44px #305f4170; }
 .tour-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 60px; padding-block: 10px; }
 .tour-toolbar h2 { font-size: .92rem; line-height: 1.5; letter-spacing: -.025em; font-weight: 750; }

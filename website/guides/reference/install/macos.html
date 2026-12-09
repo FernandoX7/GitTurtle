@@ -1,7 +1,20 @@
 <!-- title: Install on macOS -->
-<!-- description: Build an Apple Silicon app with Xcode and open your first repository in GitTurtle. -->
-<h2 id="tools">Prepare your Mac</h2>
-<p>Use an Apple Silicon Mac, Python 3.11 or later, Git, <a href="https://rustup.rs/">Rust through rustup</a> and full Xcode 26 or later. Open Xcode once to finish setup. In Xcode’s settings, select its Command Line Tools and install the Metal Toolchain component.</p>
+<!-- description: Download the signed and notarized Apple Silicon macOS installer for GitTurtle 0.1.4, verify its checksums, or build from source. -->
+<h2 id="download">Download GitTurtle 0.1.4</h2>
+<p>GitTurtle 0.1.4 (build 5) ships for Apple Silicon Macs running macOS 12 or later, signed with Developer ID and notarized by Apple (<code>CloakShell LLC</code>, Team ID <code>MPVXFK9R85</code>). Download the installer disk image, drag <strong>GitTurtle.app</strong> into <strong>Applications</strong>, and launch it normally.</p>
+<div class="guide-cards">
+  <a class="guide-card" href="https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.4/GitTurtle-0.1.4-aarch64-apple-darwin-cb04839e3fba-notarized.dmg"><strong>Download .dmg installer</strong><span>Apple Silicon macOS 12+ · signed &amp; notarized</span></a>
+  <a class="guide-card" href="https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.4/GitTurtle-0.1.4-aarch64-apple-darwin-cb04839e3fba-notarized.zip"><strong>Download .zip archive</strong><span>Direct app bundle with build metadata</span></a>
+  <a class="guide-card" href="https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.4"><strong>Release notes &amp; SHA256SUMS</strong><span>Checksums, CycloneDX SBOM &amp; SLSA provenance</span></a>
+</div>
+<h2 id="verify-download">Verify the download</h2>
+<p>Compare the SHA-256 of the downloaded file before opening it (expected <code>.dmg</code> digest: <code>4b7cc1dc9b2c9ae930831ac4b3212d473ffc8fc3771eadd3a2508b3bc76ba82a</code>; <code>.zip</code> digest: <code>00005c1ae2adce6291fff6a98b3b2af2869b7f042c25cc6d0ef61eac005e5333</code>), and optionally verify its Sigstore SLSA provenance with the GitHub CLI:</p>
+<pre><code>shasum -a 256 GitTurtle-0.1.4-aarch64-apple-darwin-cb04839e3fba-notarized.dmg
+gh attestation verify GitTurtle-0.1.4-aarch64-apple-darwin-cb04839e3fba-notarized.dmg -R FernandoX7/GitTurtle
+spctl -a -vv -t exec /Applications/GitTurtle.app</code></pre>
+<p>In Projects, open a local Git repository or linked worktree — or drop a repository folder onto the Dock icon or open a <code>gitturtle://open</code> link. To stay current after installing, use <strong>GitTurtle → Check for Updates…</strong> (in-app updates use signed EdDSA feeds over HTTPS; automatic background checks remain opt-in).</p>
+<h2 id="tools">Build from source: prepare your Mac</h2>
+<p>To build locally instead of using the release installer, use an Apple Silicon Mac, Python 3.11 or later, Git, <a href="https://rustup.rs/">Rust through rustup</a> and full Xcode 26 or later. Open Xcode once to finish setup. In Xcode’s settings, select its Command Line Tools and install the Metal Toolchain component.</p>
 <pre><code>uname -m
 python3 --version
 xcodebuild -version
@@ -12,11 +25,11 @@ xcrun metal --version</code></pre>
 cd GitTurtle
 rustup show active-toolchain</code></pre>
 <p>Run these commands from your development folder. Inside the clone, rustup selects the project’s Rust 1.100.0 toolchain. Keep the checkout and its lockfile together.</p>
-<h2 id="build">Build and open the app</h2>
+<h2 id="build">Build and open a local development app</h2>
 <pre><code>./scripts/package-macos.sh
 open dist/GitTurtle.app</code></pre>
-<p>The packager compiles the release executable, adds the app icon and license files, then signs the bundle locally. This development app uses an ad-hoc signature and has no notarization. In Projects, open a local Git repository or linked worktree — or drop a repository folder onto the Dock icon or open a <code>gitturtle://open</code> link.</p>
-<h2 id="verify">Check the build</h2>
+<p>The packager compiles the release executable, adds the app icon and license files, then signs the bundle locally. Local source builds use an ad-hoc signature and have no notarization.</p>
+<h2 id="verify">Check a local build</h2>
 <pre><code>codesign --verify --deep --strict dist/GitTurtle.app
 dist/GitTurtle.app/Contents/MacOS/gitturtle --build-info</code></pre>
 <p>If Metal cannot be found, finish installing the Metal Toolchain in the selected Xcode and check <code>xcrun metal --version</code> again. Continue to <a href="/docs/first-repository/">your first repository</a>, <a href="/support/">get help</a> or <a href="/install/">choose another platform</a>.</p>

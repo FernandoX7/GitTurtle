@@ -9,12 +9,14 @@ started when this list was created.
 As of September 23, 2026, the queue is resolved on `main`. Ten tasks were
 integrated in `b5d681c` on September 15, and `ci-codeql` is superseded, not
 passed, as recorded in the [CodeQL retirement](../ci-codeql.md#initiative-scope-amendment).
-The [coordinator checkpoints](#coordinator-checkpoints) C0 to C4 remain open,
-together with the macOS evidence of two integrated tasks. They need a real Mac,
-Apple credentials and hosted samples: the `ui-commit-messages` macOS screenshot and
-interaction matrix, the `dist-macos-package` run on a Mac, C1's repeated cache
-samples for medians and tails and its hosted invalidation and corrupt-restore
-cases, C3's artifact upload after C0, and the C4 signing and release rehearsal.
+The [coordinator checkpoints](#coordinator-checkpoints) C0 (license clearance)
+and C4 (macOS release rehearsal, signing, notarization, Sparkle feed, and live
+`v0.1.4` publication) are now completed on `main` (see
+[docs/validation/2026-12.md](../validation/2026-12.md)); C4 for public Linux
+release artifacts follows separately after Linux Slice 5 updater verification.
+Historical items from the September 2026 queue (such as early C1 cache-sample
+notes and pre-1.0 CI artifact tuning) are superseded by current CI and release
+records in [docs/ci.md](../ci.md) and [docs/releases.md](../releases.md).
 
 ## Outcomes
 
@@ -254,6 +256,18 @@ scanning. The original conditions follow for the record.
   cannot be selected as trusted release inputs.
 
 ### C4 — Release rehearsal and macOS distribution
+
+- **Status (2026-12-09):** Completed for **Apple Silicon macOS** via public
+  release **`v0.1.4`** (`cb04839e3fbaa546908393b24fbdde118a3662f2`, build `5`,
+  `release.yml` run `48351547209`), with protected environments
+  `gitturtle-macos-signing`, `gitturtle-sparkle-signing`, and
+  `gitturtle-release`, active `v*` tag protection ruleset (`29002577`), dual
+  Apple notarization (`Accepted`, `0` errors/`0` warnings), verified live
+  GitHub Release assets, Sigstore SLSA build provenance, quarantined Gatekeeper
+  acceptance, isolated native launch, and signed Sparkle `appcast.xml` feed
+  ([December 2026 validation log](../validation/2026-12.md)). Public Linux
+  release publication (`linux.json`, tarballs, AUR/`.deb`/Flatpak) follows
+  separately after Linux Slice 5 updater verification.
 
 - Complete C0 for every platform included in the chosen public release.
 - Establish the intended version, supported platform set, release commit and

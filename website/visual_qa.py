@@ -381,13 +381,23 @@ def sitemap_routes(public: Path) -> list[str]:
     return sorted(dict.fromkeys(routes)) or ["/"]
 
 
+UPDATE_NOTE_RE = re.compile(
+    r"^updates/macos/notes/(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.html$",
+    re.ASCII,
+)
+
+
 def check_html(public: Path) -> tuple[list[Finding], set[str], int]:
     findings: list[Finding] = []
     assets: set[str] = set()
     page_count = 0
     for html_path in sorted(public.rglob("*.html")):
-        page_count += 1
         rel = html_path.relative_to(public).as_posix()
+        if UPDATE_NOTE_RE.fullmatch(rel):
+            # Signed Sparkle WebView release-notes fragments are validated by
+            # website/check.py (CSP meta tag + EdDSA signature) rather than site page landmarks.
+            continue
+        page_count += 1
         auditor = PageAuditor(is_404=(rel == "404.html"))
         auditor.feed(html_path.read_text(encoding="utf-8"))
         auditor.close()

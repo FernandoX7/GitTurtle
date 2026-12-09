@@ -261,6 +261,36 @@ class PageChecks(unittest.TestCase):
         (pub / "updates/macos/appcast.xml").write_bytes(saved_xml)
         self.assertEqual(check_site(site_root), [])
 
+    def test_headers_supports_cloudflare_detach_directive_and_rejects_malformed(self):
+        from check import check_headers
+
+        real_public = Path(__file__).resolve().parent / "public"
+        self.assertIn("! Content-Security-Policy", (real_public / "_headers").read_text())
+        self.assertEqual(check_headers(real_public), [])
+
+        pub = self.root / "headers-pub"
+        pub.mkdir()
+        (pub / "_headers").write_text(
+            "/*\n"
+            "  Content-Security-Policy: default-src 'none'; style-src 'self'\n\n"
+            "/updates/macos/notes/*\n"
+            "  ! Content-Security-Policy\n"
+            "  Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'\n"
+        )
+        self.assertEqual(check_headers(pub), [])
+
+        # Duplicate detach directive refused.
+        (pub / "_headers").write_text("/extra/*\n  ! X-Frame-Options\n  ! X-Frame-Options\n")
+        self.assertTrue(check_headers(pub))
+
+        # Detach with value/colon refused.
+        (pub / "_headers").write_text("/extra/*\n  ! X-Frame-Options: DENY\n")
+        self.assertTrue(check_headers(pub))
+
+        # Detach outside a path rule refused.
+        (pub / "_headers").write_text("  ! X-Frame-Options\n")
+        self.assertTrue(check_headers(pub))
+
 
 if __name__ == "__main__":
     unittest.main()

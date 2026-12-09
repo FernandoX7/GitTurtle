@@ -180,6 +180,36 @@ class VisualQaTests(unittest.TestCase):
         self.assertEqual(code_link, 2)
         self.assertIn("symlinked", report_link["error"])
 
+    def test_sparkle_release_notes_fragment_is_skipped_from_page_landmarks(self) -> None:
+        notes_dir = self.public / "updates" / "macos" / "notes"
+        notes_dir.mkdir(parents=True)
+        minimal_fragment = (
+            "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><title>GitTurtle 0.1.4</title></head>"
+            "<body><h1>GitTurtle 0.1.4</h1><p>Release summary.</p></body></html>"
+        )
+        (notes_dir / "0.1.4.html").write_text(minimal_fragment, encoding="utf-8")
+        code, report = visual_qa.run_qa(self.root, skip_http=True)
+        self.assertEqual(code, 0, json.dumps(report, indent=2))
+        self.assertEqual(report["pages_checked"], 2)
+
+        # Non-canonical paths must NOT be skipped from page landmark auditing.
+        for bad_rel in (
+            "updates/macos/notes/index.html",
+            "updates/macos/notes/01.1.4.html",
+            "updates/macos/0.1.4.html",
+            "docs/updates/macos/notes/0.1.4.html",
+        ):
+            bad_path = self.public / bad_rel
+            bad_path.parent.mkdir(parents=True, exist_ok=True)
+            bad_path.write_text(minimal_fragment, encoding="utf-8")
+            bad_code, bad_report = visual_qa.run_qa(self.root, skip_http=True)
+            self.assertEqual(bad_code, 1, f"{bad_rel} should not be skipped")
+            self.assertTrue(
+                any(f["scope"] == bad_rel for f in bad_report["findings"]),
+                f"expected findings scoped to {bad_rel}: {bad_report}",
+            )
+            bad_path.unlink()
+
     def test_live_repository_website_passes_visual_qa(self) -> None:
         code, report = visual_qa.run_qa(WEBSITE_DIR)
         self.assertEqual(code, 0, json.dumps(report, indent=2))
