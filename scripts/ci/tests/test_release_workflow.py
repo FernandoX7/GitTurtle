@@ -1578,6 +1578,16 @@ class UpdateFeedWorkflowTests(Fixture):
             self.assertIn("name:", joined, f"download-artifact at line {idx + 1} missing explicit name:")
             self.assertIn("digest-mismatch: error", joined)
 
+    def test_release_workflow_publish_overrides_implicit_success_for_skipped_ancestors(self):
+        """GitHub Actions implicit success() skips publish when any transitive ancestor was skipped."""
+        text = (release.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        publish_block = text.split("\n  publish:\n", 1)[1].split("\n    steps:\n", 1)[0]
+        self.assertIn("needs: [context, assemble]", publish_block)
+        self.assertIn("!cancelled()", publish_block)
+        self.assertIn("inputs.publish", publish_block)
+        self.assertIn("needs.context.result == 'success'", publish_block)
+        self.assertIn("needs.assemble.result == 'success'", publish_block)
+
 
 if __name__ == "__main__":
     unittest.main()
