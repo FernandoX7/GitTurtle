@@ -144,6 +144,9 @@ fn draw(cx: &mut VisualTestContext) {
 }
 
 fn open_app_window(cx: &mut TestAppContext) -> (Entity<GitTurtle>, VisualTestContext) {
+    // `GitTurtle::new` loads profiles on the background `gitturtle-preferences`
+    // thread; allow parking so its reply never trips GPUI's cross-thread check.
+    cx.executor().allow_parking();
     views::tests::init_app(cx);
     cx.update(|cx| {
         cx.set_reduce_motion(true);
