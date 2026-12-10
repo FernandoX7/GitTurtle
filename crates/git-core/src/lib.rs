@@ -789,12 +789,22 @@ fn may_name_a_work_tree(file: &Path) -> std::io::Result<bool> {
 /// file exists: a linked worktree does not take its main worktree's. A
 /// common `config` with no `core.repositoryformatversion`, or one Git reads
 /// as -1, defines nothing, as Git clears what it read from one; a guard on a
-/// value Git ignores once asked Git at every check.
+/// value Git ignores once asked Git at every check. Negative versions below
+/// -1 (such as `-2` or `-1k`) return before per-worktree configuration in
+/// every Git version, while Git <= 2.55 ignores common `core.worktree` and
+/// Git >= 2.56 keeps it; ask this Git binary directly for that rare case.
 fn work_tree_git_reads(git_dir: &Path, common: &Path) -> Result<Option<PathBuf>> {
     let file = common.join("config");
     let shared = WorkTreeSettings::read(git_dir, &file)?;
-    if !shared.has_format_version(git_dir, &file)? {
-        return Ok(None);
+    match shared.format_version(git_dir, &file)? {
+        FormatVersion::Cleared => return Ok(None),
+        FormatVersion::NegativeOther => {
+            if shared.value.is_none() || !git_reads_negative_format_work_tree(git_dir)? {
+                return Ok(None);
+            }
+            return Ok(shared.value);
+        }
+        FormatVersion::Active => {}
     }
     if shared.reads_per_worktree(git_dir, &file)? {
         let own = WorkTreeSettings::read(git_dir, &git_dir.join("config.worktree"))?;
@@ -803,6 +813,18 @@ fn work_tree_git_reads(git_dir: &Path, common: &Path) -> Result<Option<PathBuf>>
     // By the entry, as Git tests for the file: reading it can wait.
     let has_common = std::fs::symlink_metadata(git_dir.join("commondir")).is_ok();
     Ok(shared.value.filter(|_| !has_common))
+}
+
+/// How Git interprets `core.repositoryformatversion` during repository setup.
+enum FormatVersion {
+    /// Missing or `-1`: Git clears every setting read from the file.
+    Cleared,
+    /// Negative and less than `-1` (for example `-2` or `-1k`): Git returns
+    /// before reading `config.worktree`, and whether common `core.worktree`
+    /// still applies depends on the installed Git version.
+    NegativeOther,
+    /// Non-negative (`>= 0`): Git applies repository format settings normally.
+    Active,
 }
 
 /// What a configuration file says of the work tree, by Git's own parser and
@@ -902,24 +924,78 @@ impl WorkTreeSettings {
         }
     }
 
-    /// Whether Git goes by this `config`'s settings: it clears them where
-    /// the format version is missing or reads as -1. An unsigned string of
-    /// digits stands; any other spelling, a sign, a prefix or a unit, Git
-    /// reads ([`config_by_git`]), as `-0x1` is -1 and `-1k` is not.
-    fn has_format_version(&self, git_dir: &Path, file: &Path) -> Result<bool> {
+    /// How Git interprets this `config`'s `core.repositoryformatversion`:
+    /// missing or `-1` clears settings; any unsigned string of digits is
+    /// non-negative (`Active`); any other spelling (a sign, prefix, or unit)
+    /// is parsed by Git ([`config_by_git`]), distinguishing `-1` (`Cleared`),
+    /// values `< -1` (`NegativeOther`), and `>= 0` (`Active`).
+    fn format_version(&self, git_dir: &Path, file: &Path) -> Result<FormatVersion> {
         match &self.version {
-            None => Ok(false),
+            None => Ok(FormatVersion::Cleared),
             Some(Some(value)) if !value.is_empty() && value.iter().all(u8::is_ascii_digit) => {
-                Ok(true)
+                Ok(FormatVersion::Active)
             }
             Some(_) => {
-                Ok(
-                    config_by_git(git_dir, file, "--type=int", "core.repositoryformatversion")?
-                        != b"-1",
-                )
+                let parsed =
+                    config_by_git(git_dir, file, "--type=int", "core.repositoryformatversion")?;
+                if parsed == b"-1" {
+                    Ok(FormatVersion::Cleared)
+                } else if parsed.starts_with(b"-") {
+                    Ok(FormatVersion::NegativeOther)
+                } else {
+                    Ok(FormatVersion::Active)
+                }
             }
         }
     }
+}
+
+/// Whether the installed Git binary still applies common `core.worktree` when
+/// `core.repositoryformatversion < -1`. With `GIT_IMPLICIT_WORK_TREE=0` and
+/// explicit `--git-dir=.`, `rev-parse --show-toplevel` succeeds only if Git
+/// accepted `core.worktree`, and fails with `"fatal: this operation must be run
+/// in a work tree"` when Git ignored it (as Git <= 2.55 does). Any other failure
+/// returns an error so a guard is never dropped silently.
+fn git_reads_negative_format_work_tree(git_dir: &Path) -> Result<bool> {
+    let mut command = git_command(GitTarget::unconfined(git_dir));
+    command.env("GIT_IMPLICIT_WORK_TREE", "0").args([
+        "--git-dir=.",
+        "rev-parse",
+        "--show-toplevel",
+    ]);
+    let output = bounded_output(command, GIT_TIMEOUT)?;
+    if output.status.success() {
+        return Ok(true);
+    }
+    if is_not_in_work_tree_error(&output.stderr) {
+        return Ok(false);
+    }
+    bail!(
+        "Git could not inspect work tree for {}: {}",
+        git_dir.display(),
+        reported(&output.stderr).trim()
+    );
+}
+
+/// Whether `stderr` consists solely of Git's `fatal: this operation must be run
+/// in a work tree` error (optionally preceded by `warning: ` lines). Matching
+/// whole lines rather than a substring prevents a directory path containing
+/// `"must be run in a work tree"` in an unrelated fatal error (such as
+/// `Permission denied` or `dubious ownership`) from dropping a work-tree guard.
+fn is_not_in_work_tree_error(stderr: &[u8]) -> bool {
+    let mut saw_not_in_work_tree = false;
+    for raw in stderr.split(|&byte| byte == b'\n') {
+        let line = raw.strip_suffix(b"\r").unwrap_or(raw);
+        if line.is_empty() || line.starts_with(b"warning: ") {
+            continue;
+        }
+        if line == b"fatal: this operation must be run in a work tree" {
+            saw_not_in_work_tree = true;
+        } else {
+            return false;
+        }
+    }
+    saw_not_in_work_tree
 }
 
 /// Whether a failed `git config --get-regexp` said only that the file sets
@@ -4388,6 +4464,177 @@ mod tests {
                 assert_eq!(ours, by_git, "{name}");
             }
         }
+    }
+
+    /// A negative format version below `-1` (such as `-2`) returns before
+    /// `extensions.worktreeConfig` in every Git version, so `config.worktree`
+    /// is never applied; whether common `core.worktree` still applies matches
+    /// whatever the installed Git binary does.
+    #[cfg(unix)]
+    #[test]
+    fn a_negative_format_version_skips_per_worktree_config_as_git_does() {
+        let fixture = tempfile::tempdir().unwrap();
+        let base = fixture.path().canonicalize().unwrap();
+
+        // Case 1: only `config.worktree` names a work tree — ignored by every Git.
+        let root_only_wt = committed_repository(&base, "neg-only-wt");
+        let sub1 = root_only_wt.join("sub1");
+        std::fs::create_dir(&sub1).unwrap();
+        let git_dir = root_only_wt.join(".git");
+        std::fs::write(
+            git_dir.join("config"),
+            "[core]\n\trepositoryformatversion = -2\n\tbare = false\n[extensions]\n\tworktreeConfig = true\n",
+        )
+        .unwrap();
+        std::fs::write(
+            git_dir.join("config.worktree"),
+            "[core]\n\tworktree = ../sub1\n",
+        )
+        .unwrap();
+        let by_git = Command::new("git")
+            .arg("-C")
+            .arg(&sub1)
+            .args(["rev-parse", "--show-toplevel"])
+            .output()
+            .unwrap();
+        assert!(by_git.status.success());
+        assert_eq!(
+            trim_line(&by_git.stdout),
+            root_only_wt.as_os_str().as_encoded_bytes()
+        );
+        assert_eq!(work_tree_git_reads(&git_dir, &git_dir).unwrap(), None);
+
+        // Case 2: common `config` names `../sub1` while `config.worktree` names `../sub2`.
+        let root_both = committed_repository(&base, "neg-both");
+        let both_sub1 = root_both.join("sub1");
+        let both_sub2 = root_both.join("sub2");
+        std::fs::create_dir(&both_sub1).unwrap();
+        std::fs::create_dir(&both_sub2).unwrap();
+        let git_dir_both = root_both.join(".git");
+        std::fs::write(
+            git_dir_both.join("config"),
+            "[core]\n\trepositoryformatversion = -2\n\tbare = false\n\tworktree = ../sub1\n[extensions]\n\tworktreeConfig = true\n",
+        )
+        .unwrap();
+        std::fs::write(
+            git_dir_both.join("config.worktree"),
+            "[core]\n\tworktree = ../sub2\n",
+        )
+        .unwrap();
+        let by_git_both = Command::new("git")
+            .arg("-C")
+            .arg(&both_sub1)
+            .args(["rev-parse", "--show-toplevel"])
+            .output()
+            .unwrap();
+        assert!(by_git_both.status.success());
+        let expected_top =
+            if trim_line(&by_git_both.stdout) == both_sub1.as_os_str().as_encoded_bytes() {
+                Some(PathBuf::from("../sub1"))
+            } else {
+                assert_eq!(
+                    trim_line(&by_git_both.stdout),
+                    root_both.as_os_str().as_encoded_bytes()
+                );
+                None
+            };
+        assert_eq!(
+            work_tree_git_reads(&git_dir_both, &git_dir_both).unwrap(),
+            expected_top
+        );
+
+        // Case 3: linked worktree (`commondir`) with `-2`, common `core.worktree`,
+        // and `config.worktree` (which negative versions skip in every Git).
+        let root_linked = committed_repository(&base, "neg-linked");
+        let linked_sub = root_linked.join("sub1");
+        let linked_sub2 = root_linked.join("sub2");
+        std::fs::create_dir(&linked_sub).unwrap();
+        std::fs::create_dir(&linked_sub2).unwrap();
+        let wt_dir = base.join("neg-linked-wt");
+        git(&root_linked, &["worktree", "add", wt_dir.to_str().unwrap()]);
+        let wt_git_dir = PathBuf::from(
+            String::from_utf8(
+                trim_line(
+                    &Command::new("git")
+                        .arg("-C")
+                        .arg(&wt_dir)
+                        .args(["rev-parse", "--absolute-git-dir"])
+                        .output()
+                        .unwrap()
+                        .stdout,
+                )
+                .to_vec(),
+            )
+            .unwrap(),
+        );
+        let common_git_dir = root_linked.join(".git");
+        // Use an absolute worktree path so Git >= 2.56 (which still applies
+        // common `core.worktree` to linked worktrees when formatversion < -1)
+        // can chdir to it from `wt_git_dir` (`.git/worktrees/<name>`).
+        std::fs::write(
+            common_git_dir.join("config"),
+            format!(
+                "[core]\n\trepositoryformatversion = -2\n\tbare = false\n\tworktree = {}\n[extensions]\n\tworktreeConfig = true\n",
+                linked_sub.display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            wt_git_dir.join("config.worktree"),
+            format!("[core]\n\tworktree = {}\n", linked_sub2.display()),
+        )
+        .unwrap();
+        let by_git_linked = Command::new("git")
+            .arg("-C")
+            .arg(&wt_dir)
+            .args(["rev-parse", "--show-toplevel"])
+            .output()
+            .unwrap();
+        assert!(
+            by_git_linked.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&by_git_linked.stderr)
+        );
+        let expected_linked =
+            if trim_line(&by_git_linked.stdout) == linked_sub.as_os_str().as_encoded_bytes() {
+                Some(linked_sub)
+            } else {
+                assert_eq!(
+                    trim_line(&by_git_linked.stdout),
+                    wt_dir.as_os_str().as_encoded_bytes()
+                );
+                None
+            };
+        assert_eq!(
+            work_tree_git_reads(&wt_git_dir, &common_git_dir).unwrap(),
+            expected_linked
+        );
+    }
+
+    #[test]
+    fn not_in_work_tree_error_rejects_path_spoofing_and_unrelated_failures() {
+        assert!(is_not_in_work_tree_error(
+            b"fatal: this operation must be run in a work tree\n"
+        ));
+        assert!(is_not_in_work_tree_error(
+            b"warning: core.bare and core.worktree do not make sense\nfatal: this operation must be run in a work tree\r\n"
+        ));
+        assert!(!is_not_in_work_tree_error(b""));
+        assert!(!is_not_in_work_tree_error(
+            b"fatal: cannot change to '/tmp/must be run in a work tree/repo': Permission denied\n"
+        ));
+        assert!(!is_not_in_work_tree_error(
+            b"fatal: detected dubious ownership in repository at '/tmp/must be run in a work tree/repo'\n"
+        ));
+        assert!(!is_not_in_work_tree_error(
+            b"fatal: cannot chdir to '../missing': No such file or directory\n"
+        ));
+        assert!(!is_not_in_work_tree_error(
+            b"Checking\rfatal: this operation must be run in a work tree\n"
+        ));
+        assert!(!is_not_in_work_tree_error(
+            b"fatal: other error\nfatal: this operation must be run in a work tree\n"
+        ));
     }
 
     /// `extensions.worktreeConfig` reads as real Git reads it, one value of
