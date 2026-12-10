@@ -5612,7 +5612,9 @@ pub fn run() {
             .flatten()
     });
     let (url_tx, mut url_rx) = futures::channel::mpsc::unbounded::<Vec<String>>();
-    let application = gpui_kit::application().with_assets(Assets);
+    let application = gpui_kit::application()
+        .with_assets(Assets)
+        .with_quit_mode(app_quit_mode());
     application.on_reopen(|cx| {
         if cx.windows().is_empty() {
             open_fresh_app_window(None, true, None, cx);
@@ -5969,8 +5971,28 @@ static SINGLE_INSTANCE_LISTENER: std::sync::Mutex<Option<SingleInstanceGuardHold
     std::sync::Mutex::new(None);
 
 #[cfg(target_os = "linux")]
+static SINGLE_INSTANCE_REJECT_FLAG: std::sync::Mutex<
+    Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+> = std::sync::Mutex::new(None);
+
+#[cfg(target_os = "linux")]
 static SINGLE_INSTANCE_WAS_ACTIVE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+
+/// Tells the active Linux single-instance IPC listener to reject incoming CLI
+/// handoffs with `NO\n` (so secondary launches proceed independently instead of
+/// receiving `OK\n` and being silently dropped while this instance is draining
+/// or swapping an update).
+#[cfg(target_os = "linux")]
+pub(crate) fn set_single_instance_rejecting(reject: bool) {
+    if let Some(flag) = SINGLE_INSTANCE_REJECT_FLAG
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
+        flag.store(reject, std::sync::atomic::Ordering::Release);
+    }
+}
 
 /// Shut down and unlink the Linux single-instance IPC socket before spawning a
 /// relaunched binary after self-update so the new instance does not hand off to
@@ -5982,6 +6004,10 @@ static SINGLE_INSTANCE_WAS_ACTIVE: std::sync::atomic::AtomicBool =
 pub(crate) fn shutdown_single_instance_listener() {
     #[cfg(target_os = "linux")]
     {
+        let _ = SINGLE_INSTANCE_REJECT_FLAG
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         let holder = SINGLE_INSTANCE_LISTENER
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -6006,7 +6032,11 @@ fn start_single_instance_listener(
     let (ipc_tx, ipc_rx) = futures::channel::mpsc::channel::<single_instance::Activation>(16);
     single_instance::listen(ipc_tx).map(|guard| {
         SINGLE_INSTANCE_WAS_ACTIVE.store(true, std::sync::atomic::Ordering::Release);
+        let reject_flag = guard.reject_flag();
         let guard = std::sync::Arc::new(std::sync::Mutex::new(Some(guard)));
+        *SINGLE_INSTANCE_REJECT_FLAG
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(reject_flag);
         *SINGLE_INSTANCE_LISTENER
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::clone(&guard));
@@ -6038,6 +6068,9 @@ fn spawn_single_instance_consumer(
             let dirs = resolve_external_open_dirs(&activation.paths);
             let token = activation.activation_token;
             cx.update(|cx| {
+                if updater::AppUpdater::is_shutting_down(cx) {
+                    return;
+                }
                 if let Some(token) = token {
                     let _ = gpui_linux::activate_wayland_window_with_token(token);
                 }
@@ -6198,6 +6231,15 @@ pub(crate) fn notify_all_app_windows(cx: &mut App) {
             install_zero_window_menus(cx);
         }
     });
+}
+
+/// Explicit quit mode keeps Linux last-window close under
+/// [`updater::AppUpdater::begin_graceful_quit`] so active Git writes, pending
+/// drafts, confined preview helpers, and opted-in install-on-quit swaps finish
+/// before GPUI stops the event loop (under `QuitMode::Default`, GPUI calls
+/// `cx.quit()` synchronously right after `on_window_closed` returns on Linux).
+pub(crate) const fn app_quit_mode() -> gpui::QuitMode {
+    gpui::QuitMode::Explicit
 }
 
 pub(crate) fn quit_if_idle(cx: &mut App) {

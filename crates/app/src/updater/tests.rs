@@ -1897,3 +1897,243 @@ fn gpui_graceful_quit_still_exits_cleanly_when_confined_helpers_time_out(cx: &mu
     );
     assert!(cx.read(AppUpdater::quit_dispatched_for_test));
 }
+
+#[test]
+fn app_quit_mode_is_explicit_so_linux_last_window_close_drains_and_swaps() {
+    assert_eq!(crate::app_quit_mode(), gpui::QuitMode::Explicit);
+}
+
+#[gpui::test]
+fn gpui_graceful_quit_sets_is_quitting_and_waits_for_write_drain_before_quitting(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let transport = MockTransport::with_feed(MANIFEST_V0_1_1, SIG_V0_1_1);
+    let gate = cx.update(|cx| {
+        AppUpdater::init_for_test(
+            InstallOrigin::UserLocal {
+                executable: PathBuf::from("/home/user/.local/bin/gitturtle"),
+            },
+            LoadOutcome::Missing(StoredState::default()),
+            transport,
+            test_keyring(),
+            test_installed_linux(),
+            cx,
+        );
+        AppUpdater::set_helper_stop_override_for_test(Some(true), cx);
+        AppUpdater::shutdown_gate_for_test(cx)
+    });
+
+    let write_exec = SerialExecutor::new_write_with_gate("updater-quit-drain", Arc::clone(&gate));
+    let (started_tx, started_rx) = std_mpsc::channel();
+    let (release_tx, release_rx) = std_mpsc::channel();
+    let _write_reply = write_exec.submit(move || {
+        let _ = started_tx.send(());
+        let _ = release_rx.recv_timeout(test_wait());
+        Ok(())
+    });
+    started_rx
+        .recv_timeout(test_wait())
+        .expect("held write should start before graceful quit");
+
+    cx.update(|cx| {
+        assert!(!AppUpdater::is_quitting(cx));
+        assert!(!AppUpdater::is_shutting_down(cx));
+        AppUpdater::begin_graceful_quit(cx);
+        assert!(AppUpdater::is_quitting(cx));
+        assert!(AppUpdater::is_shutting_down(cx));
+    });
+
+    cx.executor().run_until_parked();
+    assert!(
+        !cx.read(AppUpdater::quit_dispatched_for_test),
+        "graceful quit must wait for active Git writes before dispatching cx.quit()"
+    );
+    assert!(cx.read(AppUpdater::is_quitting));
+    assert!(cx.read(AppUpdater::is_shutting_down));
+
+    let _ = release_tx.send(());
+    wait_until(
+        cx,
+        "graceful quit to dispatch cx.quit() after write drain",
+        |cx| cx.read(AppUpdater::quit_dispatched_for_test),
+    );
+    assert!(cx.read(AppUpdater::quit_dispatched_for_test));
+}
+
+#[gpui::test]
+fn gpui_graceful_quit_blocks_late_ready_to_install_restart_hijack(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let transport = MockTransport::with_feed(MANIFEST_V0_1_1, SIG_V0_1_1);
+    let gate = cx.update(|cx| {
+        AppUpdater::init_for_test(
+            InstallOrigin::UserLocal {
+                executable: PathBuf::from("/home/user/.local/bin/gitturtle"),
+            },
+            LoadOutcome::Missing(StoredState::default()),
+            transport,
+            test_keyring(),
+            test_installed_linux(),
+            cx,
+        );
+        AppUpdater::set_helper_stop_override_for_test(Some(false), cx);
+        AppUpdater::shutdown_gate_for_test(cx)
+    });
+
+    let write_exec = SerialExecutor::new_write_with_gate("updater-quit-hijack", Arc::clone(&gate));
+    let (started_tx, started_rx) = std_mpsc::channel();
+    let (release_tx, release_rx) = std_mpsc::channel();
+    let _write_reply = write_exec.submit(move || {
+        let _ = started_tx.send(());
+        let _ = release_rx.recv_timeout(test_wait());
+        Ok(())
+    });
+    started_rx
+        .recv_timeout(test_wait())
+        .expect("held write should start before graceful quit");
+
+    let update = AvailableUpdate {
+        version: "0.1.1".to_owned(),
+        build: 2,
+        published_at: "2026-12-06T00:00:00Z".to_owned(),
+        summary: "Test update".to_owned(),
+        release_notes_url: "https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.1".to_owned(),
+        archive_size: Some(128),
+        stale_feed_note: None,
+    };
+
+    cx.update(|cx| {
+        AppUpdater::begin_graceful_quit(cx);
+        let generation = cx
+            .try_global::<AppUpdater>()
+            .and_then(|updater| match &updater.backend {
+                super::Backend::Worker(worker) => Some(worker.generation()),
+                _ => None,
+            })
+            .expect("worker backend active");
+        // Simulate a late manual download finishing while graceful quit is
+        // draining, plus a direct restart-install call. Neither may hijack or
+        // overwrite the in-flight graceful quit drain task.
+        super::handle_worker_event(
+            super::worker::WorkerEvent::ReadyToInstall {
+                generation,
+                update: update.clone(),
+                install_on_quit: false,
+            },
+            cx,
+        );
+        AppUpdater::begin_linux_restart_install(update, cx);
+        let snap = AppUpdater::snapshot(cx);
+        assert!(AppUpdater::is_quitting(cx));
+        assert!(AppUpdater::is_shutting_down(cx));
+        assert!(
+            !matches!(
+                snap.state,
+                EngineState::WaitingForGitWrites { .. } | EngineState::Installing { .. }
+            ),
+            "late manual ReadyToInstall must not hijack graceful quit into restart install: {:?}",
+            snap.state
+        );
+    });
+
+    cx.executor().run_until_parked();
+    assert!(!cx.read(AppUpdater::quit_dispatched_for_test));
+
+    let _ = release_tx.send(());
+    wait_until(
+        cx,
+        "graceful quit to finish cleanly without being hijacked by late manual ReadyToInstall",
+        |cx| cx.read(AppUpdater::quit_dispatched_for_test),
+    );
+    assert!(cx.read(AppUpdater::quit_dispatched_for_test));
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn gpui_restart_install_failure_when_windowless_dispatches_quit_on_linux(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let transport = MockTransport::with_feed(MANIFEST_V0_1_1, SIG_V0_1_1);
+    cx.update(|cx| {
+        AppUpdater::init_for_test(
+            InstallOrigin::UserLocal {
+                executable: PathBuf::from("/home/user/.local/bin/gitturtle"),
+            },
+            LoadOutcome::Missing(StoredState::default()),
+            transport,
+            test_keyring(),
+            test_installed_linux(),
+            cx,
+        );
+        AppUpdater::set_helper_stop_override_for_test(Some(false), cx);
+        AppUpdater::begin_linux_restart_install(
+            AvailableUpdate {
+                version: "0.1.1".to_owned(),
+                build: 2,
+                published_at: "2026-12-06T00:00:00Z".to_owned(),
+                summary: "Test update".to_owned(),
+                release_notes_url: "https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.1"
+                    .to_owned(),
+                archive_size: Some(128),
+                stale_feed_note: None,
+            },
+            cx,
+        );
+    });
+
+    wait_until(
+        cx,
+        "windowless Linux restart failure to dispatch cx.quit() under QuitMode::Explicit",
+        |cx| cx.read(AppUpdater::quit_dispatched_for_test),
+    );
+    assert!(cx.read(AppUpdater::quit_dispatched_for_test));
+}
+
+#[gpui::test]
+fn gpui_cancel_during_graceful_quit_drain_reopens_gate_and_clears_shutting_down(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let transport = MockTransport::with_feed(MANIFEST_V0_1_1, SIG_V0_1_1);
+    let gate = cx.update(|cx| {
+        AppUpdater::init_for_test(
+            InstallOrigin::UserLocal {
+                executable: PathBuf::from("/home/user/.local/bin/gitturtle"),
+            },
+            LoadOutcome::Missing(StoredState::default()),
+            transport,
+            test_keyring(),
+            test_installed_linux(),
+            cx,
+        );
+        AppUpdater::set_helper_stop_override_for_test(Some(true), cx);
+        AppUpdater::shutdown_gate_for_test(cx)
+    });
+
+    let write_exec = SerialExecutor::new_write_with_gate("updater-cancel-quit", Arc::clone(&gate));
+    let (started_tx, started_rx) = std_mpsc::channel();
+    let (release_tx, release_rx) = std_mpsc::channel();
+    let _write_reply = write_exec.submit(move || {
+        let _ = started_tx.send(());
+        let _ = release_rx.recv_timeout(test_wait());
+        Ok(())
+    });
+    started_rx
+        .recv_timeout(test_wait())
+        .expect("held write should start before graceful quit");
+
+    cx.update(|cx| {
+        AppUpdater::begin_graceful_quit(cx);
+        assert!(AppUpdater::is_quitting(cx));
+        assert!(AppUpdater::is_shutting_down(cx));
+        assert!(gate.is_draining());
+
+        AppUpdater::cancel_active_operation(cx);
+        assert!(!AppUpdater::is_quitting(cx));
+        assert!(!AppUpdater::is_shutting_down(cx));
+        assert!(!gate.is_draining());
+    });
+
+    let _ = release_tx.send(());
+    cx.executor().run_until_parked();
+    assert!(!cx.read(AppUpdater::quit_dispatched_for_test));
+}
