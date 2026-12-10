@@ -68,8 +68,20 @@ fi
 meta_out="$(python3 - "$bundle/build-info.json" <<'PY'
 import json, re, sys
 data = json.load(open(sys.argv[1], encoding="utf-8"))
-version = data.get("version", "").strip()
-target = data.get("target", "").strip()
+if not isinstance(data, dict):
+    raise SystemExit("build-info.json must be a JSON object")
+compiled = data.get("compiled_identity")
+if isinstance(compiled, dict):
+    version = str(compiled.get("version") or "").strip()
+    compiled_target = str(compiled.get("target") or "").strip()
+else:
+    version = str(data.get("version") or "").strip()
+    compiled_target = ""
+target = str(data.get("target") or compiled_target).strip()
+if compiled_target and target and compiled_target != target:
+    raise SystemExit(
+        f"build-info.json target mismatch: {target!r} != {compiled_target!r}"
+    )
 if not version or not target:
     raise SystemExit("build-info.json is missing version or target")
 if not re.fullmatch(r"[0-9][A-Za-z0-9.+~:-]*", version):
@@ -116,6 +128,10 @@ if [[ ! -f "$metainfo_src" || -L "$metainfo_src" ]]; then
   echo "Missing regular AppStream metainfo file: $metainfo_src" >&2
   exit 1
 fi
+
+# Normalize packaged directory permissions to 0755 (Debian Policy 10.9) even on
+# hosts using UPG umask 0002; mktemp staging itself stays 0700.
+umask 022
 
 mkdir -p \
   "$pkg/DEBIAN" \

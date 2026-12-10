@@ -16,7 +16,14 @@ ICON_SIZES = (16, 24, 32, 48, 64, 128, 256, 512)
 APP_ID = "com.gitturtle.GitTurtle"
 
 
-def create_fixture_bundle(base: Path, target: str = "x86_64-unknown-linux-gnu", version: str = "0.1.0") -> Path:
+def create_fixture_bundle(
+    base: Path,
+    target: str = "x86_64-unknown-linux-gnu",
+    version: str = "0.1.4",
+    *,
+    legacy_flat_manifest: bool = False,
+    compiled_target: str | None = None,
+) -> Path:
     bundle = base / "bundle"
     (bundle / "bin").mkdir(parents=True)
     (bundle / "licenses").mkdir(parents=True)
@@ -26,10 +33,23 @@ def create_fixture_bundle(base: Path, target: str = "x86_64-unknown-linux-gnu", 
     (bundle / "README.md").write_text("# GitTurtle Linux\n", encoding="utf-8")
     (bundle / "licenses/LICENSE").write_text("MIT License\n", encoding="utf-8")
     (bundle / "licenses/THIRD_PARTY_NOTICES.md").write_text("# Notices\n", encoding="utf-8")
-    (bundle / "build-info.json").write_text(
-        json.dumps({"application": "GitTurtle", "version": version, "target": target}),
-        encoding="utf-8",
-    )
+    if legacy_flat_manifest:
+        manifest = {"application": "GitTurtle", "version": version, "target": target}
+    else:
+        manifest = {
+            "format": 2,
+            "application": "GitTurtle",
+            "bundle_id": APP_ID,
+            "target": target,
+            "compiled_identity": {
+                "application": "GitTurtle",
+                "version": version,
+                "build": 5,
+                "target": compiled_target if compiled_target is not None else target,
+                "profile": "release",
+            },
+        }
+    (bundle / "build-info.json").write_text(json.dumps(manifest), encoding="utf-8")
     for size in ICON_SIZES:
         icon_dir = bundle / f"icons/hicolor/{size}x{size}/apps"
         icon_dir.mkdir(parents=True)
@@ -134,6 +154,15 @@ class PackageDebTests(unittest.TestCase):
                 for hook in ("postinst", "postrm"):
                     mode = stat.S_IMODE((staged / "DEBIAN" / hook).stat().st_mode)
                     self.assertEqual(mode, 0o755, hook)
+                for pkg_dir in (
+                    "usr/bin",
+                    "usr/share/applications",
+                    "usr/share/metainfo",
+                    "usr/share/doc/gitturtle/licenses",
+                    "usr/share/icons/hicolor/512x512/apps",
+                ):
+                    dir_mode = stat.S_IMODE((staged / pkg_dir).stat().st_mode)
+                    self.assertEqual(dir_mode, 0o755, pkg_dir)
                 self.assertTrue((staged / "usr/share/doc/gitturtle/copyright").is_file())
                 self.assertTrue((staged / "usr/share/doc/gitturtle/licenses/THIRD_PARTY_NOTICES.md").is_file())
                 for size in ICON_SIZES:
@@ -154,6 +183,27 @@ class PackageDebTests(unittest.TestCase):
         result = self.run_deb("--bundle", str(bad_bundle))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Unsupported Linux target", result.stderr)
+
+        mismatched = create_fixture_bundle(
+            self.root / "mismatch",
+            target="x86_64-unknown-linux-gnu",
+            compiled_target="aarch64-unknown-linux-gnu",
+        )
+        result = self.run_deb("--bundle", str(mismatched))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("target mismatch", result.stderr)
+
+    def test_accepts_legacy_flat_build_info_fallback(self):
+        bundle = create_fixture_bundle(
+            self.root / "legacy",
+            target="x86_64-unknown-linux-gnu",
+            version="0.1.0",
+            legacy_flat_manifest=True,
+        )
+        out = self.root / "legacy/gitturtle_0.1.0_amd64.deb"
+        result = self.run_deb("--bundle", str(bundle), "--output", str(out))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(out.is_file())
 
     def test_refuses_missing_dpkg_deb(self):
         bundle = create_fixture_bundle(self.root / "nodpkg")
