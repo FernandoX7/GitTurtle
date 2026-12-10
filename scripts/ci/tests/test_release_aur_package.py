@@ -1,4 +1,4 @@
-"""Unit tests for packaging/aur/gitturtle-bin placeholders and scripts/release/update-aur-package.py."""
+"""Unit tests for packaging/aur/gitturtle-bin and scripts/release/update-aur-package.py."""
 
 from __future__ import annotations
 
@@ -136,69 +136,46 @@ def write_checksums(
     return path
 
 
-class CheckedInAurPlaceholderTests(unittest.TestCase):
+class CheckedInAurPackageTests(unittest.TestCase):
     maxDiff = None
 
-    def test_checked_in_pkgbuild_and_srcinfo_keep_unreleased_placeholders(self):
+    def test_checked_in_pkgbuild_and_srcinfo_pin_real_release_metadata(self):
         pkgbuild_text = PKGBUILD_PATH.read_text(encoding="utf-8")
         srcinfo_text = SRCINFO_PATH.read_text(encoding="utf-8")
+        bash_values = parse_pkgbuild_via_bash(PKGBUILD_PATH)
 
-        self.assertIn(f"_commit={'0' * 40}\n", pkgbuild_text)
-        self.assertIn("sha256sums_x86_64=('not-released')\n", pkgbuild_text)
-        self.assertIn("sha256sums_aarch64=('not-released')\n", pkgbuild_text)
-        self.assertIn(f"GitTurtle-0.1.0-{'0' * 12}-linux-x86_64-release.tar.gz", srcinfo_text)
-        self.assertIn(f"GitTurtle-0.1.0-{'0' * 12}-linux-aarch64-release.tar.gz", srcinfo_text)
-        self.assertIn("\tsha256sums_x86_64 = not-released\n", srcinfo_text)
-        self.assertIn("\tsha256sums_aarch64 = not-released\n", srcinfo_text)
+        version = bash_values["pkgver"][0]
+        pkgrel = bash_values["pkgrel"][0]
+        commit = bash_values["_commit"][0]
+        x86_sha = bash_values["sha256sums_x86_64"][0]
+        arm_sha = bash_values["sha256sums_aarch64"][0]
+
+        updater.validate_release_identity(version, commit, pkgrel)
+        self.assertRegex(x86_sha, updater.SHA256_RE)
+        self.assertRegex(arm_sha, updater.SHA256_RE)
+        self.assertNotIn("not-released", pkgbuild_text)
+        self.assertNotIn("not-released", srcinfo_text)
+        self.assertNotIn("Not published yet", pkgbuild_text)
+        self.assertNotIn("0" * 40, pkgbuild_text)
+        self.assertIn(f"GitTurtle-{version}-{commit[:12]}-linux-x86_64-release.tar.gz", srcinfo_text)
+        self.assertIn(f"GitTurtle-{version}-{commit[:12]}-linux-aarch64-release.tar.gz", srcinfo_text)
+        self.assertIn(f"\tsha256sums_x86_64 = {x86_sha}\n", srcinfo_text)
+        self.assertIn(f"\tsha256sums_aarch64 = {arm_sha}\n", srcinfo_text)
 
     def test_rendered_canonical_metadata_and_package_fn_match_checked_in_files(self):
         checked_pkgbuild = PKGBUILD_PATH.read_text(encoding="utf-8")
         checked_srcinfo = SRCINFO_PATH.read_text(encoding="utf-8")
+        bash_values = parse_pkgbuild_via_bash(PKGBUILD_PATH)
 
-        commit = "abcdef0123456789abcdef0123456789abcdef01"
-        x86_sha = "1" * 64
-        arm_sha = "2" * 64
-        rendered_pkgbuild = updater.render_pkgbuild(
-            updater.AurPackageData(
-                version="0.1.0",
-                pkgrel="1",
-                commit=commit,
-                sha256_x86_64=x86_sha,
-                sha256_aarch64=arm_sha,
-            )
+        data = updater.AurPackageData(
+            version=bash_values["pkgver"][0],
+            pkgrel=bash_values["pkgrel"][0],
+            commit=bash_values["_commit"][0],
+            sha256_x86_64=bash_values["sha256sums_x86_64"][0],
+            sha256_aarch64=bash_values["sha256sums_aarch64"][0],
         )
-        rendered_srcinfo = updater.render_srcinfo(
-            updater.AurPackageData(
-                version="0.1.0",
-                pkgrel="1",
-                commit=commit,
-                sha256_x86_64=x86_sha,
-                sha256_aarch64=arm_sha,
-            )
-        )
-
-        # Normalize the checked-in placeholder comment + values to the rendered example.
-        placeholder_comment = (
-            "#\n"
-            "# Not published yet. Until the first GitHub Release exists, _commit and the\n"
-            "# checksums below are placeholders that makepkg refuses; packaging/aur/README.md\n"
-            "# in the GitTurtle repository has the release-time steps.\n"
-        )
-        self.assertIn(placeholder_comment, checked_pkgbuild)
-        normalized_pkgbuild = (
-            checked_pkgbuild.replace(placeholder_comment, "")
-            .replace(f"_commit={'0' * 40}\n", f"_commit={commit}\n")
-            .replace("sha256sums_x86_64=('not-released')\n", f"sha256sums_x86_64=('{x86_sha}')\n")
-            .replace("sha256sums_aarch64=('not-released')\n", f"sha256sums_aarch64=('{arm_sha}')\n")
-        )
-        self.assertEqual(normalized_pkgbuild, rendered_pkgbuild)
-
-        normalized_srcinfo = (
-            checked_srcinfo.replace("0" * 12, commit[:12])
-            .replace("\tsha256sums_x86_64 = not-released\n", f"\tsha256sums_x86_64 = {x86_sha}\n")
-            .replace("\tsha256sums_aarch64 = not-released\n", f"\tsha256sums_aarch64 = {arm_sha}\n")
-        )
-        self.assertEqual(normalized_srcinfo, rendered_srcinfo)
+        self.assertEqual(checked_pkgbuild, updater.render_pkgbuild(data))
+        self.assertEqual(checked_srcinfo, updater.render_srcinfo(data))
 
 
 class UpdateAurPackageTests(unittest.TestCase):
