@@ -3,13 +3,9 @@
 # GitTurtle's release executable, repackaged from the GitHub Release's Linux
 # archive for this architecture. Nothing is compiled, and package() reads only
 # that archive's own files.
-#
-# Not published yet. Until the first GitHub Release exists, _commit and the
-# checksums below are placeholders that makepkg refuses; packaging/aur/README.md
-# in the GitTurtle repository has the release-time steps.
 
 pkgname=gitturtle-bin
-pkgver=0.1.0
+pkgver=0.1.5
 pkgrel=1
 pkgdesc='Fast native Git client for history inspection and everyday Git work'
 arch=(x86_64 aarch64)
@@ -53,13 +49,13 @@ conflicts=(gitturtle)
 options=(!strip !debug)
 
 # The release's source commit, 40 hex digits. Asset names carry its first 12.
-_commit=0000000000000000000000000000000000000000
+_commit=3e5c0be4919864a9fa2f954968258ae2be8a0ec0
 _asset="GitTurtle-$pkgver-${_commit:0:12}"
 source_x86_64=("$url/releases/download/v$pkgver/$_asset-linux-x86_64-release.tar.gz")
 source_aarch64=("$url/releases/download/v$pkgver/$_asset-linux-aarch64-release.tar.gz")
 # Each archive's line in the release's SHA256SUMS. Never SKIP.
-sha256sums_x86_64=('not-released')
-sha256sums_aarch64=('not-released')
+sha256sums_x86_64=('b9f8fe799a293dbacc2059830c25bf447b8d95cd3ad3ba98498684bf1d3f6ba0')
+sha256sums_aarch64=('ce584a60d56daf9818ef9698a87daff84fa76dd667bda52c77b822d127d4b928')
 
 package() {
   # The application ID: the Wayland app ID the executable sets, so the desktop

@@ -4,11 +4,15 @@
 GitTurtle's release executable for `x86_64` and `aarch64`, repackaged from the
 GitHub Release's Linux archive. It compiles nothing.
 
-**The package is not published yet.** No GitHub Release exists, so the
-`PKGBUILD` carries placeholders: `_commit` is forty zeros and both checksums are
-`not-released`. `makepkg` cannot build it as checked in, because that archive
-does not exist and `not-released` matches no file. Publishing is the owner's
-step, after the first release; [the steps](#at-release-time) are below.
+`gitturtle-bin/` is pinned to GitHub Release **`v0.1.5`** (`0.1.5-1`, commit
+`3e5c0be4919864a9fa2f954968258ae2be8a0ec0`) with verified `x86_64` and `aarch64`
+SHA-256 checksums, and is live-verified on Arch Linux ARM / Omarchy 4.6.1 via
+`makepkg`, `test-local.sh`, `namcap`, and `pacman -U`. Upstream publication to
+`aur.archlinux.org` is currently blocked on AUR's temporary new-account
+registration pause (`HTTP 503`); Arch users can already build and install
+locally from `packaging/aur/gitturtle-bin/` with `makepkg -si`, and pushing the
+checked-in `PKGBUILD` and `.SRCINFO` publishes `gitturtle-bin` once AUR
+registration reopens ([the steps](#at-release-time) are below).
 
 ## What it installs
 
@@ -60,12 +64,12 @@ build the release executable and package it under the release's asset name:
 ```sh
 target="$(uname -m)-unknown-linux-gnu"
 cargo build --locked --release -p gitturtle --target "$target"
-stem="GitTurtle-0.1.0-$(git rev-parse HEAD | cut -c1-12)-linux-$(uname -m)-release"
+stem="GitTurtle-0.1.5-$(git rev-parse HEAD | cut -c1-12)-linux-$(uname -m)-release"
 scripts/package-linux.sh --no-build --binary "target/$target/release/gitturtle" --distribution "dist/$stem"
 packaging/aur/test-local.sh "dist/$stem.tar.gz"
 ```
 
-`0.1.0` is the workspace version in `Cargo.toml`, which `pkgver` repeats; the
+`0.1.5` is the workspace version in `Cargo.toml`, which `pkgver` repeats; the
 test refuses an archive of another version. That output directory gives the
 archive the name a release's has, and the one directory inside it the same
 name, which `package()` enters. An archive under another name works too, such
@@ -105,13 +109,11 @@ tests [`scripts/release/update-aur-package.py`](../../scripts/release/update-aur
 
 ## At release time
 
-After the GitHub Release `v<version>` is published
+After each GitHub Release `v<version>` is published
 ([Releases](../../docs/releases.md)), update `gitturtle-bin/PKGBUILD` and
 `gitturtle-bin/.SRCINFO` deterministically from the verified release `SHA256SUMS`
-file (keeping the checked-in `_commit=0000000000000000000000000000000000000000`
-and `not-released` placeholders untouched in git until that release exists; the
-tag must be `v<version>` because the release workflow also accepts a bare
-version as its tag, and this package would not find that release's assets):
+file (the tag must be `v<version>` because the release workflow also accepts a
+bare version as its tag, and this package would not find that release's assets):
 
 1. Download and verify the release `SHA256SUMS` (never use `SKIP` or
    `updpkgsums`). Run the zero-network deterministic updater:
