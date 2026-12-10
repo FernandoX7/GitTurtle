@@ -351,10 +351,11 @@ Launch tool lookup also includes `$XDG_DATA_HOME/omarchy/bin`.
   update checks), the repository includes local Debian/Ubuntu `.deb` packaging
   (`scripts/package-deb.sh`, parsing format-2 `build-info.json`
   `compiled_identity`, normalizing package directories to `0755`, setting
-  `Homepage: https://gitturtle.com`, `Depends: libc6 (>= 2.39)`, `Recommends`
-  including `curl`, `mesa-vulkan-drivers`, `libwayland-cursor0`, and
-  `gnome-keyring | kwallet6 | keepassxc`, and installing AppStream metainfo to
-  `/usr/share/metainfo/com.gitturtle.GitTurtle.metainfo.xml`) and Flatpak
+  `Homepage: https://gitturtle.com`, `Depends: libc6 (>= 2.39)` — or the
+  binary's higher `GLIBC_*` symbol requirement when packaged on newer userspace
+  — `Recommends` including `curl`, `mesa-vulkan-drivers`, `libwayland-cursor0`,
+  and `gnome-keyring | kwallet6 | keepassxc`, and installing AppStream metainfo
+  to `/usr/share/metainfo/com.gitturtle.GitTurtle.metainfo.xml`) and Flatpak
   manifest preparation (`packaging/flatpak/com.gitturtle.GitTurtle.yml`).
   Linux `.desktop` entries intentionally omit
   `MimeType=x-scheme-handler/gitturtle;` (`Exec=gitturtle %f`) until Linux CLI
