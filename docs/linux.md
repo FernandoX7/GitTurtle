@@ -349,13 +349,17 @@ Launch tool lookup also includes `$XDG_DATA_HOME/omarchy/bin`.
   bundle (`scripts/package-linux.sh`) and Arch AUR recipe
   (`packaging/aur/gitturtle-bin/`, listing `curl` in `optdepends` for in-app
   update checks), the repository includes local Debian/Ubuntu `.deb` packaging
-  (`scripts/package-deb.sh`, setting `Homepage: https://gitturtle.com`,
-  `Depends: libc6 (>= 2.39)`, `Recommends` including `curl`,
-  `mesa-vulkan-drivers`, `libwayland-cursor0`, and
+  (`scripts/package-deb.sh`, parsing format-2 `build-info.json`
+  `compiled_identity`, normalizing package directories to `0755`, setting
+  `Homepage: https://gitturtle.com`, `Depends: libc6 (>= 2.39)`, `Recommends`
+  including `curl`, `mesa-vulkan-drivers`, `libwayland-cursor0`, and
   `gnome-keyring | kwallet6 | keepassxc`, and installing AppStream metainfo to
   `/usr/share/metainfo/com.gitturtle.GitTurtle.metainfo.xml`) and Flatpak
-  manifest preparation (`packaging/flatpak/com.gitturtle.GitTurtle.yml`). None
-  are published yet.
+  manifest preparation (`packaging/flatpak/com.gitturtle.GitTurtle.yml`).
+  Linux `.desktop` entries intentionally omit
+  `MimeType=x-scheme-handler/gitturtle;` (`Exec=gitturtle %f`) until Linux CLI
+  and `single_instance` URL routing are implemented and tested. None are
+  published yet.
 
 **Menu → Open repository in editor** opens the repository in your Omarchy editor
 (what `omarchy launch editor` opens; Neovim and other terminal editors run in your
@@ -834,21 +838,33 @@ menu item. Linux keyboard shortcuts use Control instead of Command.
   Refresh and copyable Details. Ignore-rule edits reconsider affected coverage,
   including shared and global excludes. Refresh or returning focus retries
   degraded coverage. See the [local refresh contract](../crates/app/docs/navigation-and-refresh.md#local-refresh).
-- Dark-desktop launch, accent color, reduced motion, and KDE/non-GNOME parity:
-  on startup GitTurtle waits concurrently (bounded 250 ms) for the initial XDG
-  portal appearance before opening the main window so dark desktops do not
-  flash light; when no portal answers, it falls back to `GTK_THEME`, GTK 4/3
-  `settings.ini`, and KDE `kdeglobals` for dark mode, plus `kwinrc` for CSD
-  window-button layout. When the settings portal publishes
-  `org.freedesktop.appearance accent-color`, Settings offers **Use desktop
-  accent color** (fitted through OKLab/WCAG contrast checks). Reduced motion
-  and increased contrast follow XDG appearance `reduced-motion`, GNOME's
+- Dark-desktop launch, accent color, reduced motion, and COSMIC/KDE/non-GNOME
+  parity: on startup GitTurtle waits concurrently (bounded 250 ms) for the
+  initial XDG portal appearance before opening the main window so dark desktops
+  do not flash light; when no portal answers, it falls back to `GTK_THEME`,
+  GTK 4/3 `settings.ini`, and KDE `kdeglobals` for dark mode, plus `kwinrc` for
+  CSD window-button layout. When the settings portal publishes
+  `org.freedesktop.appearance accent-color` (both spec `(ddd)` structs and
+  `xdg-desktop-portal-cosmic`'s `ad` array `SettingChanged` payloads), Settings
+  offers **Use desktop accent color** (fitted through OKLab/WCAG contrast
+  checks) and updates live on desktop accent or Dark/Light switches. Reduced
+  motion and increased contrast follow XDG appearance `reduced-motion`, GNOME's
   `reduced-motion`/`enable-animations`, Hyprland's `animations:enabled` IPC
   option (`omarchy toggle animations`), appearance `contrast`, and GNOME's
   `high-contrast`. Text scaling follows the portal's `text-scaling-factor` on
-  Wayland and falls back to KDE `kcmfonts` `forceFontDPI` when portal/X11 DPI
-  is absent. Linux screen-reader and live desktop IME coverage still require
-  interactive target-desktop verification.
+  Wayland (note: `xdg-desktop-portal-cosmic` publishes `1.0` and scales displays
+  via `wp_fractional_scale_v1`) and falls back to KDE `kcmfonts` `forceFontDPI`
+  when portal/X11 DPI is absent. **Open in default app** attaches the active
+  Wayland/X11 `WindowIdentifier` to `OpenURI.OpenFile` requests so portal
+  application choosers associate cleanly with GitTurtle's window. On Pop!_OS
+  26.04 LTS COSMIC 1.12.0 Wayland (`glibc 2.43`, `libdav1d7 1.5.3-1`, hybrid
+  Intel + NVIDIA 595, `wl_compositor` v5 + `wp_fractional_scale_manager_v1`),
+  forward-compat Ubuntu 24.04 (`glibc 2.39`) bundles, fractional scaling
+  (`125%`/`150%`/`200%`), portals, `single_instance` handoff, `zwp_text_input_v3`
+  password flags, AT-SPI extents, and all confined seccomp helpers were
+  verified live ([December 9 record](validation/2026-12.md#december-9-pop_os-2604-lts-cosmic-1120-wayland-live-desktop-qa--deb-verification-a1a6adb5--wtlinux-cosmic-qa)).
+  Live `orca` speech synthesis and multi-character CJK IME composition still
+  require interactive desktop checks.
 - Glyph antialiasing reads `font-rendering` and `font-antialiasing` from the
   XDG settings portal (`org.gnome.desktop.interface`). GNOME Automatic mode
   uses grayscale, matching [GTK 4](https://docs.gtk.org/gtk4/property.Settings.gtk-xft-rgba.html);
