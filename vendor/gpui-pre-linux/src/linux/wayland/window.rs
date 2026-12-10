@@ -1545,8 +1545,11 @@ impl WaylandWindowStatePtr {
                     state.display.as_ref().map(|(id, _)| id) != previous_display.as_ref();
                 state.update_subpixel_layout();
 
-                // We use `PreferredBufferScale` instead to set the scale if it's available
-                if state.surface.version() < wl_surface::EVT_PREFERRED_BUFFER_SCALE_SINCE {
+                // We use `WpFractionalScale` or `PreferredBufferScale` instead to set the scale when available.
+                if should_apply_output_scale(
+                    state.globals.fractional_scale_manager.is_some(),
+                    state.surface.version(),
+                ) {
                     state.surface.set_buffer_scale(scale);
                     drop(state);
                     self.rescale(scale as f32);
@@ -1567,8 +1570,11 @@ impl WaylandWindowStatePtr {
                     state.display.as_ref().map(|(id, _)| id) != previous_display.as_ref();
                 state.update_subpixel_layout();
 
-                // We use `PreferredBufferScale` instead to set the scale if it's available
-                if state.surface.version() < wl_surface::EVT_PREFERRED_BUFFER_SCALE_SINCE {
+                // We use `WpFractionalScale` or `PreferredBufferScale` instead to set the scale when available.
+                if should_apply_output_scale(
+                    state.globals.fractional_scale_manager.is_some(),
+                    state.surface.version(),
+                ) {
                     state.surface.set_buffer_scale(scale);
                     drop(state);
                     self.rescale(scale as f32);
@@ -2788,10 +2794,23 @@ fn content_size_at(size: Size<Pixels>, scale: f32) -> Size<Pixels> {
     drawable_size(size, scale).to_pixels(scale)
 }
 
+/// Whether `wl_surface::Event::Enter`/`Leave` should apply the integer `wl_output`
+/// scale via `set_buffer_scale` and `rescale`.
+///
+/// Compositors advertising `wp_fractional_scale_manager_v1` with `wl_compositor`
+/// v5 (such as COSMIC) deliver `wp_fractional_scale_v1.preferred_scale` followed
+/// by `wl_surface.enter` carrying the rounded-up integer output scale; applying
+/// the integer output scale there clobbers fractional scaling and sets a mismatched
+/// `buffer_scale` on a `wp_viewport`-scaled surface.
+fn should_apply_output_scale(has_fractional_scale: bool, surface_version: u32) -> bool {
+    !has_fractional_scale && surface_version < wl_surface::EVT_PREFERRED_BUFFER_SCALE_SINCE
+}
+
 #[cfg(test)]
 mod content_size_tests {
-    use super::{content_size_at, drawable_size};
+    use super::{content_size_at, drawable_size, should_apply_output_scale};
     use gpui::{Pixels, px, size};
+    use wayland_client::protocol::wl_surface;
 
     fn laid_out_edge(logical: Pixels, scale: f32) -> i32 {
         let device = f32::from(logical) * scale;
@@ -2839,5 +2858,15 @@ mod content_size_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn output_enter_and_leave_do_not_clobber_fractional_scale() {
+        let v5 = wl_surface::EVT_PREFERRED_BUFFER_SCALE_SINCE - 1;
+        let v6 = wl_surface::EVT_PREFERRED_BUFFER_SCALE_SINCE;
+        assert!(!should_apply_output_scale(true, v5));
+        assert!(!should_apply_output_scale(true, v6));
+        assert!(should_apply_output_scale(false, v5));
+        assert!(!should_apply_output_scale(false, v6));
     }
 }

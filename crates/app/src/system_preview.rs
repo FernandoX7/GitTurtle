@@ -1786,6 +1786,7 @@ impl crate::GitTurtle {
             Ok(slot) => slot,
             Err(error) => return Task::ready(Err(format!("{error:#}").into())),
         };
+        let parent_window = gpui_linux::active_window_identifier();
         let copy = self.preferences_writer.submit_read(move || {
             store::shared()
                 .ok_or_else(|| {
@@ -1800,7 +1801,7 @@ impl crate::GitTurtle {
                 let executor = cx.background_executor().clone();
                 executor
                     .clone()
-                    .spawn(launch::open(copy, kind, slot, executor))
+                    .spawn(launch::open(copy, kind, slot, parent_window, executor))
                     .await
             }
             Ok(Err(error)) => Err(copy_refused(&error).into()),

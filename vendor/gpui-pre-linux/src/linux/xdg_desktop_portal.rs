@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use ashpd::desktop::{
-    Color,
-    settings::{ColorScheme, Settings},
+use ashpd::{
+    desktop::settings::{ColorScheme, Settings},
+    zvariant::{OwnedValue, Value},
 };
 use calloop::channel::{Channel, Sender};
 use calloop::{EventSource, Poll, PostAction, Readiness, Token, TokenFactory};
@@ -45,12 +45,53 @@ pub(crate) fn mark_initial_appearance_applied(appearance: WindowAppearance) {
     }
 }
 
-fn record_accent_color(color: Color) {
-    let rgb = [color.red(), color.green(), color.blue()];
-    let valid = rgb
-        .iter()
-        .all(|channel| channel.is_finite() && (0.0..=1.0).contains(channel));
-    portal_snapshot().lock().accent_color = valid.then_some(rgb);
+fn parse_portal_accent_color(mut value: &Value<'_>) -> Option<[f64; 3]> {
+    while let Value::Value(inner) = value {
+        value = inner;
+    }
+    let rgb = match value {
+        Value::Structure(structure) => {
+            let fields = structure.fields();
+            if fields.len() != 3 {
+                return None;
+            }
+            [
+                f64::try_from(&fields[0]).ok()?,
+                f64::try_from(&fields[1]).ok()?,
+                f64::try_from(&fields[2]).ok()?,
+            ]
+        }
+        Value::Array(array) => {
+            // xdg-desktop-portal-cosmic emits SettingChanged for accent-color as `ad`
+            // (array of 3 doubles) instead of `(ddd)` (struct of 3 doubles).
+            if array.len() != 3 {
+                return None;
+            }
+            [
+                array.get::<f64>(0).ok()??,
+                array.get::<f64>(1).ok()??,
+                array.get::<f64>(2).ok()??,
+            ]
+        }
+        _ => return None,
+    };
+    rgb.iter()
+        .all(|channel| channel.is_finite() && (0.0..=1.0).contains(channel))
+        .then_some(rgb)
+}
+
+struct PortalAccentColor(Option<[f64; 3]>);
+
+impl TryFrom<OwnedValue> for PortalAccentColor {
+    type Error = ashpd::zvariant::Error;
+
+    fn try_from(value: OwnedValue) -> Result<Self, Self::Error> {
+        Ok(Self(parse_portal_accent_color(&value)))
+    }
+}
+
+fn record_accent_color(accent: PortalAccentColor) {
+    portal_snapshot().lock().accent_color = accent.0;
 }
 
 /// Waits at most `timeout` for the initial Linux desktop appearance (from the
@@ -137,8 +178,11 @@ async fn listen(sender: Sender<Event>) -> anyhow::Result<()> {
         }
     };
 
-    let (color_scheme, accent_color) =
-        futures::future::join(settings.color_scheme(), settings.accent_color()).await;
+    let (color_scheme, accent_color) = futures::future::join(
+        settings.color_scheme(),
+        settings.read::<PortalAccentColor>("org.freedesktop.appearance", "accent-color"),
+    )
+    .await;
     if let Ok(accent) = accent_color {
         record_accent_color(accent);
     }
@@ -183,12 +227,20 @@ async fn listen(sender: Sender<Event>) -> anyhow::Result<()> {
     // spawned, so that cancelling this future cancels them all.
     let mut listeners: Vec<BoxFuture<'_, anyhow::Result<()>>> = Vec::new();
 
-    if let Ok(mut accent_changed) = settings.receive_accent_color_changed().await {
+    if let Ok(mut accent_changed) = settings
+        .receive_setting_changed_with_args::<PortalAccentColor>(
+            "org.freedesktop.appearance",
+            "accent-color",
+        )
+        .await
+    {
         let sender = sender.clone();
         listeners.push(Box::pin(async move {
-            while let Some(color) = accent_changed.next().await {
-                record_accent_color(color);
-                sender.send(Event::AccentColor)?;
+            while let Some(result) = accent_changed.next().await {
+                if let Ok(accent) = result {
+                    record_accent_color(accent);
+                    sender.send(Event::AccentColor)?;
+                }
             }
             anyhow::Ok(())
         }));
@@ -588,5 +640,41 @@ mod tests {
             Some("menu:close".to_string())
         );
         assert_eq!(parse_kwinrc_button_layout("[Compositing]\nEnabled=true\n"), None);
+    }
+
+    #[test]
+    fn parses_portal_accent_color_struct_and_cosmic_array_variants() {
+        let spec_struct = Value::from((0.25_f64, 0.5_f64, 0.75_f64));
+        assert_eq!(
+            parse_portal_accent_color(&spec_struct),
+            Some([0.25, 0.5, 0.75])
+        );
+
+        let nested_variant = Value::Value(Box::new(Value::from((0.1_f64, 0.2_f64, 0.3_f64))));
+        assert_eq!(
+            parse_portal_accent_color(&nested_variant),
+            Some([0.1, 0.2, 0.3])
+        );
+
+        let cosmic_array = Value::from(vec![1.0_f64, 0.333_f64, 0.0_f64]);
+        assert_eq!(
+            parse_portal_accent_color(&cosmic_array),
+            Some([1.0, 0.333, 0.0])
+        );
+
+        let out_of_range = Value::from(vec![-1.0_f64, 0.0_f64, 0.0_f64]);
+        assert_eq!(parse_portal_accent_color(&out_of_range), None);
+
+        let above_one = Value::from((1.1_f64, 0.5_f64, 0.5_f64));
+        assert_eq!(parse_portal_accent_color(&above_one), None);
+
+        let nan_channel = Value::from(vec![f64::NAN, 0.5_f64, 0.5_f64]);
+        assert_eq!(parse_portal_accent_color(&nan_channel), None);
+
+        let wrong_len = Value::from(vec![0.5_f64, 0.5_f64]);
+        assert_eq!(parse_portal_accent_color(&wrong_len), None);
+
+        let wrong_type = Value::from("blue");
+        assert_eq!(parse_portal_accent_color(&wrong_type), None);
     }
 }

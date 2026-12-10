@@ -16,11 +16,11 @@
 use super::{Category, Failure, NotOpened, passive::Kind, store::Copy};
 use crate::rich_preview::ExternalPreviewSlot;
 use ashpd::{
-    PortalError,
+    PortalError, WindowIdentifier,
     desktop::{ResponseError, open_uri::OpenFileRequest},
     zbus,
 };
-use futures::{FutureExt as _, channel::oneshot};
+use futures::{FutureExt as _, channel::oneshot, future::BoxFuture};
 use gpui_kit::BackgroundExecutor;
 use std::{
     ffi::OsString,
@@ -83,10 +83,15 @@ pub(super) enum Portal {
     Unavailable,
 }
 
+/// Bound on resolving the parent Wayland/X11 window handle for OpenURI so an
+/// unresponsive compositor export never stalls opening the file.
+const WINDOW_ID_WAIT: Duration = Duration::from_millis(250);
+
 pub(super) async fn open(
     copy: Copy,
     kind: Kind,
     slot: ExternalPreviewSlot,
+    parent_window: BoxFuture<'static, Option<WindowIdentifier>>,
     executor: BackgroundExecutor,
 ) -> Result<(), NotOpened> {
     let environment: Vec<(OsString, OsString)> = std::env::vars_os().collect();
@@ -105,7 +110,16 @@ pub(super) async fn open(
         move || gio_agrees(kind, &gio, &path, &directory, query_environment, QUERY_WAIT),
     )
     .await?;
-    let request = portal(&copy).fuse();
+    let identifier = {
+        let parent_window = parent_window.fuse();
+        let timeout = executor.timer(WINDOW_ID_WAIT).fuse();
+        futures::pin_mut!(parent_window, timeout);
+        futures::select! {
+            id = parent_window => id,
+            () = timeout => None,
+        }
+    };
+    let request = portal(&copy, identifier).fuse();
     let deadline = executor.timer(PORTAL_WAIT).fuse();
     futures::pin_mut!(request, deadline);
     let answer = futures::select! {
@@ -177,7 +191,7 @@ pub(super) async fn open(
     }
 }
 
-async fn portal(copy: &Copy) -> Portal {
+async fn portal(copy: &Copy, identifier: Option<WindowIdentifier>) -> Portal {
     let connection = match zbus::connection::Builder::session() {
         Ok(builder) => builder.build().await,
         Err(error) => Err(error),
@@ -189,6 +203,7 @@ async fn portal(copy: &Copy) -> Portal {
     // leaves unset), and the descriptor is read-only, which the portal cannot
     // turn into write access for the application.
     let request = OpenFileRequest::default()
+        .identifier(identifier)
         .connection(Some(connection))
         .send_file(&copy.file.as_fd())
         .await;
