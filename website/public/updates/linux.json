@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "application": "com.gitturtle.GitTurtle",
+  "channel": "stable",
+  "published_at": "2026-12-10T18:06:20Z",
+  "version": "0.1.5",
+  "build": 6,
+  "source_revision": "3e5c0be4919864a9fa2f954968258ae2be8a0ec0",
+  "release_notes_url": "https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.5",
+  "summary": "First unified macOS and Linux release of GitTurtle: signed Linux archives with in-app auto-updates, direct Debian/Ubuntu .deb packages (amd64 and arm64), Pop!_OS COSMIC Wayland and worktree fixes, and Apple Silicon macOS notarized .dmg and .zip.",
+  "targets": {
+    "x86_64-unknown-linux-gnu": {
+      "url": "https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.5/GitTurtle-0.1.5-3e5c0be49198-linux-x86_64-release.tar.gz",
+      "signature_url": "https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.5/GitTurtle-0.1.5-3e5c0be49198-linux-x86_64-release.tar.gz.minisig",
+      "size": 34088420,
+      "sha256": "b9f8fe799a293dbacc2059830c25bf447b8d95cd3ad3ba98498684bf1d3f6ba0"
+    },
+    "aarch64-unknown-linux-gnu": {
+      "url": "https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.5/GitTurtle-0.1.5-3e5c0be49198-linux-aarch64-release.tar.gz",
+      "signature_url": "https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.5/GitTurtle-0.1.5-3e5c0be49198-linux-aarch64-release.tar.gz.minisig",
+      "size": 34326875,
+      "sha256": "ce584a60d56daf9818ef9698a87daff84fa76dd667bda52c77b822d127d4b928"
+    }
+  }
+}
