@@ -953,9 +953,9 @@ impl WorkTreeSettings {
 /// Whether the installed Git binary still applies common `core.worktree` when
 /// `core.repositoryformatversion < -1`. With `GIT_IMPLICIT_WORK_TREE=0` and
 /// explicit `--git-dir=.`, `rev-parse --show-toplevel` succeeds only if Git
-/// accepted `core.worktree`, and fails with `"must be run in a work tree"`
-/// when Git ignored it (as Git <= 2.55 does). Any other failure returns an
-/// error so a guard is never dropped silently.
+/// accepted `core.worktree`, and fails with `"fatal: this operation must be run
+/// in a work tree"` when Git ignored it (as Git <= 2.55 does). Any other failure
+/// returns an error so a guard is never dropped silently.
 fn git_reads_negative_format_work_tree(git_dir: &Path) -> Result<bool> {
     let mut command = git_command(GitTarget::unconfined(git_dir));
     command.env("GIT_IMPLICIT_WORK_TREE", "0").args([
@@ -967,11 +967,7 @@ fn git_reads_negative_format_work_tree(git_dir: &Path) -> Result<bool> {
     if output.status.success() {
         return Ok(true);
     }
-    if output
-        .stderr
-        .windows(b"must be run in a work tree".len())
-        .any(|slice| slice == b"must be run in a work tree")
-    {
+    if is_not_in_work_tree_error(&output.stderr) {
         return Ok(false);
     }
     bail!(
@@ -979,6 +975,27 @@ fn git_reads_negative_format_work_tree(git_dir: &Path) -> Result<bool> {
         git_dir.display(),
         reported(&output.stderr).trim()
     );
+}
+
+/// Whether `stderr` consists solely of Git's `fatal: this operation must be run
+/// in a work tree` error (optionally preceded by `warning: ` lines). Matching
+/// whole lines rather than a substring prevents a directory path containing
+/// `"must be run in a work tree"` in an unrelated fatal error (such as
+/// `Permission denied` or `dubious ownership`) from dropping a work-tree guard.
+fn is_not_in_work_tree_error(stderr: &[u8]) -> bool {
+    let mut saw_not_in_work_tree = false;
+    for raw in stderr.split(|&byte| byte == b'\n') {
+        let line = raw.strip_suffix(b"\r").unwrap_or(raw);
+        if line.is_empty() || line.starts_with(b"warning: ") {
+            continue;
+        }
+        if line == b"fatal: this operation must be run in a work tree" {
+            saw_not_in_work_tree = true;
+        } else {
+            return false;
+        }
+    }
+    saw_not_in_work_tree
 }
 
 /// Whether a failed `git config --get-regexp` said only that the file sets
@@ -4525,6 +4542,76 @@ mod tests {
             work_tree_git_reads(&git_dir_both, &git_dir_both).unwrap(),
             expected_top
         );
+
+        // Case 3: linked worktree (`commondir`) with `-2` and common `core.worktree`.
+        let root_linked = committed_repository(&base, "neg-linked");
+        let linked_sub = root_linked.join("sub1");
+        std::fs::create_dir(&linked_sub).unwrap();
+        let wt_dir = base.join("neg-linked-wt");
+        git(&root_linked, &["worktree", "add", wt_dir.to_str().unwrap()]);
+        let wt_git_dir = PathBuf::from(
+            String::from_utf8(
+                trim_line(
+                    &Command::new("git")
+                        .arg("-C")
+                        .arg(&wt_dir)
+                        .args(["rev-parse", "--absolute-git-dir"])
+                        .output()
+                        .unwrap()
+                        .stdout,
+                )
+                .to_vec(),
+            )
+            .unwrap(),
+        );
+        let common_git_dir = root_linked.join(".git");
+        std::fs::write(
+            common_git_dir.join("config"),
+            "[core]\n\trepositoryformatversion = -2\n\tbare = false\n\tworktree = ../sub1\n",
+        )
+        .unwrap();
+        let linked_probe = Command::new("git")
+            .env("GIT_IMPLICIT_WORK_TREE", "0")
+            .env("LC_ALL", "C")
+            .arg("-C")
+            .arg(&wt_git_dir)
+            .args(["--git-dir=.", "rev-parse", "--show-toplevel"])
+            .output()
+            .unwrap();
+        let expected_linked = linked_probe
+            .status
+            .success()
+            .then(|| PathBuf::from("../sub1"));
+        assert_eq!(
+            work_tree_git_reads(&wt_git_dir, &common_git_dir).unwrap(),
+            expected_linked
+        );
+    }
+
+    #[test]
+    fn not_in_work_tree_error_rejects_path_spoofing_and_unrelated_failures() {
+        assert!(is_not_in_work_tree_error(
+            b"fatal: this operation must be run in a work tree\n"
+        ));
+        assert!(is_not_in_work_tree_error(
+            b"warning: core.bare and core.worktree do not make sense\nfatal: this operation must be run in a work tree\r\n"
+        ));
+        assert!(!is_not_in_work_tree_error(b""));
+        assert!(!is_not_in_work_tree_error(
+            b"fatal: cannot change to '/tmp/must be run in a work tree/repo': Permission denied\n"
+        ));
+        assert!(!is_not_in_work_tree_error(
+            b"fatal: detected dubious ownership in repository at '/tmp/must be run in a work tree/repo'\n"
+        ));
+        assert!(!is_not_in_work_tree_error(
+            b"fatal: cannot chdir to '../missing': No such file or directory\n"
+        ));
+        assert!(!is_not_in_work_tree_error(
+            b"Checking\rfatal: this operation must be run in a work tree\n"
+        ));
+        assert!(!is_not_in_work_tree_error(
+            b"fatal: other error\nfatal: this operation must be run in a work tree\n"
+        ));
     }
 
     /// `extensions.worktreeConfig` reads as real Git reads it, one value of
