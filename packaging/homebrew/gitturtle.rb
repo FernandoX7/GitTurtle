@@ -1,6 +1,6 @@
 cask "gitturtle" do
-  version "0.1.4,cb04839e3fba"
-  sha256 "4b7cc1dc9b2c9ae930831ac4b3212d473ffc8fc3771eadd3a2508b3bc76ba82a"
+  version "0.1.5,3e5c0be49198"
+  sha256 "5fff8a82ed029aa9d273d162f50bb3ab3d320a2dc929901a4f2d0a5ea81108c3"
 
   url "https://github.com/FernandoX7/GitTurtle/releases/download/v#{version.csv.first}/GitTurtle-#{version.csv.first}-aarch64-apple-darwin-#{version.csv.second}-notarized.dmg"
   name "GitTurtle"
