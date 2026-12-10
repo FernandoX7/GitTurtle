@@ -137,6 +137,152 @@ class Fixture(unittest.TestCase):
         self.inputs = self.root / "inputs"
         self.inputs.mkdir()
         self.build_index = 0
+        self._deb_fixtures = {}
+        self._deb_fixtures_by_name = {}
+
+    def _register_deb_fixture(self, deb_path, *, target, version, binary):
+        meta = {"target": target, "version": version, "binary": binary}
+        self._deb_fixtures[Path(deb_path).resolve()] = meta
+        self._deb_fixtures_by_name[Path(deb_path).name] = meta
+
+    def _deb_fixture_for(self, deb_path):
+        resolved = Path(deb_path).resolve()
+        if resolved in self._deb_fixtures:
+            return self._deb_fixtures[resolved]
+        if Path(deb_path).name in self._deb_fixtures_by_name:
+            return self._deb_fixtures_by_name[Path(deb_path).name]
+        raise AssertionError(f"Unexpected unregistered fabricated .deb path: {deb_path}")
+
+    @staticmethod
+    def fake_deb_info(
+        target,
+        version,
+        *,
+        package="gitturtle",
+        homepage="https://gitturtle.com",
+        depends="libc6 (>= 2.39), libgcc-s1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1, libvulkan1, libegl1, git, hicolor-icon-theme",
+        recommends="libdav1d7, curl, mesa-vulkan-drivers, libwayland-cursor0, gnome-keyring | kwallet6 | keepassxc, xdg-desktop-portal, xdg-utils, libglib2.0-0t64 | libglib2.0-0, fontconfig, openssh-client",
+        extra_lines=(),
+    ):
+        arch = release.DEB_ARCHS[target]
+        lines = [
+            " new Debian package, version 2.0.",
+            " size 12345 bytes: control archive=512 bytes.",
+            "     420 bytes,    12 lines      control",
+        ]
+        if package is not None:
+            lines.append(f" Package: {package}")
+        if version is not None:
+            lines.append(f" Version: {version}")
+        lines.extend([
+            " Section: vcs",
+            " Priority: optional",
+            f" Architecture: {arch}",
+            " Installed-Size: 64",
+            " Maintainer: GitTurtle Contributors <gitturtle@users.noreply.github.com>",
+        ])
+        if homepage is not None:
+            lines.append(f" Homepage: {homepage}")
+        if depends is not None:
+            lines.append(f" Depends: {depends}")
+        if recommends is not None:
+            lines.append(f" Recommends: {recommends}")
+        lines.extend(extra_lines)
+        lines.extend([
+            " Description: Fast native Git client for history inspection and everyday Git work",
+            "  GitTurtle is a fast native Rust/GPUI Git client built for clear history",
+            "  inspection, diff review, and everyday repository work.",
+        ])
+        return "\n".join(lines) + "\n"
+
+    @staticmethod
+    def fake_deb_contents(
+        binary_size,
+        *,
+        omit_paths=(),
+        extra_entries=(),
+        dir_mode="drwxr-xr-x",
+        owner="root/root",
+        binary_mode="-rwxr-xr-x",
+        doc_mode="-rw-r--r--",
+    ):
+        ts = "2026-12-10 07:51"
+        dirs = [
+            "./",
+            "./usr/",
+            "./usr/bin/",
+            "./usr/share/",
+            "./usr/share/applications/",
+            "./usr/share/doc/",
+            "./usr/share/doc/gitturtle/",
+            "./usr/share/doc/gitturtle/licenses/",
+            "./usr/share/icons/",
+            "./usr/share/icons/hicolor/",
+            *(f"./usr/share/icons/hicolor/{size}x{size}/" for size in (16, 24, 32, 48, 64, 128, 256, 512)),
+            *(f"./usr/share/icons/hicolor/{size}x{size}/apps/" for size in (16, 24, 32, 48, 64, 128, 256, 512)),
+            "./usr/share/metainfo/",
+        ]
+        files = [
+            ("./usr/bin/gitturtle", binary_mode, binary_size),
+            ("./usr/share/applications/com.gitturtle.GitTurtle.desktop", doc_mode, 320),
+            ("./usr/share/doc/gitturtle/README.md", doc_mode, 128),
+            ("./usr/share/doc/gitturtle/copyright", doc_mode, 64),
+            ("./usr/share/doc/gitturtle/licenses/LICENSE", doc_mode, 64),
+            ("./usr/share/doc/gitturtle/licenses/THIRD_PARTY_NOTICES.md", doc_mode, 128),
+            ("./usr/share/doc/gitturtle/licenses/dependencies.json", doc_mode, 256),
+            *(
+                (f"./usr/share/icons/hicolor/{size}x{size}/apps/com.gitturtle.GitTurtle.png", doc_mode, 64)
+                for size in (16, 24, 32, 48, 64, 128, 256, 512)
+            ),
+            ("./usr/share/metainfo/com.gitturtle.GitTurtle.metainfo.xml", doc_mode, 512),
+        ]
+        omitted = set(omit_paths)
+        entries = [f"{dir_mode} {owner}         0 {ts} {path}" for path in dirs if path not in omitted]
+        for path, mode, size in files:
+            if path not in omitted:
+                entries.append(f"{mode} {owner} {size:9d} {ts} {path}")
+        entries.extend(extra_entries)
+        return "\n".join(entries) + "\n"
+
+    @staticmethod
+    def valid_desktop_entry():
+        return (
+            "[Desktop Entry]\n"
+            "Type=Application\n"
+            "Name=GitTurtle\n"
+            "Comment=Browse Git history and manage local repositories\n"
+            "Exec=gitturtle %f\n"
+            "Icon=com.gitturtle.GitTurtle\n"
+            "Terminal=false\n"
+            "Categories=Development;RevisionControl;\n"
+            "Keywords=Git;VersionControl;VCS;Repository;Commit;Diff;Branch;PR;Merge;\n"
+            "SingleMainWindow=true\n"
+            "StartupWMClass=com.gitturtle.GitTurtle\n"
+        )
+
+    def _run_fake_deb_tool(self, argv):
+        tool = Path(argv[0]).name
+        if tool == "dpkg-deb":
+            flag, deb_path = argv[1], Path(argv[2])
+            meta = self._deb_fixture_for(deb_path)
+            if flag == "-I":
+                return 0, self.fake_deb_info(meta["target"], meta["version"])
+            if flag == "-c":
+                return 0, self.fake_deb_contents(len(meta["binary"]))
+            if flag == "-x":
+                dest = Path(argv[3])
+                bin_path = dest / "usr/bin/gitturtle"
+                bin_path.parent.mkdir(parents=True, exist_ok=True)
+                bin_path.write_bytes(meta["binary"])
+                bin_path.chmod(0o755)
+                desktop_path = dest / "usr/share/applications/com.gitturtle.GitTurtle.desktop"
+                desktop_path.parent.mkdir(parents=True, exist_ok=True)
+                desktop_path.write_text(self.valid_desktop_entry(), encoding="utf-8")
+                desktop_path.chmod(0o644)
+                return 0, ""
+        if tool == "desktop-file-validate":
+            return 0, ""
+        raise AssertionError(f"Unexpected deb tool invocation: {argv}")
 
     def executable(self, target):
         if target in LINUX_TARGETS:
@@ -210,6 +356,28 @@ class Fixture(unittest.TestCase):
         receipt = {"format": 1, "context": ctx, "expected": expected,
             "producer": "signed-release-build" if signed else "fresh-release-build", "platform_checks": "passed",
             "native_interaction": "fixture-only", "signing": package["signing"]}
+        if target in LINUX_TARGETS:
+            deb_name = release.deb_name(ctx, target)
+            deb_path = directory / deb_name
+            binary_bytes = binary.read_bytes()
+            deb_path.write_bytes(
+                f"!<arch>\ndebian-binary   \n# fabricated deb {target} {ctx['identity']['version']}\n".encode()
+                + binary_bytes
+            )
+            info_path = binary.parents[1] / "build-info.json"
+            deb_manifest = Path(str(deb_path) + ".manifest.json")
+            release.write_json(deb_manifest, release.package_id.archive_manifest(deb_path, info_path))
+            deb_rec = github.file_record(deb_path)
+            Path(str(deb_path) + ".sha256").write_text(f"{deb_rec['sha256']}  {deb_name}\n")
+            receipt["deb"] = {
+                "archive": deb_name,
+                "archive_sha256": deb_rec["sha256"],
+                "manifest_sha256": release.package_id.digest(deb_manifest),
+                "bytes": deb_rec["bytes"],
+            }
+            self._register_deb_fixture(
+                deb_path, target=target, version=ctx["identity"]["version"], binary=binary_bytes,
+            )
         if signed:
             dmg_name = release.notarized_dmg_name(ctx)
             dmg_path = directory / dmg_name
@@ -272,7 +440,16 @@ class Fixture(unittest.TestCase):
 
     def assemble(self, ctx=None, name="assembled"):
         output = self.root / name
-        with patch.object(release, "local_identity"):
+        orig_run = release.packages.run
+
+        def run_with_deb(command, **kwargs):
+            argv = [str(item) for item in command]
+            if Path(argv[0]).name in ("dpkg-deb", "desktop-file-validate"):
+                return self._run_fake_deb_tool(argv)
+            return orig_run(command, **kwargs)
+
+        with patch.object(release, "local_identity"), \
+                patch.object(release.packages, "run", side_effect=run_with_deb):
             release.assemble(types.SimpleNamespace(directory=self.inputs, output=output), ctx or self.ctx)
         return output
 
@@ -291,9 +468,38 @@ class Packages(Fixture):
         value = json.loads((output / "release-manifest.json").read_bytes())
         self.assertEqual(value["context"], self.ctx)
         self.assertEqual(value["platforms"][0]["signing"], "unsigned")
-        self.assertIn("complete target-specific license", (output / "RELEASE_NOTES.md").read_text())
+        notes = (output / "RELEASE_NOTES.md").read_text()
+        sums = (output / "SHA256SUMS").read_text()
+        self.assertIn("complete target-specific license", notes)
+        for item in value["platforms"]:
+            deb_name = release.deb_name(self.ctx, item["target"])
+            self.assertEqual(item["deb"]["archive"], deb_name)
+            self.assertIn(f"- `{deb_name}` — `{item['target']}`, unsigned (Debian/Ubuntu package).", notes)
+            self.assertIn(f"- `{item['expected']['archive']}` — `{item['target']}`, unsigned (application archive).", notes)
+            self.assertLess(notes.index(deb_name), notes.index(item["expected"]["archive"]))
+            for suffix in ("", ".sha256", ".manifest.json"):
+                self.assertTrue((output / (deb_name + suffix)).is_file(), deb_name + suffix)
+            self.assertIn(f"{release.package_id.digest(output / deb_name)}  {deb_name}\n", sums)
         for item in value["assets"]:
             self.assertEqual(github.file_record(output / item["name"]), item)
+
+    def test_deb_filename_determinism_and_release_path_alignment(self):
+        spec_check = importlib.util.spec_from_file_location("website_check_for_deb", ROOT / "website/check.py")
+        website_check = importlib.util.module_from_spec(spec_check)
+        spec_check.loader.exec_module(website_check)
+        ctx = context(release.PLATFORMS["linux"])
+        self.assertEqual(release.deb_name(ctx, LINUX_X86), f"GitTurtle-0.1.0-{SHA[:12]}-linux-amd64.deb")
+        self.assertEqual(release.deb_name(ctx, LINUX_ARM), f"GitTurtle-0.1.0-{SHA[:12]}-linux-arm64.deb")
+        for target in LINUX_TARGETS:
+            name = release.deb_name(ctx, target)
+            url_path = f"/FernandoX7/GitTurtle/releases/download/{ctx['identity']['tag']}/{name}"
+            self.assertRegex(url_path, website_check.RELEASE_PATH_RE)
+        with self.assertRaisesRegex(github.Error, "Unsupported Linux target"):
+            release.deb_name(ctx, MAC)
+        bad_ctx = copy.deepcopy(ctx)
+        bad_ctx["identity"]["version"] = "0.1.0+dirty"
+        with self.assertRaisesRegex(github.Error, "Invalid Linux .deb package filename"):
+            release.deb_name(bad_ctx, LINUX_X86)
 
     def test_one_linux_archive_without_the_other_fails_assembly(self):
         self.ctx = context(release.PLATFORMS["linux"])
@@ -407,6 +613,189 @@ class Packages(Fixture):
                 with self.assertRaises((github.Error, release.package_id.PackageError, FileNotFoundError)):
                     self.assemble(name="assembled-" + label)
                 self.assertFalse((self.root / ("assembled-" + label) / "release-manifest.json").exists())
+
+    def test_assemble_rejects_missing_or_tampered_deb_and_sidecars(self):
+        cases = (
+            "missing-deb",
+            "symlink-deb",
+            "tampered-deb",
+            "bad-deb-sha256",
+            "tampered-deb-manifest-digest",
+            "tampered-deb-manifest-body",
+            "missing-receipt-deb",
+            "wrong-receipt-deb-name",
+            "bad-receipt-deb-bytes",
+        )
+        for label in cases:
+            with self.subTest(case=label):
+                self.fresh_inputs(label)
+                self.ctx = context(release.PLATFORMS["linux"])
+                directory, _, _ = self.linux()
+                deb_path = directory / release.deb_name(self.ctx, LINUX_X86)
+                if label == "missing-deb":
+                    deb_path.unlink()
+                elif label == "symlink-deb":
+                    target = self.root / f"symlink-target-{label}.deb"
+                    target.write_bytes(deb_path.read_bytes())
+                    deb_path.unlink()
+                    os.symlink(target, deb_path)
+                elif label == "tampered-deb":
+                    deb_path.write_bytes(b"TAMPERED-DEB-BYTES")
+                elif label == "bad-deb-sha256":
+                    Path(str(deb_path) + ".sha256").write_text(f"{'0' * 64}  {deb_path.name}\n")
+                elif label == "tampered-deb-manifest-digest":
+                    m_path = Path(str(deb_path) + ".manifest.json")
+                    m_data = json.loads(m_path.read_text())
+                    m_data["package"]["signing"] = "tampered"
+                    m_path.write_bytes(github.canonical(m_data))
+                elif label == "tampered-deb-manifest-body":
+                    m_path = Path(str(deb_path) + ".manifest.json")
+                    m_data = json.loads(m_path.read_text())
+                    m_data["package"]["target"] = LINUX_ARM
+                    m_path.write_bytes(github.canonical(m_data))
+                    self.mutate_receipt(directory, lambda r: r["deb"].update(manifest_sha256=release.package_id.digest(m_path)))
+                elif label == "missing-receipt-deb":
+                    self.mutate_receipt(directory, lambda r: r.pop("deb"))
+                elif label == "wrong-receipt-deb-name":
+                    self.mutate_receipt(directory, lambda r: r["deb"].update(archive=release.deb_name(self.ctx, LINUX_ARM)))
+                elif label == "bad-receipt-deb-bytes":
+                    self.mutate_receipt(directory, lambda r: r["deb"].update(bytes=0))
+                with self.assertRaises((github.Error, release.package_id.PackageError, FileNotFoundError)):
+                    self.assemble(name="assembled-" + label)
+                self.assertFalse((self.root / ("assembled-" + label) / "release-manifest.json").exists())
+
+    def test_verify_deb_archive_refusal_cases(self):
+        binary_bytes = self.executable(LINUX_X86)
+        expected_sha = hashlib.sha256(binary_bytes).hexdigest()
+        deb_path = self.root / "candidate.deb"
+        deb_path.write_bytes(b"!<arch>\nfixture-deb\n")
+        work_dir = self.root / "deb-work"
+        work_dir.mkdir()
+
+        def run_case(*, info_text=None, contents_text=None, extracted_binary=binary_bytes,
+                     desktop_ok=True, validate_desktop=False, target=LINUX_X86, version="0.1.0",
+                     path=deb_path):
+            seen_flags = []
+
+            def fake_run(command, **_kwargs):
+                argv = [str(item) for item in command]
+                tool = Path(argv[0]).name
+                if tool == "dpkg-deb":
+                    seen_flags.append(argv[1])
+                    if argv[1] == "-I":
+                        return 0, info_text if info_text is not None else self.fake_deb_info(LINUX_X86, "0.1.0")
+                    if argv[1] == "-c":
+                        return 0, contents_text if contents_text is not None else self.fake_deb_contents(len(binary_bytes))
+                    if argv[1] == "-x":
+                        dest = Path(argv[3])
+                        (dest / "usr/bin").mkdir(parents=True, exist_ok=True)
+                        (dest / "usr/bin/gitturtle").write_bytes(extracted_binary)
+                        (dest / "usr/share/applications").mkdir(parents=True, exist_ok=True)
+                        (dest / "usr/share/applications/com.gitturtle.GitTurtle.desktop").write_text(
+                            self.valid_desktop_entry(), encoding="utf-8",
+                        )
+                        return 0, ""
+                if tool == "desktop-file-validate":
+                    if not desktop_ok:
+                        raise release.packages.Error("desktop-file-validate failed (1): invalid desktop entry")
+                    return 0, ""
+                raise AssertionError(f"Unexpected command: {argv}")
+
+            with patch.object(release.packages, "run", side_effect=fake_run):
+                release.verify_deb_archive(
+                    path,
+                    target=target,
+                    version=version,
+                    expected_binary_sha256=expected_sha,
+                    work_dir=work_dir,
+                    validate_desktop=validate_desktop,
+                )
+            return seen_flags
+
+        # Baseline passes (including libdav1d7 in Recommends).
+        self.assertEqual(run_case(validate_desktop=True), ["-I", "-c", "-x"])
+
+        with self.assertRaisesRegex(github.Error, "Unsupported Linux target"):
+            run_case(target=MAC)
+        with self.assertRaisesRegex(github.Error, "not a bounded regular file"):
+            run_case(path=self.root / "missing.deb")
+
+        info_cases = [
+            ("wrong-arch", self.fake_deb_info(LINUX_ARM, "0.1.0"), "Architecture"),
+            ("wrong-version", self.fake_deb_info(LINUX_X86, "0.1.9"), "Version"),
+            ("wrong-package", self.fake_deb_info(LINUX_X86, "0.1.0", package="other"), "Package"),
+            ("wrong-homepage", self.fake_deb_info(LINUX_X86, "0.1.0", homepage="https://example.invalid"), "Homepage"),
+            ("duplicate-key", self.fake_deb_info(LINUX_X86, "0.1.0", extra_lines=(" Version: 0.1.0",)), "Duplicate Debian control field"),
+            ("hard-libdav1d", self.fake_deb_info(LINUX_X86, "0.1.0", depends="libc6 (>= 2.39), libdav1d7"), "libdav1d"),
+            ("missing-libc6", self.fake_deb_info(LINUX_X86, "0.1.0", depends="libgcc-s1, git"), "libc6"),
+        ]
+        for label, info_text, pattern in info_cases:
+            with self.subTest(info_case=label), self.assertRaisesRegex(github.Error, pattern):
+                run_case(info_text=info_text)
+
+        contents_cases = [
+            ("empty-contents", "", "no entries"),
+            ("non-0755-dir", self.fake_deb_contents(len(binary_bytes), dir_mode="drwxrwxr-x"), "invalid mode or size"),
+            ("non-root-owner", self.fake_deb_contents(len(binary_bytes), owner="runner/runner"), "root/root"),
+            ("symlink-entry", self.fake_deb_contents(len(binary_bytes), extra_entries=(
+                "lrwxrwxrwx root/root         0 2026-12-10 07:51 ./usr/bin/link -> /etc/passwd",)), "links"),
+            ("hardlink-entry", self.fake_deb_contents(len(binary_bytes), extra_entries=(
+                "hrwxr-xr-x root/root         0 2026-12-10 07:51 ./usr/bin/hard link to ./usr/bin/gitturtle",)), "links"),
+            ("exec-doc", self.fake_deb_contents(len(binary_bytes), doc_mode="-rwxr-xr-x"), "mode 0644"),
+            ("non-exec-binary", self.fake_deb_contents(len(binary_bytes), binary_mode="-rw-r--r--"), "mode 0755"),
+            ("dotdot-path", self.fake_deb_contents(len(binary_bytes), extra_entries=(
+                "-rw-r--r-- root/root         4 2026-12-10 07:51 ./usr/../evil",)), "Unsafe"),
+            ("missing-license", self.fake_deb_contents(len(binary_bytes), omit_paths=("./usr/share/doc/gitturtle/licenses/LICENSE",)), "missing required payload files"),
+            ("missing-icon", self.fake_deb_contents(len(binary_bytes), omit_paths=("./usr/share/icons/hicolor/128x128/apps/com.gitturtle.GitTurtle.png",)), "missing required payload files"),
+        ]
+        for label, contents_text, pattern in contents_cases:
+            with self.subTest(contents_case=label), self.assertRaisesRegex(github.Error, pattern):
+                run_case(contents_text=contents_text)
+
+        # Over-bound entry count and byte size must fail BEFORE invoking dpkg-deb -x.
+        seen_on_count = []
+        with patch.object(release.packages, "MAX_ENTRIES", 5):
+            def count_run(command, **_kwargs):
+                argv = [str(item) for item in command]
+                seen_on_count.append(argv[1])
+                if argv[1] == "-I":
+                    return 0, self.fake_deb_info(LINUX_X86, "0.1.0")
+                if argv[1] == "-c":
+                    return 0, self.fake_deb_contents(len(binary_bytes))
+                raise AssertionError("dpkg-deb -x must not run when entry count exceeds bound")
+
+            with patch.object(release.packages, "run", side_effect=count_run), \
+                    self.assertRaisesRegex(github.Error, "entry count exceeds bound"):
+                release.verify_deb_archive(
+                    deb_path, target=LINUX_X86, version="0.1.0",
+                    expected_binary_sha256=expected_sha, work_dir=work_dir, validate_desktop=False,
+                )
+            self.assertEqual(seen_on_count, ["-I", "-c"])
+
+        seen_on_size = []
+        with patch.object(release.packages, "MAX_TREE", 100):
+            def size_run(command, **_kwargs):
+                argv = [str(item) for item in command]
+                seen_on_size.append(argv[1])
+                if argv[1] == "-I":
+                    return 0, self.fake_deb_info(LINUX_X86, "0.1.0")
+                if argv[1] == "-c":
+                    return 0, self.fake_deb_contents(len(binary_bytes))
+                raise AssertionError("dpkg-deb -x must not run when payload size exceeds bound")
+
+            with patch.object(release.packages, "run", side_effect=size_run), \
+                    self.assertRaisesRegex(github.Error, "exceeds byte bound"):
+                release.verify_deb_archive(
+                    deb_path, target=LINUX_X86, version="0.1.0",
+                    expected_binary_sha256=expected_sha, work_dir=work_dir, validate_desktop=False,
+                )
+            self.assertEqual(seen_on_size, ["-I", "-c"])
+
+        # Binary SHA-256 mismatch and desktop-file-validate failure.
+        with self.assertRaisesRegex(github.Error, "differs from verified tarball binary"):
+            run_case(extracted_binary=binary_bytes + b"tampered")
+        with self.assertRaisesRegex(release.packages.Error, "desktop-file-validate"):
+            run_case(desktop_ok=False, validate_desktop=True)
 
     def test_incomplete_licenses_block_assembly(self):
         self.linux(gaps=True)
@@ -803,14 +1192,32 @@ class Preparation(Fixture):
             # builds for the machine it runs on, which is this leg's runner.
             command = [str(item) for item in command]
             calls.append(command)
-            executable = Path(command[command.index("--binary") + 1]).read_bytes()
-            if Path(command[0]).name == "package-linux.sh":
+            tool = Path(command[0]).name
+            if tool == "package-linux.sh":
+                executable = Path(command[command.index("--binary") + 1]).read_bytes()
                 bundle = Path(command[-1])
                 built.append(self.archive(bundle.parent, target, name=bundle.name + ".tar.gz", executable=executable)[1])
-            else:
+                return 0, ""
+            if tool == "package-macos.sh":
+                executable = Path(command[command.index("--binary") + 1]).read_bytes()
                 archives = Path(command[command.index("--archive-dir") + 1])
                 built.append(self.archive(archives, MAC, executable=executable)[1])
-            return 0, ""
+                return 0, ""
+            if tool == "package-deb.sh":
+                bundle = Path(command[command.index("--bundle") + 1])
+                deb_out = Path(command[command.index("--output") + 1])
+                binary_bytes = (bundle / "bin/gitturtle").read_bytes()
+                deb_out.write_bytes(
+                    f"!<arch>\ndebian-binary   \n# fabricated deb {target} {self.ctx['identity']['version']}\n".encode()
+                    + binary_bytes
+                )
+                self._register_deb_fixture(
+                    deb_out, target=target, version=self.ctx["identity"]["version"], binary=binary_bytes,
+                )
+                return 0, ""
+            if tool in ("dpkg-deb", "desktop-file-validate"):
+                return self._run_fake_deb_tool(command)
+            raise AssertionError(f"Unexpected command in prepare(): {command}")
 
         with patch.object(release, "ROOT", source), patch.object(release, "local_identity"), \
                 patch.object(release.packages, "run", side_effect=packager), \
@@ -823,25 +1230,97 @@ class Preparation(Fixture):
         self.ctx = context(release.PLATFORMS["linux"])
         archives = {LINUX_ARM: f"GitTurtle-0.1.0-{SHA[:12]}-linux-aarch64-release.tar.gz",
                     LINUX_X86: f"GitTurtle-0.1.0-{SHA[:12]}-linux-x86_64-release.tar.gz"}
+        debs = {target: release.deb_name(self.ctx, target) for target in archives}
         for target, archive in archives.items():
+            deb = debs[target]
             upload, calls, checks = self.prepare(target)
-            self.assertEqual([Path(call[0]).name for call in calls], ["package-linux.sh"])
-            self.assertEqual(sorted(p.name for p in upload.iterdir()),
-                             sorted([archive, archive + ".manifest.json", archive + ".sha256", "receipt.json"]))
+            self.assertEqual(
+                [Path(call[0]).name for call in calls],
+                ["package-linux.sh", "package-deb.sh", "dpkg-deb", "dpkg-deb", "dpkg-deb", "desktop-file-validate"],
+            )
+            self.assertEqual(sorted(p.name for p in upload.iterdir()), sorted(
+                [archive + suffix for suffix in ("", ".manifest.json", ".sha256")]
+                + [deb + suffix for suffix in ("", ".manifest.json", ".sha256")]
+                + ["receipt.json"],
+            ))
             self.assertEqual(checks.call_args.args[2]["target"], target)
+            receipt_data = json.loads((upload / "receipt.json").read_text())
+            self.assertEqual(receipt_data["deb"]["archive"], deb)
+            self.assertEqual(receipt_data["deb"]["archive_sha256"], release.package_id.digest(upload / deb))
+            self.assertEqual(
+                receipt_data["deb"]["manifest_sha256"],
+                release.package_id.digest(upload / (deb + ".manifest.json")),
+            )
             shutil.copytree(upload, self.inputs / f"release-package-{target}-123-1")
         output = self.assemble()
         sbom_name = f"GitTurtle-0.1.0-{SHA[:12]}-sbom.cdx.json"
         self.assertEqual(sorted(p.name for p in output.iterdir()), sorted(
-            [name + suffix for name in archives.values() for suffix in ("", ".manifest.json", ".sha256")]
+            [name + suffix for name in (*archives.values(), *debs.values()) for suffix in ("", ".manifest.json", ".sha256")]
             + [sbom_name, "RELEASE_NOTES.md", "SHA256SUMS", "release-manifest.json"]))
         value = json.loads((output / "release-manifest.json").read_bytes())
-        self.assertEqual([(item["target"], item["expected"]["archive"], item["signing"]) for item in value["platforms"]],
-                         [(target, archive, "unsigned") for target, archive in archives.items()])
+        self.assertEqual(
+            [(item["target"], item["expected"]["archive"], item["deb"]["archive"], item["signing"])
+             for item in value["platforms"]],
+            [(target, archive, debs[target], "unsigned") for target, archive in archives.items()],
+        )
         notes, sums = (output / "RELEASE_NOTES.md").read_text(), (output / "SHA256SUMS").read_text()
         for target, archive in archives.items():
-            self.assertIn(f"- `{archive}` — `{target}`, unsigned.\n", notes)
+            deb = debs[target]
+            self.assertIn(f"- `{deb}` — `{target}`, unsigned (Debian/Ubuntu package).\n", notes)
+            self.assertIn(f"- `{archive}` — `{target}`, unsigned (application archive).\n", notes)
             self.assertIn(f"{release.package_id.digest(output / archive)}  {archive}\n", sums)
+            self.assertIn(f"{release.package_id.digest(output / deb)}  {deb}\n", sums)
+
+    @unittest.skipUnless(
+        shutil.which("dpkg-deb") and shutil.which("desktop-file-validate"),
+        "dpkg-deb and desktop-file-validate are required for real .deb integration",
+    )
+    def test_real_package_deb_and_verify_deb_archive_parity_for_amd64_and_arm64(self):
+        for target in LINUX_TARGETS:
+            with self.subTest(target=target):
+                bundle = self.root / f"real-bundle-{target}"
+                (bundle / "bin").mkdir(parents=True)
+                (bundle / "licenses").mkdir(parents=True)
+                binary_bytes = self.executable(target)
+                (bundle / "bin/gitturtle").write_bytes(binary_bytes)
+                (bundle / "bin/gitturtle").chmod(0o755)
+                (bundle / "README.md").write_text("# GitTurtle Linux\n", encoding="utf-8")
+                (bundle / "licenses/LICENSE").write_text("MIT\n", encoding="utf-8")
+                (bundle / "licenses/THIRD_PARTY_NOTICES.md").write_text("# Notices\n", encoding="utf-8")
+                (bundle / "licenses/dependencies.json").write_text('{"dependencies":[]}\n', encoding="utf-8")
+                release.write_json(bundle / "build-info.json", {
+                    "format": 2,
+                    "application": "GitTurtle",
+                    "bundle_id": "com.gitturtle.GitTurtle",
+                    "target": target,
+                    "compiled_identity": {
+                        "application": "GitTurtle",
+                        "version": "0.1.5",
+                        "build": 1,
+                        "target": target,
+                        "profile": "release",
+                    },
+                })
+                for size in (16, 24, 32, 48, 64, 128, 256, 512):
+                    icon_dir = bundle / f"icons/hicolor/{size}x{size}/apps"
+                    icon_dir.mkdir(parents=True)
+                    (icon_dir / "com.gitturtle.GitTurtle.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+                deb_path = self.root / f"GitTurtle-0.1.5-{SHA[:12]}-linux-{release.DEB_ARCHS[target]}.deb"
+                release.packages.run(
+                    [ROOT / "scripts/package-deb.sh", "--bundle", bundle, "--output", deb_path],
+                    timeout=60,
+                )
+                work_dir = self.root / f"real-deb-work-{target}"
+                work_dir.mkdir()
+                record = release.verify_deb_archive(
+                    deb_path,
+                    target=target,
+                    version="0.1.5",
+                    expected_binary_sha256=hashlib.sha256(binary_bytes).hexdigest(),
+                    work_dir=work_dir,
+                    validate_desktop=True,
+                )
+                self.assertEqual(record, github.file_record(deb_path))
 
     def test_macos_keeps_its_own_packager(self):
         self.ctx = context((MAC,))
@@ -1202,14 +1681,15 @@ class Publication(Fixture):
         self.assertEqual(sum(call[0] == "PATCH" for call in api.calls), 1)
         self.assertTrue(all(op["state"] == "verified" for op in result["operations"]))
 
-    def test_linux_publication_uploads_both_archives_with_their_checksums_and_manifests(self):
+    def test_linux_publication_uploads_both_archives_and_debs_with_checksums_and_manifests(self):
         output = self.assembled()
         api = FakeGitHub()
         self.publish(api, output)
         archives = [f"GitTurtle-0.1.0-{SHA[:12]}-linux-{machine}-release.tar.gz" for machine in ("aarch64", "x86_64")]
+        debs = [release.deb_name(self.ctx, target) for target in LINUX_TARGETS]
         sbom_name = f"GitTurtle-0.1.0-{SHA[:12]}-sbom.cdx.json"
         self.assertEqual(sorted(item["name"] for item in api.assets), sorted(
-            [name + suffix for name in archives for suffix in ("", ".manifest.json", ".sha256")]
+            [name + suffix for name in (*archives, *debs) for suffix in ("", ".manifest.json", ".sha256")]
             + [sbom_name, "RELEASE_NOTES.md", "SHA256SUMS", "release-manifest.json"]))
 
     def test_identical_retry_reads_all_assets_without_any_remote_write(self):
@@ -1525,6 +2005,11 @@ class UpdateFeedWorkflowTests(Fixture):
 
         sums = (assembled / "SHA256SUMS").read_text()
         manifest = json.loads((assembled / "release-manifest.json").read_bytes())
+        expected_deb_assets = {
+            release.deb_name(self.ctx, target) + suffix
+            for target in LINUX_TARGETS
+            for suffix in ("", ".sha256", ".manifest.json")
+        }
         expected_update_assets = {
             "appcast.xml",
             "GitTurtle-0.1.0-macos-notes.html",
@@ -1537,10 +2022,26 @@ class UpdateFeedWorkflowTests(Fixture):
         }
         asset_names = {item["name"] for item in manifest["assets"]}
         self.assertTrue(expected_update_assets <= asset_names)
-        self.assertLessEqual(len(manifest["assets"]), 30)
-        for name in expected_update_assets:
+        self.assertTrue(expected_deb_assets <= asset_names)
+        self.assertEqual(len(manifest["assets"]), 30)
+        for name in (*expected_update_assets, *expected_deb_assets):
             self.assertIn(f"{release.package_id.digest(assembled / name)}  {name}\n", sums)
         self.assertEqual(set(manifest["update_feeds"]), {"macos", "linux"})
+        # sign-linux-updates signs strictly .tar.gz + linux.json, never .deb.
+        self.assertFalse(any(".deb" in p.name for p in lin_upd_dir.iterdir()))
+
+        # Full linux,macos + notarized + sign_updates publication uploads all 31 assets
+        # (30 manifest assets + release-manifest.json) including both .deb packages.
+        api = FakeGitHub()
+        pub_result = github.publish(api, self.ctx, assembled, self.root / "full-publish-result.json")
+        self.assertEqual(pub_result["status"], "published")
+        self.assertEqual(len(api.assets), 31)
+        published_names = {item["name"] for item in api.assets}
+        self.assertIn("release-manifest.json", published_names)
+        self.assertTrue(expected_deb_assets <= published_names)
+        notes = (assembled / "RELEASE_NOTES.md").read_text()
+        for target in LINUX_TARGETS:
+            self.assertIn(release.deb_name(self.ctx, target), notes)
 
         # Remove extracted verification subdirs left by the first assemble() call, then
         # verify a 1-bit tamper in appcast.xml (even with updated receipt digest) fails assemble!
@@ -1587,6 +2088,25 @@ class UpdateFeedWorkflowTests(Fixture):
         self.assertIn("inputs.publish", publish_block)
         self.assertIn("needs.context.result == 'success'", publish_block)
         self.assertIn("needs.assemble.result == 'success'", publish_block)
+
+    def test_release_workflow_preserves_attestation_signing_upload_and_context_invariants(self):
+        text = (release.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        self.assertEqual(release.packages.HOSTED_UPLOAD_PLATFORMS, frozenset({"linux"}))
+
+        publish_job = text.split("\n  publish:\n", 1)[1]
+        self.assertIn("uses: actions/attest-build-provenance@", publish_job)
+        self.assertIn("subject-checksums: ${{ runner.temp }}/release-publication/SHA256SUMS", publish_job)
+
+        linux_sign_job = text.split("\n  sign-linux-updates:\n", 1)[1].split("\n  assemble:\n", 1)[0]
+        self.assertIn("--x86-64 \"$X86_ARCHIVE\"", linux_sign_job)
+        self.assertIn("--aarch64 \"$ARM_ARCHIVE\"", linux_sign_job)
+        self.assertNotIn(".deb", linux_sign_job)
+
+        # GITTURTLE_*_CONTEXT must only be read from protected environment vars, never hardcoded/assigned in workflow env.
+        context_assignments = re.findall(r"GITTURTLE_[A-Z_]*CONTEXT\s*:\s*(.+)", text)
+        self.assertTrue(context_assignments)
+        for expr in context_assignments:
+            self.assertRegex(expr.strip(), r"^\$\{\{\s*vars\.GITTURTLE_[A-Z_]*CONTEXT\s*\}\}$")
 
 
 if __name__ == "__main__":

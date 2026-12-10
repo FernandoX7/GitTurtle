@@ -68,7 +68,20 @@ trusted-ref policy. It never creates or moves a tag.
    packager's full Xcode 26+ requirement is unchanged. The existing packagers require
    clean release identity and complete target-specific notices. Each extracted archive receives
    the platform package checks before upload. License gaps fail before upload;
-   development packages cannot become release inputs.
+   development packages cannot become release inputs. For Linux targets
+   (`x86_64-unknown-linux-gnu` -> `amd64`, `aarch64-unknown-linux-gnu` ->
+   `arm64`), `prepare()` then invokes
+   [`scripts/package-deb.sh`](../scripts/package-deb.sh) against the
+   already-verified bundle to emit
+   `GitTurtle-VERSION-COMMIT12-linux-{amd64,arm64}.deb`, verifies `dpkg-deb -I`
+   control fields (`Package: gitturtle`, matching `Version`/`Architecture`,
+   `Homepage: https://gitturtle.com`, `libc6 (>= ...)`, and no hard `libdav1d`
+   dependency), `dpkg-deb -c` bounded entry/ownership/mode rules (`root/root`,
+   zero symlinks/hardlinks, `0755` only on `./usr/bin/gitturtle`, `0644`
+   elsewhere, required desktop/metainfo/doc/license/icon paths),
+   `desktop-file-validate`, and exact binary SHA-256 parity with the `.tar.gz`,
+   and records detached `.deb.sha256` + `.deb.manifest.json` sidecars in
+   `receipt.json["deb"]`.
 3. **Optional signing** consumes only the macOS package created by this workflow
    run and attempt. Archive and manifest digests, source, version, monotonic
    integer `build_number`, target, original executable digest, `@executable_path/../Frameworks`
@@ -88,17 +101,30 @@ trusted-ref policy. It never creates or moves a tag.
      never pre-append `final_archive`) and `gitturtle-linux-signing`
      (`GITTURTLE_LINUX_SIGNING_CONTEXT`, `LINUX_MINISIGN_PRIVATE_KEY`,
      `LINUX_MINISIGN_KEY_PASSWORD`, on `ubuntu-24.04`, using pinned
-     `minisign 2.0.0` `-S -H` prehashed `ED` signatures). Neither key is ever
+     `minisign 2.0.0` `-S -H` prehashed `ED` signatures; `sign-linux-updates`
+     validates each full Linux receipt including `.deb*`, but signs strictly
+     the two `.tar.gz` archives and `linux.json` — never `.deb` packages).
+     Neither key is ever
      co-located with the Apple Developer ID `.p12`. Each job independently
      self-verifies all emitted signatures against the committed public keys in
      [`scripts/release/updater-config.json`](../scripts/release/updater-config.json)
-     in a secret-free step before uploading its artifact.
+     in a secret-free step before uploading its artifact. Keep
+     `HOSTED_UPLOAD_PLATFORMS` at `frozenset({"linux"})` in
+     [`scripts/ci/packages.py`](../scripts/ci/packages.py) and keep all
+     `GITTURTLE_*_CONTEXT` variables unset outside an active owner-authorized
+     gate.
 4. **Assembly** downloads same-run packages with artifact digest mismatch set to
    `error`, then independently checks package bytes and every inventory notice
    digest. Missing or extra promised platforms fail: a Linux release needs both
    Linux archives, so one without the other fails, and so does an archive that
    the selection did not promise. Cross-platform assembly
-   parses and hashes archives; it does not execute downloaded binaries. A signed
+   parses and hashes archives; it does not execute downloaded binaries. For each
+   Linux target, assembly re-verifies `.deb` sidecars (`.deb.sha256` and
+   `.deb.manifest.json` against the tarball manifest) and calls
+   `verify_deb_archive` (`dpkg-deb -I`/`-c`/`-x` and binary SHA-256 parity with
+   the tarball, without executing any binary), then copies both `.deb` packages
+   and their sidecars into `SHA256SUMS`, `release-manifest.json`, and
+   `RELEASE_NOTES.md`. A signed
    Mac package additionally needs the accepted signing report (including
    `build_number` and all 5 verified inside-out component signatures), selected
    certificate/Team ID, final executable digest and final archive digest. When
@@ -115,7 +141,8 @@ trusted-ref policy. It never creates or moves a tag.
    unchanged successful Quality evidence before any release write, publishes the
    release once, and attests the assembled `SHA256SUMS` subjects with pinned
    `actions/attest-build-provenance` (SLSA build provenance, free for public
-   repositories). It rechecks the tag around draft creation and before/after
+   repositories, covering the `.tar.gz`, `.zip`, `.dmg`, and `.deb` release
+   assets plus their sidecars and SBOM). It rechecks the tag around draft creation and before/after
    publication; C4 must additionally establish the protected-tag boundary
    described below. No PR-generated binary can enter this path.
 
@@ -213,27 +240,35 @@ version number.
 
 1. **Phase 5 Slice 5 — Linux live updater rehearsal:** Complete disposable-key minisign upgrade (`~/.local/bin/gitturtle` swap, `single_instance` relaunch, rollback, dual-key rotation, and AUR/`.deb`/Flatpak package-manager deference) and physical Ubuntu 24.04 GNOME desktop checks listed in [STATE.md](development/STATE.md).
 2. **Tag, assemble, and publish Linux release:** Cut the next immutable `v*` tag on a green `main` `Quality` run, run `release.yml` with `linux` (or `linux,macos`) and `sign_updates: true`, verify `linux.json` + `linux.json.minisig` + `.tar.gz.minisig` + SBOM + install/rollback locally, and approve `gitturtle-release`.
-3. **AUR & website Linux update:** Populate `packaging/aur/gitturtle-bin/{PKGBUILD,.SRCINFO}` from the live Linux release assets, validate with `packaging/aur/test-local.sh`, push to AUR, deploy `website/public/updates/linux.json{,.minisig}`, and update the Linux website install/release guides via `website/build_guides.py`, `website/check.py --write-sitemap`, `website/visual_qa.py`, Wrangler Direct Upload, and `website/smoke.py`.
+3. **AUR & website Linux update:** Populate `packaging/aur/gitturtle-bin/{PKGBUILD,.SRCINFO}` deterministically from the live release's verified `SHA256SUMS` via [`scripts/release/update-aur-package.py`](../scripts/release/update-aur-package.py) (`--version`, `--commit`, `--checksums`, optional `--pkgrel`, and `--check`), validate with `packaging/aur/test-local.sh`, push to AUR, deploy `website/public/updates/linux.json{,.minisig}`, and update the Linux website install/release guides via `website/build_guides.py`, `website/check.py --write-sitemap`, `website/visual_qa.py`, Wrangler Direct Upload, and `website/smoke.py`.
 
 ### Release contents and signing provenance
 
-Assembly contains the selected `.tar.gz`, `.zip`, and (for notarized macOS)
-`.dmg` files, each detached `.sha256` and `.manifest.json`, a deterministic
-CycloneDX 1.5 SBOM (`GitTurtle-VERSION-COMMIT12-sbom.cdx.json`, generated from
-`Cargo.lock` and `Cargo.toml` by [`scripts/generate-sbom.py`](../scripts/generate-sbom.py)
-with zero external dependencies — chosen over embedding `cargo-auditable` tables
-so release binaries stay lean and CI requires no extra Rust wrapper tool),
-`SHA256SUMS`, `RELEASE_NOTES.md` and `release-manifest.json`. A Linux release
-holds two archives that differ by their target only, where `COMMIT12` is the
-first twelve characters of the source commit:
+Assembly contains the selected `.tar.gz`, `.deb`, `.zip`, and (for notarized
+macOS) `.dmg` files, each detached `.sha256` and `.manifest.json`, a
+deterministic CycloneDX 1.5 SBOM (`GitTurtle-VERSION-COMMIT12-sbom.cdx.json`,
+generated from `Cargo.lock` and `Cargo.toml` by
+[`scripts/generate-sbom.py`](../scripts/generate-sbom.py) with zero external
+dependencies — chosen over embedding `cargo-auditable` tables so release
+binaries stay lean and CI requires no extra Rust wrapper tool), `SHA256SUMS`,
+`RELEASE_NOTES.md` and `release-manifest.json`. A Linux release holds two
+tarballs and two Debian/Ubuntu packages that differ by their target only, where
+`COMMIT12` is the first twelve characters of the source commit:
 
-- `GitTurtle-VERSION-COMMIT12-linux-x86_64-release.tar.gz` for `x86_64-unknown-linux-gnu`
-- `GitTurtle-VERSION-COMMIT12-linux-aarch64-release.tar.gz` for `aarch64-unknown-linux-gnu`
+- `GitTurtle-VERSION-COMMIT12-linux-x86_64-release.tar.gz` and
+  `GitTurtle-VERSION-COMMIT12-linux-amd64.deb` for `x86_64-unknown-linux-gnu`
+- `GitTurtle-VERSION-COMMIT12-linux-aarch64-release.tar.gz` and
+  `GitTurtle-VERSION-COMMIT12-linux-arm64.deb` for `aarch64-unknown-linux-gnu`
 
-Additional Linux distribution recipes prepared in-repo for future publication
-(not yet published by `release.yml`): Arch AUR (`packaging/aur/gitturtle-bin/`),
-Debian/Ubuntu `.deb` builder (`scripts/package-deb.sh`), and Flatpak manifest +
-AppStream metainfo (`packaging/flatpak/`).
+Debian/Ubuntu `.deb` packages are built by
+[`scripts/package-deb.sh`](../scripts/package-deb.sh) and published directly by
+`release.yml` (verified in `prepare()` and `assemble()`, and covered by
+`SHA256SUMS` and `actions/attest-build-provenance`, while `sign-linux-updates`
+signs strictly `.tar.gz` + `linux.json`). Additional Linux distribution recipes
+prepared in-repo for separate publication: Arch AUR
+(`packaging/aur/gitturtle-bin/`, updated deterministically via
+[`scripts/release/update-aur-package.py`](../scripts/release/update-aur-package.py))
+and Flatpak manifest + AppStream metainfo (`packaging/flatpak/`).
 
 Each extracts to one directory named after the archive without `.tar.gz`. The
 ad-hoc macOS archive is `GitTurtle-VERSION-COMMIT12-macos-arm64-release.zip`; the
@@ -303,11 +338,12 @@ release record outside transient run storage before relying on it.
 ### Source validation for assembly and publication
 
 ```sh
-python3 -m py_compile scripts/release/identity.py scripts/release/github.py scripts/release/workflow.py scripts/release/build-dmg.py scripts/release/render-dmg-background.py scripts/release/update-homebrew-cask.py
+python3 -m py_compile scripts/release/identity.py scripts/release/github.py scripts/release/workflow.py scripts/release/build-dmg.py scripts/release/render-dmg-background.py scripts/release/update-homebrew-cask.py scripts/release/update-aur-package.py
 python3 scripts/release/workflow.py --help
 python3 scripts/release/update-homebrew-cask.py --help
+python3 scripts/release/update-aur-package.py --help
 python3 -m unittest discover -s scripts/ci/tests -p 'test_release*.py'
-python3 -m unittest scripts/ci/tests/test_build_dmg.py scripts/ci/tests/test_sign_macos.py scripts/ci/tests/test_package_macos.py
+python3 -m unittest scripts/ci/tests/test_build_dmg.py scripts/ci/tests/test_sign_macos.py scripts/ci/tests/test_package_macos.py scripts/ci/tests/test_package_deb.py scripts/ci/tests/test_aur_package.py
 actionlint -shellcheck='' -pyflakes='' .github/workflows/release.yml
 ```
 

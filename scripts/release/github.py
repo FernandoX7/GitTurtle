@@ -285,7 +285,8 @@ def publish(api, context, directory, report_path):
     if release.get("context") != context:
         raise Error("Assembly and publication contexts differ")
     records = release["assets"] + [file_record(manifest)]
-    if len(records) > 30 or len({item["name"] for item in records}) != len(records):
+    # A full linux,macos + notarized + sign_updates release produces 30 manifest assets + release-manifest.json = 31 records.
+    if len(records) > 40 or len({item["name"] for item in records}) != len(records):
         raise Error("Release asset set is not bounded and unique")
     for item in records:
         if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,199}", item["name"])

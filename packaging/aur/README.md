@@ -97,33 +97,56 @@ architecture's source at the local archive with its real checksum, runs
 It does not start the app: a launch from the installed package, and the
 launcher's icon, are checked on a desktop. `namcap` runs when it is installed.
 `python3 -B -m unittest discover -s scripts/ci/tests -p 'test_aur_package.py'`
-compares the `PKGBUILD`, the `.SRCINFO` and the release's asset names without
-`makepkg`, and runs with the CI helper tests.
+compares the checked-in `PKGBUILD`, the `.SRCINFO` and the release's asset
+names without `makepkg`, and
+`python3 -B -m unittest discover -s scripts/ci/tests -p 'test_release_aur_package.py'`
+tests [`scripts/release/update-aur-package.py`](../../scripts/release/update-aur-package.py)
+(both run with the CI helper tests).
 
 ## At release time
 
 After the GitHub Release `v<version>` is published
-([Releases](../../docs/releases.md)), in `gitturtle-bin/PKGBUILD` (the tag must be
-`v<version>`: the release workflow also accepts a bare version as its tag, and
-this package would not find that release's assets):
+([Releases](../../docs/releases.md)), update `gitturtle-bin/PKGBUILD` and
+`gitturtle-bin/.SRCINFO` deterministically from the verified release `SHA256SUMS`
+file (keeping the checked-in `_commit=0000000000000000000000000000000000000000`
+and `not-released` placeholders untouched in git until that release exists; the
+tag must be `v<version>` because the release workflow also accepts a bare
+version as its tag, and this package would not find that release's assets):
 
-1. Set `pkgver` to the release's version, `pkgrel` to 1, and `_commit` to the
-   release's full source commit, which the release notes give as `Source:`.
-   The asset names carry its first 12 digits.
-2. Set `sha256sums_x86_64` and `sha256sums_aarch64` from the release's
-   `SHA256SUMS`: the lines of the two archives.
-   `grep -E 'linux-(x86_64|aarch64)-release\.tar\.gz$' SHA256SUMS` prints them.
-   Take them from that file rather than from `updpkgsums`, which would record
-   whatever was downloaded. Never use `SKIP`.
-3. Regenerate `.SRCINFO`, never by hand:
-   `(cd packaging/aur/gitturtle-bin && makepkg --printsrcinfo > .SRCINFO)`.
-4. Run the unit test above, then `packaging/aur/test-local.sh` on the release's
-   downloaded archive, on a machine of each architecture you can. With real
-   values in the `PKGBUILD`, the test fails unless `_commit` and the checksum
-   are that archive's.
-5. Commit the two files here. Then, in a clone of the AUR repository
+1. Download and verify the release `SHA256SUMS` (never use `SKIP` or
+   `updpkgsums`). Run the zero-network deterministic updater:
+
+   ```sh
+   python3 scripts/release/update-aur-package.py \
+     --version <VERSION> \
+     --commit <COMMIT40> \
+     --checksums <SHA256SUMS>
+   ```
+
+   Pass `--pkgrel <PKGREL>` (defaults to `1`) for a later packaging-only bump of
+   the same `pkgver`. The script validates both `x86_64` and `aarch64` `.tar.gz`
+   SHA-256 digests in `SHA256SUMS` and atomically renders both
+   `gitturtle-bin/PKGBUILD` and `gitturtle-bin/.SRCINFO` (matching
+   `makepkg --printsrcinfo` byte-for-byte).
+2. Verify byte-for-byte parity without writing via `--check`:
+
+   ```sh
+   python3 scripts/release/update-aur-package.py \
+     --version <VERSION> \
+     --commit <COMMIT40> \
+     --checksums <SHA256SUMS> \
+     --check
+   ```
+
+   On Arch, you can also verify `(cd packaging/aur/gitturtle-bin && makepkg --printsrcinfo)`
+   against `.SRCINFO`.
+3. Run `test_aur_package.py` and `test_release_aur_package.py`, then
+   `packaging/aur/test-local.sh` on the release's downloaded archive on a machine
+   of each architecture you can. With real values in the `PKGBUILD`, the test
+   fails unless `_commit` and the checksum are that archive's.
+4. Commit the two files here. Then, in a clone of the AUR repository
    (`git clone ssh://aur@aur.archlinux.org/gitturtle-bin.git`; the first push
    creates the package), copy `PKGBUILD` and `.SRCINFO` to its root, commit them
    and push. The push is the owner's.
 
-A later packaging-only change keeps `pkgver` and raises `pkgrel`.
+A later packaging-only change keeps `pkgver` and raises `--pkgrel`.

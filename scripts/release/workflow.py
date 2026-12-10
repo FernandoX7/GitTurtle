@@ -44,6 +44,11 @@ MAC = "aarch64-apple-darwin"
 LINUX_X86 = "x86_64-unknown-linux-gnu"
 LINUX_ARM = "aarch64-unknown-linux-gnu"
 LINUX_TARGETS = (LINUX_X86, LINUX_ARM)
+DEB_ARCHS = {
+    LINUX_X86: "amd64",
+    LINUX_ARM: "arm64",
+}
+DEB_NAME_PATTERN = r"GitTurtle-[A-Za-z0-9._-]{1,180}\.deb"
 # Each target builds natively on its own runner; nothing is cross-compiled.
 RUNNERS = {MAC: "macos-26", LINUX_X86: "ubuntu-24.04", LINUX_ARM: "ubuntu-24.04-arm"}
 # One Linux promise: `linux` is always both Linux targets, never one of them.
@@ -257,6 +262,18 @@ def archive_name(context, target):
     return archive_stem(context, target) + (".tar.gz" if target in LINUX_TARGETS else ".zip")
 
 
+def deb_name(context, target):
+    if target not in DEB_ARCHS:
+        raise Error("Unsupported Linux target for .deb package")
+    name = (
+        f"GitTurtle-{context['identity']['version']}-"
+        f"{context['identity']['commit'][:12]}-linux-{DEB_ARCHS[target]}.deb"
+    )
+    if not re.fullmatch(DEB_NAME_PATTERN, name):
+        raise Error("Invalid Linux .deb package filename")
+    return name
+
+
 def notarized_dmg_name(context):
     return f"GitTurtle-{context['identity']['version']}-{MAC}-{context['identity']['commit'][:12]}-notarized.dmg"
 
@@ -303,10 +320,43 @@ def prepare(args, context):
         raise Error("Package does not identify the fresh executable")
     payload, extracted, package = packages.verify_payload(output, expected, complete=True)
     packages.platform_checks(payload, extracted, package, args.directory)
+    receipt_payload = {
+        "format": 1,
+        "context": context,
+        "expected": expected,
+        "producer": "fresh-release-build",
+        "platform_checks": "passed",
+        "native_interaction": "not-established-by-ci",
+        "signing": package["signing"],
+    }
+    if args.target in LINUX_TARGETS:
+        deb_filename = deb_name(context, args.target)
+        if deb_filename == expected["archive"]:
+            raise Error("Linux .deb package filename collides with platform archive")
+        deb_path = output / deb_filename
+        packages.run(
+            [ROOT / "scripts/package-deb.sh", "--bundle", payload, "--output", deb_path],
+            timeout=300,
+        )
+        deb_record = verify_deb_archive(
+            deb_path,
+            target=args.target,
+            version=context["identity"]["version"],
+            expected_binary_sha256=package_id.digest(extracted),
+            work_dir=args.directory,
+            validate_desktop=True,
+        )
+        Path(str(deb_path) + ".sha256").write_text(f"{deb_record['sha256']}  {deb_path.name}\n")
+        deb_manifest_path = Path(str(deb_path) + ".manifest.json")
+        write_json(deb_manifest_path, package_id.archive_manifest(deb_path, payload / "build-info.json"))
+        receipt_payload["deb"] = {
+            "archive": deb_filename,
+            "archive_sha256": deb_record["sha256"],
+            "manifest_sha256": package_id.digest(deb_manifest_path),
+            "bytes": deb_record["bytes"],
+        }
     shutil.rmtree(output / "extracted")
-    write_json(output / "receipt.json", {"format": 1, "context": context, "expected": expected,
-        "producer": "fresh-release-build", "platform_checks": "passed",
-        "native_interaction": "not-established-by-ci", "signing": package["signing"]})
+    write_json(output / "receipt.json", receipt_payload)
 
 
 def receipt(directory, context, target, *, signed=False):
@@ -324,6 +374,22 @@ def receipt(directory, context, target, *, signed=False):
     if not isinstance(archive, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,199}", archive):
         raise Error("Invalid platform archive name")
     names = {archive, archive + ".sha256", archive + ".manifest.json", "receipt.json"}
+    if target in LINUX_TARGETS:
+        deb = value.get("deb")
+        if not isinstance(deb, dict):
+            raise Error("Linux receipt is missing .deb record")
+        deb_archive = deb.get("archive")
+        if (not isinstance(deb_archive, str)
+                or deb_archive != deb_name(context, target)
+                or not re.fullmatch(DEB_NAME_PATTERN, deb_archive)
+                or deb_archive == archive):
+            raise Error("Invalid Linux .deb filename in receipt")
+        for key in ("archive_sha256", "manifest_sha256"):
+            if not isinstance(deb.get(key), str) or not re.fullmatch(r"[0-9a-f]{64}", deb[key]):
+                raise Error("Linux receipt .deb record is missing exact digest")
+        if type(deb.get("bytes")) is not int or not 1 <= deb["bytes"] <= github.MAX_ASSET:
+            raise Error("Linux receipt .deb record has invalid size")
+        names.update({deb_archive, deb_archive + ".sha256", deb_archive + ".manifest.json"})
     if signed:
         dmg = value.get("dmg")
         if not isinstance(dmg, dict):
@@ -525,6 +591,171 @@ def verify_signed_dmg_native(final_dmg, mountpoint, expected_app_snapshot, *, ex
             signal.signal(signal.SIGTERM, prev_term)
         if not detached:
             raise Error("Failed to detach verified DMG cleanly")
+
+
+def verify_deb_archive(
+    deb_path,
+    *,
+    target,
+    version,
+    expected_binary_sha256,
+    work_dir,
+    validate_desktop=True,
+):
+    """Verify .deb control metadata, safe payload entries, optional desktop file, and binary parity."""
+    if target not in DEB_ARCHS:
+        raise Error("Unsupported Linux target for .deb package")
+    deb_path = Path(deb_path)
+    deb_record = github.file_record(deb_path)
+
+    _, deb_info = packages.run(["dpkg-deb", "-I", deb_path], timeout=60)
+    control_fields = {}
+    last_key = None
+    for line in deb_info.splitlines():
+        match = re.fullmatch(r" ([A-Za-z0-9-]+): (.*)", line)
+        if match:
+            key, val = match.groups()
+            if key in control_fields:
+                raise Error(f"Duplicate Debian control field: {key}")
+            control_fields[key] = val
+            last_key = key
+        elif last_key is not None and line.startswith("  "):
+            control_fields[last_key] = control_fields[last_key] + " " + line[2:]
+        else:
+            last_key = None
+    if control_fields.get("Package") != "gitturtle":
+        raise Error("Debian package control field Package must be gitturtle")
+    if control_fields.get("Version") != version:
+        raise Error("Debian package control Version does not match release version")
+    if control_fields.get("Architecture") != DEB_ARCHS[target]:
+        raise Error("Debian package control Architecture does not match target")
+    if control_fields.get("Homepage") != "https://gitturtle.com":
+        raise Error("Debian package control Homepage does not match https://gitturtle.com")
+    depends = control_fields.get("Depends", "")
+    if not re.search(r"\blibc6 \(>= [0-9]+(?:\.[0-9]+)+\)", depends):
+        raise Error("Debian package is missing required libc6 versioned dependency")
+    if "libdav1d" in depends:
+        raise Error("Debian package must not declare a hard libdav1d dependency")
+
+    _, deb_contents = packages.run(["dpkg-deb", "-c", deb_path], timeout=60)
+    lines = deb_contents.splitlines()
+    if not lines:
+        raise Error("Debian package archive contains no entries")
+    seen_paths = set()
+    regular_files = set()
+    entry_count = 0
+    total_bytes = 0
+    for line in lines:
+        match = re.fullmatch(
+            r"(\S{10})\s+(\S+)\s+([0-9]+)\s+[0-9]{4}-[0-9]{2}-[0-9]{2}\s+[0-9]{2}:[0-9]{2}(?::[0-9]{2})?\s+(.+)",
+            line,
+        )
+        if not match:
+            raise Error("Malformed dpkg-deb -c entry")
+        perms, owner, size_str, entry_path = match.groups()
+        size = int(size_str)
+        if owner != "root/root":
+            raise Error("Debian package entry must be owned by root/root")
+        if " -> " in entry_path or " link to " in entry_path:
+            raise Error("Debian package links are forbidden")
+        if "\\" in entry_path or any(ord(ch) < 32 or ord(ch) == 127 for ch in entry_path):
+            raise Error("Unsafe Debian package entry path")
+        if not entry_path.startswith("./"):
+            raise Error("Debian package entry path must start with ./")
+        rel = entry_path[2:]
+        if entry_path == "./":
+            if perms != "drwxr-xr-x" or size != 0:
+                raise Error("Debian package root directory has invalid mode or size")
+            norm_key = "."
+        elif perms.startswith("d"):
+            if perms != "drwxr-xr-x" or size != 0:
+                raise Error("Debian package directory has invalid mode or size")
+            if "//" in rel:
+                raise Error("Unsafe Debian package directory path")
+            clean_rel = rel[:-1] if rel.endswith("/") else rel
+            parts = clean_rel.split("/")
+            if any(part in ("", ".", "..") for part in parts):
+                raise Error("Unsafe Debian package directory path")
+            norm_key = "./" + clean_rel
+        elif perms.startswith("-"):
+            if entry_path.endswith("/") or "//" in rel:
+                raise Error("Unsafe Debian package file path")
+            parts = rel.split("/")
+            if any(part in ("", ".", "..") for part in parts):
+                raise Error("Unsafe Debian package file path")
+            if entry_path == "./usr/bin/gitturtle":
+                if perms != "-rwxr-xr-x":
+                    raise Error("Debian package executable must have mode 0755")
+            elif perms != "-rw-r--r--":
+                raise Error("Debian package non-binary file must have mode 0644")
+            total_bytes += size
+            if total_bytes > packages.MAX_TREE:
+                raise Error("Debian package payload exceeds byte bound")
+            regular_files.add(entry_path)
+            norm_key = entry_path
+        else:
+            raise Error("Debian package links or special entries are forbidden")
+        key = norm_key.casefold()
+        if key in seen_paths:
+            raise Error("Duplicate Debian package entry")
+        seen_paths.add(key)
+        entry_count += 1
+        if entry_count > packages.MAX_ENTRIES:
+            raise Error("Debian package entry count exceeds bound")
+
+    required_files = {
+        "./usr/bin/gitturtle",
+        "./usr/share/applications/com.gitturtle.GitTurtle.desktop",
+        "./usr/share/metainfo/com.gitturtle.GitTurtle.metainfo.xml",
+        "./usr/share/doc/gitturtle/README.md",
+        "./usr/share/doc/gitturtle/copyright",
+        "./usr/share/doc/gitturtle/licenses/LICENSE",
+        "./usr/share/doc/gitturtle/licenses/THIRD_PARTY_NOTICES.md",
+        "./usr/share/doc/gitturtle/licenses/dependencies.json",
+        *(
+            f"./usr/share/icons/hicolor/{size}x{size}/apps/com.gitturtle.GitTurtle.png"
+            for size in (16, 24, 32, 48, 64, 128, 256, 512)
+        ),
+    }
+    if not required_files <= regular_files:
+        raise Error("Debian package is missing required payload files")
+
+    with tempfile.TemporaryDirectory(dir=work_dir, prefix="deb-extract-") as extract_dir:
+        deb_extract = Path(extract_dir)
+        packages.run(["dpkg-deb", "-x", deb_path, deb_extract], timeout=120)
+        if validate_desktop:
+            desktop_file = deb_extract / "usr/share/applications/com.gitturtle.GitTurtle.desktop"
+            package_id.regular(desktop_file, package_id.MAX_JSON)
+            packages.run(["desktop-file-validate", desktop_file], timeout=30)
+        deb_binary = deb_extract / "usr/bin/gitturtle"
+        if package_id.digest(deb_binary) != expected_binary_sha256:
+            raise Error("Debian package executable differs from verified tarball binary")
+    return deb_record
+
+
+def verify_deb_sidecars(directory, deb_meta, tar_outer, expected_package_body, context):
+    """Verify Linux .deb byte, checksum, and manifest provenance against the verified tarball."""
+    deb_archive = deb_meta["archive"]
+    if deb_archive != deb_name(context, expected_package_body["target"]):
+        raise Error("Linux .deb is not named for its target and release identity")
+    deb_path = directory / deb_archive
+    record = github.file_record(deb_path)
+    if record["sha256"] != deb_meta["archive_sha256"] or record["bytes"] != deb_meta["bytes"]:
+        raise Error("Downloaded Linux .deb differs from its same-run receipt")
+    checksum = Path(str(deb_path) + ".sha256")
+    package_id.regular(checksum, 2048)
+    if checksum.read_text() != f"{record['sha256']}  {deb_archive}\n":
+        raise Error("Detached .deb checksum does not match the .deb package")
+    manifest_path = Path(str(deb_path) + ".manifest.json")
+    if package_id.digest(manifest_path) != deb_meta["manifest_sha256"]:
+        raise Error("Downloaded .deb provenance differs from the prepared bytes")
+    outer = package_id.read_json(manifest_path)
+    if (outer.get("format") != 1 or outer.get("archive") != deb_archive
+            or outer.get("archive_sha256") != record["sha256"]
+            or outer.get("archive_bytes") != record["bytes"]
+            or outer.get("package_manifest_sha256") != tar_outer.get("package_manifest_sha256")
+            or outer.get("package") != expected_package_body):
+        raise Error("Debian package archive manifest does not match its bytes or verified tarball package")
 
 
 def verify_dmg_sidecars(directory, dmg_meta, zip_outer, expected_package_body, report, context):
@@ -809,46 +1040,61 @@ def assemble(args, context):
     args.output.mkdir(mode=0o700)
     actual = []
     platform_records = []
-    for target in context["identity"]["platforms"]:
-        signed = target == MAC and context["macos_signing"] == "notarized"
-        artifact = ("release-signed-" if signed else "release-package-") + target
-        directory = args.directory / f"{artifact}-{context['run_id']}-{context['run_attempt']}"
-        record = receipt(directory, context, target, signed=signed)
-        archive = record["expected"]["archive"]
-        # A fresh package carries exactly its own target's name. The notarized one
-        # keeps the signing helper's name, which its report binds below, and may
-        # never carry the name of another target's package.
-        if archive != archive_name(context, target) and (not signed or archive in {
-                archive_name(context, other) for other in (MAC, *LINUX_TARGETS)}):
-            raise Error("Platform archive is not named for its target")
-        validator = None
-        if signed:
-            report_file = directory / "signing-result.json"
-            if package_id.digest(report_file) != record.get("signing_report_sha256"):
-                raise Error("Signing record differs from its same-run receipt")
-            report = package_id.read_json(report_file)
-            if report.get("release_archive") != github.file_record(directory / record["expected"]["archive"]):
-                raise Error("Signing provenance identifies different final release archive bytes")
-            validator = signed_validator(report, context)
-        _, _, package = packages.verify_payload(directory, record["expected"], complete=True,
-                                                 probe=False, manifest_validator=validator)
-        actual.append(package["target"])
-        names = [record["expected"]["archive"] + suffix for suffix in ("", ".sha256", ".manifest.json")]
-        platform_entry = {"target": target, "signing": package["signing"],
-                          "expected": record["expected"],
-                          "native_interaction": record["native_interaction"]}
-        if signed:
-            zip_outer = package_id.read_json(directory / (record["expected"]["archive"] + ".manifest.json"))
-            verify_dmg_sidecars(directory, record["dmg"], zip_outer, package, report, context)
-            platform_entry["dmg"] = record["dmg"]
-            names.extend(record["dmg"]["archive"] + suffix for suffix in ("", ".sha256", ".manifest.json"))
-        platform_records.append(platform_entry)
-        for name in names:
-            if (args.output / name).exists():
-                raise Error("Two platform packages produce the same release asset name")
-            shutil.copyfile(directory / name, args.output / name)
-        if signed:
-            shutil.copyfile(directory / "signing-result.json", args.output / "macos-signing-result.json")
+    with tempfile.TemporaryDirectory(prefix="gitturtle-deb-verify-") as deb_verify_tmp:
+        deb_verify_dir = Path(deb_verify_tmp)
+        for target in context["identity"]["platforms"]:
+            signed = target == MAC and context["macos_signing"] == "notarized"
+            artifact = ("release-signed-" if signed else "release-package-") + target
+            directory = args.directory / f"{artifact}-{context['run_id']}-{context['run_attempt']}"
+            record = receipt(directory, context, target, signed=signed)
+            archive = record["expected"]["archive"]
+            # A fresh package carries exactly its own target's name. The notarized one
+            # keeps the signing helper's name, which its report binds below, and may
+            # never carry the name of another target's package.
+            if archive != archive_name(context, target) and (not signed or archive in {
+                    archive_name(context, other) for other in (MAC, *LINUX_TARGETS)}):
+                raise Error("Platform archive is not named for its target")
+            validator = None
+            if signed:
+                report_file = directory / "signing-result.json"
+                if package_id.digest(report_file) != record.get("signing_report_sha256"):
+                    raise Error("Signing record differs from its same-run receipt")
+                report = package_id.read_json(report_file)
+                if report.get("release_archive") != github.file_record(directory / record["expected"]["archive"]):
+                    raise Error("Signing provenance identifies different final release archive bytes")
+                validator = signed_validator(report, context)
+            _, _, package = packages.verify_payload(directory, record["expected"], complete=True,
+                                                     probe=False, manifest_validator=validator)
+            actual.append(package["target"])
+            names = [record["expected"]["archive"] + suffix for suffix in ("", ".sha256", ".manifest.json")]
+            platform_entry = {"target": target, "signing": package["signing"],
+                              "expected": record["expected"],
+                              "native_interaction": record["native_interaction"]}
+            if target in LINUX_TARGETS:
+                tar_outer = package_id.read_json(directory / (record["expected"]["archive"] + ".manifest.json"))
+                verify_deb_sidecars(directory, record["deb"], tar_outer, package, context)
+                verify_deb_archive(
+                    directory / record["deb"]["archive"],
+                    target=target,
+                    version=context["identity"]["version"],
+                    expected_binary_sha256=package["binary_sha256"],
+                    work_dir=deb_verify_dir,
+                    validate_desktop=False,
+                )
+                platform_entry["deb"] = record["deb"]
+                names.extend(record["deb"]["archive"] + suffix for suffix in ("", ".sha256", ".manifest.json"))
+            if signed:
+                zip_outer = package_id.read_json(directory / (record["expected"]["archive"] + ".manifest.json"))
+                verify_dmg_sidecars(directory, record["dmg"], zip_outer, package, report, context)
+                platform_entry["dmg"] = record["dmg"]
+                names.extend(record["dmg"]["archive"] + suffix for suffix in ("", ".sha256", ".manifest.json"))
+            platform_records.append(platform_entry)
+            for name in names:
+                if (args.output / name).exists():
+                    raise Error("Two platform packages produce the same release asset name")
+                shutil.copyfile(directory / name, args.output / name)
+            if signed:
+                shutil.copyfile(directory / "signing-result.json", args.output / "macos-signing-result.json")
     identity.require_complete_platforms(context["identity"]["platforms"], actual)
     required_artifacts = {f"{'release-signed-' if target == MAC and context['macos_signing'] == 'notarized' else 'release-package-'}{target}-{context['run_id']}-{context['run_attempt']}"
                           for target in context["identity"]["platforms"]}
@@ -920,6 +1166,9 @@ def assemble(args, context):
     for item in platform_records:
         if "dmg" in item:
             notes.append(f"- `{item['dmg']['archive']}` — `{item['target']}`, {item['signing']} (installer disk image).")
+            notes.append(f"- `{item['expected']['archive']}` — `{item['target']}`, {item['signing']} (application archive).")
+        elif "deb" in item:
+            notes.append(f"- `{item['deb']['archive']}` — `{item['target']}`, {item['signing']} (Debian/Ubuntu package).")
             notes.append(f"- `{item['expected']['archive']}` — `{item['target']}`, {item['signing']} (application archive).")
         else:
             notes.append(f"- `{item['expected']['archive']}` — `{item['target']}`, {item['signing']}.")

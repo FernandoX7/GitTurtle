@@ -192,13 +192,13 @@ jobs:
             exit 1
           }
           printf 'GITTURTLE_SPARKLE_ARCHIVE=%s\n' "$sparkle_dir/Sparkle-2.10.1.tar.xz" >> "$GITHUB_ENV"
-      - name: Package, verify full notices and exercise extracted package
+      - name: Package tarballs/.deb, verify full notices and exercise extracted package
         env:
           RELEASE_TARGET: ${{ matrix.target }}
         run: |
           umask 077
           python3 scripts/release/workflow.py prepare --target "$RELEASE_TARGET" --directory "$RUNNER_TEMP/release-package"
-      - name: Preserve only verified complete-notice package bytes
+      - name: Preserve only verified complete-notice package bytes (tarballs and Linux .deb)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-package-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
