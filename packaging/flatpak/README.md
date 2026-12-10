@@ -2,7 +2,7 @@
 
 This directory holds GitTurtle's Flathub-compliant offline **source-build** Flatpak manifest, offline Cargo vendor source list, and AppStream MetaInfo for `org.freedesktop.Platform//26.08`.
 
-**Not submitted to Flathub yet.** The `gitturtle` module in [`com.gitturtle.GitTurtle.yml`](com.gitturtle.GitTurtle.yml) intentionally holds `tag: v0.1.5` and `commit: '0000000000000000000000000000000000000000'` until `v0.1.5` is tagged and Flathub's `org.freedesktop.Sdk.Extension.rust-stable//26.08` extension is updated to Rust `>= 1.100.0` (GitTurtle's workspace MSRV and pinned toolchain is Rust `1.100.0`; on 2026-12-10 Flathub's `branch/26.08` still published `1.98.0`). No custom Rust compiler binary is bundled and MSRV is never relaxed.
+**Not submitted to Flathub yet.** The `gitturtle` module in [`com.gitturtle.GitTurtle.yml`](com.gitturtle.GitTurtle.yml) is pinned to immutable tag `v0.1.5` (`commit: '3e5c0be4919864a9fa2f954968258ae2be8a0ec0'`), paired with [`flathub.json`](flathub.json) (`only-arches: ["x86_64", "aarch64"]`) and synchronized [`cargo-sources.json`](cargo-sources.json) (`925` crates.io packages). Upstream `flathub/flathub` submission awaits merge and stable publication of [`flathub/org.freedesktop.Sdk.Extension.rust-stable#557`](https://github.com/flathub/org.freedesktop.Sdk.Extension.rust-stable/pull/557) (`1.100.1`, green `x86_64`/`aarch64` test build `350620`; on 2026-12-10 Flathub stable `branch/26.08` still published `1.98.0`, whereas GitTurtle's workspace MSRV and pinned toolchain is Rust `1.100.0`). No custom Rust compiler binary is bundled and MSRV is never relaxed.
 
 ## Build architecture
 
@@ -43,18 +43,18 @@ This directory holds GitTurtle's Flathub-compliant offline **source-build** Flat
 
    When exporting a local OSTree repo for `flatpak-builder-lint repo`, pass `--mirror-screenshots-url=https://dl.flathub.org/media/ --compose-url-policy=full` to `org.flatpak.Builder`.
 
-3. **Before submitting to Flathub (after tagging `v0.1.5` and once `rust-stable//26.08 >= 1.100.0` is live):**
-   - Pin the released `tag` and exact 40-character `commit` in `com.gitturtle.GitTurtle.yml`, update `<releases>` in `com.gitturtle.GitTurtle.metainfo.xml`, and refresh `cargo-sources.json` if `Cargo.lock` changed.
-   - Run a full `org.flatpak.Builder` offline source build (`x86_64` and `aarch64` via Flathub test build) and confirm zero errors/warnings across `appstream`, `manifest`, and `repo` linter checks.
+3. **Before submitting to Flathub (once `rust-stable//26.08 >= 1.100.0` is live on Flathub stable):**
+   - Confirm `flatpak remote-info flathub org.freedesktop.Sdk.Extension.rust-stable//26.08` reports `>= 1.100.0` and refresh `cargo-sources.json` if `Cargo.lock` changed.
+   - Submit `com.gitturtle.GitTurtle.yml`, `cargo-sources.json`, and `flathub.json` against `flathub/flathub` `new-pr` (`x86_64` and `aarch64` test builds) and confirm zero errors/warnings across `appstream`, `manifest`, and `repo` linter checks.
 
 ## Verification status
 
 - **Verified live on Pop!_OS 26.04 LTS COSMIC Wayland (`x86_64`, `--user` Flatpak on `org.freedesktop.Platform//26.08`):**
-  - Network-isolated (`--unshare=network`) offline `cargo build --release --locked --offline -p gitturtle` and `scripts/collect-third-party-licenses.py --require-complete` inside `org.freedesktop.Sdk//26.08` using `cargo-sources.json`.
-  - Pinned `git-2.56.1` module compiled inside `org.freedesktop.Sdk//26.08`, runtime `git-remote-https` TLS check, and forwarded `SSH_AUTH_SOCK` (`ssh-add -l`).
-  - Nested seccomp-bpf confinement inside Bubblewrap across all six confined helper formats (PDF, AVIF via runtime `libdav1d.so.7`, JPEG 2000, OBJ, FBX, and meshopt GLB) via both direct protocol probes and live GUI Compare previews (`rc=0`, zero `SIGSYS`/`EPERM`/`exit::SETUP`/`exit::CONFINEMENT`).
-  - Tier-1 `--user` UID `1000` updater classification (`Flatpak`, `flatpak update com.gitturtle.GitTurtle`, notify-only) and live `Check Now` proving `verify_system_tool("/usr/bin/curl", true)` succeeds over `ST_RDONLY` `/usr` without `TransportUnavailable`.
-  - Wayland/Vulkan presentation, fractional scaling (`150%`/`200%`), `WGPU_BACKEND=gl` Mesa/EGL fallback, XDG Settings & FileChooser portals, and `org.freedesktop.secrets`.
+  - Full sandboxed `org.flatpak.Builder` offline source build (`5m 18s`, `143.7 MB` exported OSTree repo) of pinned `v0.1.5` (`3e5c0be4919864a9fa2f954968258ae2be8a0ec0`) using `flathub/org.freedesktop.Sdk.Extension.rust-stable#557` (`1.100.1`, build `350620`), compiling `git-2.56.1` and `gitturtle` offline (`cargo build --release --locked --offline -p gitturtle`) and collecting `692` complete license records (`scripts/collect-third-party-licenses.py --require-complete`).
+  - Pinned `git-2.56.1` module compiled inside `org.freedesktop.Sdk//26.08`, runtime `git-remote-https` TLS check (`ls-remote` tag `v0.1.5`), and forwarded `SSH_AUTH_SOCK` (`ssh-add -l`).
+  - Nested seccomp-bpf confinement inside Bubblewrap across all six confined helper formats (PDF, AVIF via runtime `libdav1d.so.7`, JPEG 2000, OBJ, FBX, and meshopt GLB) (`rc=0`, `status=0`, `0` stderr, zero `SIGSYS`/`EPERM`/`exit::SETUP`/`exit::CONFINEMENT`).
+  - Live `Main Menu → Check for Updates…` inside `--user` Flatpak against live `https://gitturtle.com/updates/linux.json` + `.minisig` (`GitTurtle 0.1.5 is up to date.`, `0` stderr, proving `verify_system_tool("/usr/bin/curl", true)` succeeds over `ST_RDONLY` `/usr`), alongside Tier-1 `Flatpak` notify-only deference (`flatpak update com.gitturtle.GitTurtle`, auto-install-on-quit disabled).
+  - Wayland/Vulkan presentation (`set_app_id("com.gitturtle.GitTurtle")`, `zwp_linux_dmabuf`), fractional scaling (`150%`/`200%`), `WGPU_BACKEND=gl` Mesa/EGL fallback (`0` stderr), XDG Settings & FileChooser portals, and `org.freedesktop.secrets`.
   - `appstreamcli validate --pedantic` and `flatpak-builder-lint` (`appstream`, `manifest`, `builddir`, `repo`): zero errors, zero warnings.
 - **Open follow-up & unexercised platforms:**
   - `vendor/accesskit_unix` checks `org.a11y.Bus` on the session bus (`/run/flatpak/bus`), which Flatpak does not forward by default even though Flatpak proxies `/run/flatpak/at-spi-bus`; update `vendor/accesskit_unix` in a separate follow-up to honor portal/a11y-bus signals cleanly without widening `finish-args`.
