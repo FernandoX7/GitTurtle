@@ -862,8 +862,10 @@ menu item. Linux keyboard shortcuts use Control instead of Command.
   Intel + NVIDIA 595, `wl_compositor` v5 + `wp_fractional_scale_manager_v1`),
   forward-compat Ubuntu 24.04 (`glibc 2.39`) bundles, fractional scaling
   (`125%`/`150%`/`200%`), portals, `single_instance` handoff, `zwp_text_input_v3`
-  password flags, AT-SPI extents, and all confined seccomp helpers were
-  verified live ([December 9 record](validation/2026-12.md#december-9-pop_os-2604-lts-cosmic-1120-wayland-live-desktop-qa--deb-verification-a1a6adb5--wtlinux-cosmic-qa)).
+  password flags, AT-SPI extents, all confined seccomp helpers, and local
+  `.deb` install/purge with Tier-5 `Debian / Ubuntu (dpkg)` updater
+  classification were verified live
+  ([December 9 record](validation/2026-12.md#december-9-pop_os-2604-lts-cosmic-1120-wayland-live-desktop-qa--deb-verification-a1a6adb5--wtlinux-cosmic-qa)).
   Live `orca` speech synthesis and multi-character CJK IME composition still
   require interactive desktop checks.
 - Glyph antialiasing reads `font-rendering` and `font-antialiasing` from the
