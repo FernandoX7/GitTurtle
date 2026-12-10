@@ -1,38 +1,72 @@
-# Prep-only Flatpak manifest for GitTurtle.
+# Flathub offline source-build Flatpak manifest for GitTurtle.
 #
-# Not published yet. Release archive URLs and SHA-256 values are placeholders
-# until v0.1.0 is published; see packaging/flatpak/README.md for the live
-# Flatpak Bubblewrap + seccomp verification steps required before submission.
+# Not submitted to Flathub yet: pin `tag` and `commit` (and refresh
+# `cargo-sources.json` via scripts/release/generate-flatpak-cargo-sources.py)
+# once v0.1.5 is tagged and org.freedesktop.Sdk.Extension.rust-stable//26.08
+# provides Rust >= 1.100.0 on Flathub. See packaging/flatpak/README.md.
 app-id: com.gitturtle.GitTurtle
 runtime: org.freedesktop.Platform
-runtime-version: '24.08'
+runtime-version: '26.08'
 sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
 command: gitturtle
 finish-args:
   # Prefer native Wayland; fall back to X11 when WAYLAND_DISPLAY is unavailable.
   - --socket=wayland
   - --socket=fallback-x11
   - --share=ipc
-  # Vulkan / OpenGL GPU rendering.
+  # Hardware Vulkan / OpenGL GPU rendering.
   - --device=dri
-  # Explicit user-triggered Git network actions and GitHub PR review.
+  # Explicit user-triggered Git network actions, GitHub PR review, and consented update checks.
   - --share=network
-  # Desktop Secret Service (gnome-keyring / KWallet) for GitHub authorization.
+  # Host SSH agent forwarding for explicit SSH Git remotes.
+  - --socket=ssh-auth
+  # Desktop Secret Service (gnome-keyring / KWallet / KeePassXC) for GitHub authorization.
   - --talk-name=org.freedesktop.secrets
-  # User repositories across the home directory.
+  # User repositories and linked worktrees anywhere under the home directory.
   - --filesystem=home
 modules:
-  - name: gitturtle
+  # org.freedesktop.Platform//26.08 already bundles libdav1d.so.7, /usr/bin/curl,
+  # /usr/bin/ssh, fc-match, and xdg-open, but omits git; build git offline against
+  # the runtime's libcurl, openssl, expat, and zlib.
+  - name: git
     buildsystem: simple
     build-commands:
-      - install -Dm755 bin/gitturtle /app/bin/gitturtle
-      - install -Dm644 README.md /app/share/doc/gitturtle/README.md
+      - make -j"${FLATPAK_BUILDER_N_JOBS:-1}" prefix=/app CFLAGS="${CFLAGS:- -g -O2 -Wall}" LDFLAGS="${LDFLAGS:-}" NO_TCLTK=1 NO_PERL=1 NO_PYTHON=1 NO_RUST=1 all
+      - make prefix=/app CFLAGS="${CFLAGS:- -g -O2 -Wall}" LDFLAGS="${LDFLAGS:-}" NO_TCLTK=1 NO_PERL=1 NO_PYTHON=1 NO_RUST=1 INSTALL_SYMLINKS=1 install
+      - /app/bin/git --version
+      - test -x /app/libexec/git-core/git-remote-https
+      - install -Dm644 COPYING /app/share/licenses/git/COPYING
+    sources:
+      - type: archive
+        url: https://www.kernel.org/pub/software/scm/git/git-2.56.1.tar.xz
+        sha256: f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f
+
+  - name: gitturtle
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/gitturtle/cargo
+        CARGO_NET_OFFLINE: 'true'
+    build-commands:
+      - |
+        if [ -d .git/info ]; then
+          printf '\n/cargo/\n' >> .git/info/exclude
+        fi
+      - cargo build --release --locked --offline -p gitturtle
+      - install -Dm755 target/release/gitturtle /app/bin/gitturtle
+      - install -Dm644 docs/linux.md /app/share/doc/gitturtle/README.md
       - |
         for size in 16 24 32 48 64 128 256 512; do
-          install -Dm644 "icons/hicolor/${size}x${size}/apps/com.gitturtle.GitTurtle.png" \
+          mkdir -p "/app/share/icons/hicolor/${size}x${size}/apps"
+          ffmpeg -nostdin -v error -y -i assets/app-icon.png \
+            -vf "scale=${size}:${size}:flags=lanczos" \
             "/app/share/icons/hicolor/${size}x${size}/apps/com.gitturtle.GitTurtle.png"
+          chmod 644 "/app/share/icons/hicolor/${size}x${size}/apps/com.gitturtle.GitTurtle.png"
         done
-      - install -Dm644 com.gitturtle.GitTurtle.metainfo.xml /app/share/metainfo/com.gitturtle.GitTurtle.metainfo.xml
+      - install -Dm644 packaging/flatpak/com.gitturtle.GitTurtle.metainfo.xml /app/share/metainfo/com.gitturtle.GitTurtle.metainfo.xml
       - |
         install -Dm644 /dev/stdin /app/share/applications/com.gitturtle.GitTurtle.desktop <<'EOF'
         [Desktop Entry]
@@ -48,16 +82,11 @@ modules:
         StartupWMClass=com.gitturtle.GitTurtle
         EOF
       - |
-        mkdir -p /app/share/licenses/gitturtle
-        cp -a licenses/. /app/share/licenses/gitturtle/
+        target="$(uname -m)-unknown-linux-gnu"
+        python3 scripts/collect-third-party-licenses.py --target "$target" --require-complete /app/share/licenses/gitturtle
     sources:
-      - type: archive
-        only-arches: [x86_64]
-        url: https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.0/GitTurtle-0.1.0-000000000000-linux-x86_64-release.tar.gz
-        sha256: not-released
-      - type: archive
-        only-arches: [aarch64]
-        url: https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.0/GitTurtle-0.1.0-000000000000-linux-aarch64-release.tar.gz
-        sha256: not-released
-      - type: file
-        path: com.gitturtle.GitTurtle.metainfo.xml
+      - type: git
+        url: https://github.com/FernandoX7/GitTurtle.git
+        tag: v0.1.5
+        commit: '0000000000000000000000000000000000000000'
+      - cargo-sources.json

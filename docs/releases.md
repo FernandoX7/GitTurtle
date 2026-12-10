@@ -268,7 +268,10 @@ signs strictly `.tar.gz` + `linux.json`). Additional Linux distribution recipes
 prepared in-repo for separate publication: Arch AUR
 (`packaging/aur/gitturtle-bin/`, updated deterministically via
 [`scripts/release/update-aur-package.py`](../scripts/release/update-aur-package.py))
-and Flatpak manifest + AppStream metainfo (`packaging/flatpak/`).
+and the Flathub offline source-build Flatpak recipe (`packaging/flatpak/` on
+`org.freedesktop.Platform//26.08`, with offline `cargo-sources.json` generated
+deterministically via
+[`scripts/release/generate-flatpak-cargo-sources.py`](../scripts/release/generate-flatpak-cargo-sources.py)).
 
 Each extracts to one directory named after the archive without `.tar.gz`. The
 ad-hoc macOS archive is `GitTurtle-VERSION-COMMIT12-macos-arm64-release.zip`; the
