@@ -87,6 +87,19 @@ pub(super) enum Portal {
 /// unresponsive compositor export never stalls opening the file.
 const WINDOW_ID_WAIT: Duration = Duration::from_millis(250);
 
+async fn resolve_window_identifier(
+    parent_window: BoxFuture<'static, Option<WindowIdentifier>>,
+    executor: &BackgroundExecutor,
+) -> Option<WindowIdentifier> {
+    let parent_window = parent_window.fuse();
+    let timeout = executor.timer(WINDOW_ID_WAIT).fuse();
+    futures::pin_mut!(parent_window, timeout);
+    futures::select! {
+        id = parent_window => id,
+        () = timeout => None,
+    }
+}
+
 pub(super) async fn open(
     copy: Copy,
     kind: Kind,
@@ -110,15 +123,7 @@ pub(super) async fn open(
         move || gio_agrees(kind, &gio, &path, &directory, query_environment, QUERY_WAIT),
     )
     .await?;
-    let identifier = {
-        let parent_window = parent_window.fuse();
-        let timeout = executor.timer(WINDOW_ID_WAIT).fuse();
-        futures::pin_mut!(parent_window, timeout);
-        futures::select! {
-            id = parent_window => id,
-            () = timeout => None,
-        }
-    };
+    let identifier = resolve_window_identifier(parent_window, &executor).await;
     let request = portal(&copy, identifier).fuse();
     let deadline = executor.timer(PORTAL_WAIT).fuse();
     futures::pin_mut!(request, deadline);
@@ -1078,5 +1083,51 @@ mod tests {
                 .contains("no application")
         );
         assert!(launcher_result(ExitStatus::from_raw(9)).is_err());
+    }
+
+    #[gpui_kit::gpui::test]
+    async fn window_identifier_resolution_returns_ready_value_or_none_on_timeout(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        struct DropFlag(Arc<AtomicBool>);
+        impl Drop for DropFlag {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let executor = cx.executor();
+        let expected = WindowIdentifier::from_xid(42);
+        let expected_str = expected.to_string();
+
+        let resolved =
+            resolve_window_identifier(Box::pin(std::future::ready(Some(expected))), &executor)
+                .await;
+        assert_eq!(
+            resolved.as_ref().map(ToString::to_string).as_deref(),
+            Some(expected_str.as_str())
+        );
+
+        let absent = resolve_window_identifier(Box::pin(std::future::ready(None)), &executor).await;
+        assert!(absent.is_none());
+
+        let dropped = Arc::new(AtomicBool::new(false));
+        let flag = DropFlag(Arc::clone(&dropped));
+        let hanging = executor.clone().spawn(async move {
+            let pending = Box::pin(async move {
+                let _flag = flag;
+                futures::future::pending::<Option<WindowIdentifier>>().await
+            });
+            resolve_window_identifier(pending, &executor).await
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(WINDOW_ID_WAIT);
+        assert!(hanging.await.is_none());
+        assert!(dropped.load(Ordering::SeqCst));
     }
 }

@@ -649,10 +649,20 @@ mod tests {
             parse_portal_accent_color(&spec_struct),
             Some([0.25, 0.5, 0.75])
         );
+        let owned_struct = OwnedValue::try_from(spec_struct).unwrap();
+        assert_eq!(
+            PortalAccentColor::try_from(owned_struct).unwrap().0,
+            Some([0.25, 0.5, 0.75])
+        );
 
         let nested_variant = Value::Value(Box::new(Value::from((0.1_f64, 0.2_f64, 0.3_f64))));
         assert_eq!(
             parse_portal_accent_color(&nested_variant),
+            Some([0.1, 0.2, 0.3])
+        );
+        let owned_nested = OwnedValue::try_from(nested_variant).unwrap();
+        assert_eq!(
+            PortalAccentColor::try_from(owned_nested).unwrap().0,
             Some([0.1, 0.2, 0.3])
         );
 
@@ -661,9 +671,16 @@ mod tests {
             parse_portal_accent_color(&cosmic_array),
             Some([1.0, 0.333, 0.0])
         );
+        let owned_cosmic = OwnedValue::try_from(cosmic_array).unwrap();
+        assert_eq!(
+            PortalAccentColor::try_from(owned_cosmic).unwrap().0,
+            Some([1.0, 0.333, 0.0])
+        );
 
         let out_of_range = Value::from(vec![-1.0_f64, 0.0_f64, 0.0_f64]);
         assert_eq!(parse_portal_accent_color(&out_of_range), None);
+        let owned_out_of_range = OwnedValue::try_from(out_of_range).unwrap();
+        assert_eq!(PortalAccentColor::try_from(owned_out_of_range).unwrap().0, None);
 
         let above_one = Value::from((1.1_f64, 0.5_f64, 0.5_f64));
         assert_eq!(parse_portal_accent_color(&above_one), None);
