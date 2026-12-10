@@ -814,13 +814,20 @@ pub(super) fn execute_linux_swap_and_relaunch(staged: StagedUpdate) -> Result<()
     Ok(())
 }
 
-/// Applies a verified Linux update atomically during graceful quit and removes
-/// all staging directories without relaunching.
+/// Applies a verified Linux update atomically during graceful quit, shuts down
+/// the single-instance socket listener, and removes all staging directories
+/// without relaunching.
+///
+/// The single-instance listener already rejects concurrent CLI handoffs once
+/// `begin_graceful_quit` latches; shutting it down strictly after `apply()`
+/// unlinks the socket cleanly before `cx.quit()` returns.
 ///
 /// Must run strictly off the UI thread after active Git writes, pending drafts,
 /// and confined helper processes have drained.
 pub(super) fn execute_linux_swap_on_quit(staged: StagedUpdate) -> Result<(), String> {
-    let applied = staged.apply().map_err(|err| err.to_string())?;
+    let result = staged.apply();
+    crate::shutdown_single_instance_listener();
+    let applied = result.map_err(|err| err.to_string())?;
     applied.cleanup_staging();
     Ok(())
 }

@@ -1291,7 +1291,8 @@ impl AppUpdater {
         let mut changed = false;
 
         if let Some(updater) = try_global_mut(cx) {
-            if updater.store_corrupt.load(Ordering::Acquire)
+            if updater.quit_in_flight
+                || updater.store_corrupt.load(Ordering::Acquire)
                 || updater.snapshot.draining_for_restart
                 || updater.snapshot.uses_sparkle
                 || !updater.snapshot.origin.can_self_update()
@@ -1424,6 +1425,7 @@ impl AppUpdater {
     /// [`UpdateShutdownGate`].
     pub(crate) fn cancel_active_operation(cx: &mut App) {
         let mut changed = false;
+        let mut gate_to_sync: Option<Arc<UpdateShutdownGate>> = None;
         if let Some(updater) = try_global_mut(cx) {
             if matches!(updater.snapshot.state, EngineState::Installing { .. }) {
                 return;
@@ -1441,6 +1443,7 @@ impl AppUpdater {
                 updater.snapshot.draining_for_restart = false;
                 updater.gate.reopen();
             }
+            gate_to_sync = Some(Arc::clone(&updater.gate));
 
             match &mut updater.backend {
                 #[cfg(target_os = "macos")]
@@ -1468,6 +1471,9 @@ impl AppUpdater {
                     changed = true;
                 }
             }
+        }
+        if let Some(gate) = gate_to_sync {
+            sync_single_instance_rejecting(&gate, cx);
         }
         if changed {
             crate::notify_all_app_windows(cx);
@@ -1569,6 +1575,32 @@ impl AppUpdater {
         .detach();
     }
 
+    /// Returns `true` while graceful quit, restart drain, or update
+    /// installation is in flight.
+    #[must_use]
+    #[cfg_attr(
+        not(any(test, target_os = "linux")),
+        expect(
+            dead_code,
+            reason = "checked by the Linux single-instance IPC consumer/rejector and updater unit tests"
+        )
+    )]
+    pub(crate) fn is_shutting_down(cx: &App) -> bool {
+        cx.try_global::<Self>().is_some_and(|updater| {
+            updater.quit_in_flight
+                || updater.snapshot.draining_for_restart
+                || matches!(updater.snapshot.state, EngineState::Installing { .. })
+        })
+    }
+
+    /// Returns `true` once [`Self::begin_graceful_quit`] has latched shutdown.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn is_quitting(cx: &App) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|updater| updater.quit_in_flight)
+    }
+
     /// Coordinates graceful application exit across `Quit` actions and Linux
     /// last-window close: latches [`UpdateShutdownGate`], drains active Git
     /// writes, pending drafts, and confined helpers off the UI thread, applies
@@ -1586,6 +1618,11 @@ impl AppUpdater {
                 return;
             }
             gate.latch_draining();
+            #[cfg(unix)]
+            if let Backend::Worker(worker) = &mut updater.backend {
+                worker.cancel();
+                worker.discard_non_quit_staged();
+            }
             updater.quit_in_flight = true;
             updater.snapshot.draining_for_restart = true;
             updater.drain_generation = updater.drain_generation.wrapping_add(1);
@@ -1596,6 +1633,7 @@ impl AppUpdater {
             gate.latch_draining();
             None
         };
+        sync_single_instance_rejecting(&gate, cx);
         crate::notify_all_app_windows(cx);
 
         let task = cx.spawn(async move |cx| {
@@ -1604,14 +1642,26 @@ impl AppUpdater {
                     .await;
             if outcome == HelperDrainOutcome::Aborted {
                 cx.update(|cx| {
+                    let mut still_current = drain_generation.is_none();
                     if let Some(updater) = try_global_mut(cx)
                         && drain_generation == Some(updater.drain_generation)
                     {
+                        still_current = true;
                         updater.quit_in_flight = false;
                         updater.snapshot.draining_for_restart = false;
                         updater.refresh_snapshot();
                     }
+                    if still_current && !cx.windows().is_empty() {
+                        gate.reopen();
+                    }
+                    sync_single_instance_rejecting(&gate, cx);
                     crate::notify_all_app_windows(cx);
+                    #[cfg(not(target_os = "macos"))]
+                    if still_current {
+                        quit_if_windowless(cx);
+                    }
+                    #[cfg(target_os = "macos")]
+                    let _ = still_current;
                 });
                 return;
             }
@@ -1624,14 +1674,26 @@ impl AppUpdater {
                         .try_global::<Self>()
                         .is_none_or(|updater| drain_generation == Some(updater.drain_generation));
                 if !still_valid {
+                    let mut still_current = drain_generation.is_none();
                     if let Some(updater) = try_global_mut(cx)
                         && drain_generation == Some(updater.drain_generation)
                     {
+                        still_current = true;
                         updater.quit_in_flight = false;
                         updater.snapshot.draining_for_restart = false;
                         updater.refresh_snapshot();
                         crate::notify_all_app_windows(cx);
                     }
+                    if still_current && !cx.windows().is_empty() {
+                        gate.reopen();
+                    }
+                    sync_single_instance_rejecting(&gate, cx);
+                    #[cfg(not(target_os = "macos"))]
+                    if still_current {
+                        quit_if_windowless(cx);
+                    }
+                    #[cfg(target_os = "macos")]
+                    let _ = still_current;
                     return;
                 }
 
@@ -1642,18 +1704,23 @@ impl AppUpdater {
                         && !updater.store_corrupt.load(Ordering::Acquire);
                     if let Backend::Worker(worker) = &mut updater.backend {
                         if allow_quit_swap {
-                            worker.take_staged_for_quit().map(|entry| {
+                            if let Some(entry) = worker.take_staged_for_quit() {
                                 updater.snapshot.state = EngineState::Installing {
                                     update: entry.update.clone(),
                                 };
                                 updater.snapshot.ready_on_quit = None;
                                 updater.refresh_snapshot();
-                                (entry, true)
-                            })
+                                Some((entry, true))
+                            } else {
+                                worker.take_staged().map(|entry| (entry, false))
+                            }
                         } else {
                             let had_ready = updater.snapshot.ready_on_quit.take().is_some();
-                            let skipped = worker.take_staged_for_quit();
-                            if !helpers_stopped && (had_ready || skipped.is_some()) {
+                            let skipped = worker.take_staged();
+                            if !helpers_stopped
+                                && (had_ready
+                                    || skipped.as_ref().is_some_and(|entry| entry.install_on_quit))
+                            {
                                 eprintln!(
                                     "GitTurtle update on quit skipped: preview helper processes did not stop in time."
                                 );
@@ -1755,7 +1822,8 @@ impl AppUpdater {
         let stop_helpers = stop_helpers_for(cx);
 
         let Some(generation) = try_global_mut(cx).and_then(|updater| {
-            if updater.store_corrupt.load(Ordering::Acquire)
+            if updater.quit_in_flight
+                || updater.store_corrupt.load(Ordering::Acquire)
                 || matches!(updater.snapshot.state, EngineState::Installing { .. })
             {
                 return None;
@@ -1772,6 +1840,7 @@ impl AppUpdater {
         }) else {
             return;
         };
+        sync_single_instance_rejecting(&gate, cx);
         crate::notify_all_app_windows(cx);
 
         let task = cx.spawn(async move |cx| {
@@ -1780,9 +1849,11 @@ impl AppUpdater {
                     .await;
             if outcome != HelperDrainOutcome::Drained {
                 cx.update(|cx| {
+                    let mut still_current = false;
                     if let Some(updater) = try_global_mut(cx)
                         && updater.drain_generation == generation
                     {
+                        still_current = true;
                         if let Backend::Worker(worker) = &mut updater.backend {
                             worker.discard_non_quit_staged();
                         }
@@ -1798,7 +1869,14 @@ impl AppUpdater {
                         };
                         updater.refresh_snapshot();
                     }
+                    sync_single_instance_rejecting(&gate, cx);
                     crate::notify_all_app_windows(cx);
+                    #[cfg(not(target_os = "macos"))]
+                    if still_current {
+                        quit_if_windowless(cx);
+                    }
+                    #[cfg(target_os = "macos")]
+                    let _ = still_current;
                 });
                 return;
             }
@@ -1816,7 +1894,10 @@ impl AppUpdater {
                         updater.snapshot.draining_for_restart = false;
                         updater.snapshot.state = EngineState::Idle;
                         updater.refresh_snapshot();
+                        sync_single_instance_rejecting(&gate, cx);
                         crate::notify_all_app_windows(cx);
+                        #[cfg(not(target_os = "macos"))]
+                        quit_if_windowless(cx);
                         return;
                     }
                     if updater.store_corrupt.load(Ordering::Acquire) {
@@ -1828,7 +1909,10 @@ impl AppUpdater {
                         updater.snapshot.ready_on_quit = None;
                         updater.snapshot.state = EngineState::Idle;
                         updater.refresh_snapshot();
+                        sync_single_instance_rejecting(&gate, cx);
                         crate::notify_all_app_windows(cx);
+                        #[cfg(not(target_os = "macos"))]
+                        quit_if_windowless(cx);
                         return;
                     }
                     let Backend::Worker(worker) = &mut updater.backend else {
@@ -1836,7 +1920,10 @@ impl AppUpdater {
                         updater.snapshot.draining_for_restart = false;
                         updater.snapshot.state = EngineState::Idle;
                         updater.refresh_snapshot();
+                        sync_single_instance_rejecting(&gate, cx);
                         crate::notify_all_app_windows(cx);
+                        #[cfg(not(target_os = "macos"))]
+                        quit_if_windowless(cx);
                         return;
                     };
                     match worker.take_staged() {
@@ -1855,7 +1942,10 @@ impl AppUpdater {
                                 message: "Staged update is no longer available.".to_owned(),
                             };
                             updater.refresh_snapshot();
+                            sync_single_instance_rejecting(&gate, cx);
                             crate::notify_all_app_windows(cx);
+                            #[cfg(not(target_os = "macos"))]
+                            quit_if_windowless(cx);
                             return;
                         }
                     }
@@ -1897,15 +1987,25 @@ impl AppUpdater {
                         Err(message) => {
                             gate_for_swap.reopen();
                             cx.update(|cx| {
+                                let windowless = cx.windows().is_empty();
                                 #[cfg(target_os = "linux")]
-                                crate::restore_single_instance_listener(cx);
+                                if !windowless {
+                                    crate::restore_single_instance_listener(cx);
+                                }
                                 if let Some(updater) = try_global_mut(cx) {
                                     updater.snapshot.draining_for_restart = false;
                                     updater.snapshot.ready_on_quit = None;
                                     updater.snapshot.state = EngineState::Error { message };
                                     updater.refresh_snapshot();
                                 }
+                                sync_single_instance_rejecting(&gate_for_swap, cx);
                                 crate::notify_all_app_windows(cx);
+                                #[cfg(not(target_os = "macos"))]
+                                if windowless {
+                                    quit_if_windowless(cx);
+                                }
+                                #[cfg(target_os = "macos")]
+                                let _ = windowless;
                             });
                         }
                     }
@@ -2691,7 +2791,11 @@ fn handle_worker_event(event: worker::WorkerEvent, cx: &mut App) {
                 install_on_quit,
             } => {
                 let is_corrupt = updater.store_corrupt.load(Ordering::Acquire);
-                if install_on_quit
+                if updater.quit_in_flight {
+                    if !install_on_quit {
+                        worker.discard_non_quit_staged();
+                    }
+                } else if install_on_quit
                     && (!updater.snapshot.background_install_on_quit_enabled() || is_corrupt)
                 {
                     worker.discard_staged_for_quit();
@@ -3137,6 +3241,26 @@ async fn drain_writes_and_drafts_with_stopper(
         return HelperDrainOutcome::Aborted;
     }
     helper_outcome
+}
+
+fn sync_single_instance_rejecting(gate: &UpdateShutdownGate, cx: &App) {
+    #[cfg(target_os = "linux")]
+    crate::set_single_instance_rejecting(
+        gate.is_draining() || AppUpdater::is_shutting_down(cx) || cx.windows().is_empty(),
+    );
+    #[cfg(not(target_os = "linux"))]
+    let _ = (gate, cx);
+}
+
+#[cfg(not(target_os = "macos"))]
+fn quit_if_windowless(cx: &mut App) {
+    if cx.windows().is_empty() {
+        #[cfg(test)]
+        if let Some(updater) = try_global_mut(cx) {
+            updater.quit_dispatched = true;
+        }
+        cx.quit();
+    }
 }
 
 async fn run_on_dedicated_thread<T: Send + 'static>(

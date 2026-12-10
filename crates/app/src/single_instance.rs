@@ -60,11 +60,16 @@ pub(crate) struct ListenerGuard {
     dev: u64,
     ino: u64,
     stop: Arc<AtomicBool>,
+    rejecting: Arc<AtomicBool>,
     wake_fd: Arc<OwnedFd>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
 impl ListenerGuard {
+    pub(crate) fn reject_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.rejecting)
+    }
+
     pub(crate) fn shutdown(&mut self) {
         self.stop.store(true, Ordering::Release);
         let _ = rustix::io::write(&*self.wake_fd, &1u64.to_ne_bytes());
@@ -256,6 +261,8 @@ fn listen_at(endpoint: Endpoint, mut tx: mpsc::Sender<Activation>) -> Option<Lis
     let thread_wake = Arc::clone(&wake_fd);
     let stop = Arc::new(AtomicBool::new(false));
     let thread_stop = Arc::clone(&stop);
+    let rejecting = Arc::new(AtomicBool::new(false));
+    let thread_rejecting = Arc::clone(&rejecting);
     let config_tag = endpoint.config_tag;
     let Ok(handle) = std::thread::Builder::new()
         .name("gitturtle-ipc".into())
@@ -280,7 +287,7 @@ fn listen_at(endpoint: Endpoint, mut tx: mpsc::Sender<Activation>) -> Option<Lis
                     match listener.accept() {
                         Ok((stream, _)) => {
                             let _ = stream.set_nonblocking(false);
-                            handle_client(stream, &config_tag, &mut tx);
+                            handle_client(stream, &config_tag, &thread_rejecting, &mut tx);
                         }
                         Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
                         Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -298,6 +305,7 @@ fn listen_at(endpoint: Endpoint, mut tx: mpsc::Sender<Activation>) -> Option<Lis
         dev,
         ino,
         stop,
+        rejecting,
         wake_fd,
         handle: Some(handle),
     })
@@ -399,6 +407,7 @@ fn reclaim_stale_socket(socket_path: &Path) -> io::Result<()> {
 fn handle_client(
     mut stream: UnixStream,
     expected_config_tag: &[u8],
+    rejecting: &AtomicBool,
     tx: &mut mpsc::Sender<Activation>,
 ) {
     if !peer_matches_current_user(&stream) {
@@ -406,6 +415,10 @@ fn handle_client(
         return;
     }
     let _ = stream.set_write_timeout(Some(SERVER_IO_TIMEOUT));
+    if rejecting.load(Ordering::Acquire) {
+        let _ = stream.write_all(REPLY_REJECT);
+        return;
+    }
     let deadline = Instant::now() + SERVER_IO_TIMEOUT;
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
@@ -434,6 +447,10 @@ fn handle_client(
                 return;
             }
         }
+    }
+    if rejecting.load(Ordering::Acquire) {
+        let _ = stream.write_all(REPLY_REJECT);
+        return;
     }
     match decode_frame(&buf) {
         Some((config_tag, activation)) if config_tag == expected_config_tag => {
@@ -727,5 +744,31 @@ mod tests {
             activation_token: None,
         };
         assert!(encode_frame(b"/cfg", &bad_path).is_none());
+    }
+
+    #[test]
+    fn rejecting_listener_refuses_handoff_without_enqueueing_and_resumes_when_cleared() {
+        let runtime = private_runtime_dir();
+        let endpoint = Endpoint {
+            socket_path: runtime.path().join("gitturtle.sock"),
+            config_tag: b"/cfg".to_vec(),
+        };
+        let (tx, mut rx) = mpsc::channel(4);
+        let mut guard = listen_at(endpoint.clone(), tx).expect("bind socket");
+        let reject_flag = guard.reject_flag();
+        let act = Activation {
+            paths: vec![PathBuf::from("/tmp/repo")],
+            activation_token: None,
+        };
+
+        reject_flag.store(true, Ordering::Release);
+        assert_eq!(try_send_to(&endpoint, &act), HandOff::Proceed);
+        assert!(rx.try_recv().is_err());
+
+        reject_flag.store(false, Ordering::Release);
+        assert_eq!(try_send_to(&endpoint, &act), HandOff::HandedOff);
+        assert_eq!(rx.try_recv().expect("activation received"), act);
+
+        guard.shutdown();
     }
 }
