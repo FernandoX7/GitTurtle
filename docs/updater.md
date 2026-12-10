@@ -1,6 +1,6 @@
 # In-App Auto-Updater Specification (Phase 5)
 
-- **Status:** Design accepted ([ADR 0005](decisions/0005-in-app-auto-updater.md)); **Slices 1–5 implemented and verified on both macOS Apple Silicon (`61e1d7eb`, PRs `#269`–`#270`, live `v0.1.4` release) and Linux (`Pop!_OS 26.04 LTS` COSMIC Wayland disposable-key rehearsal, `wt/slice5-linux-rehearsal`, [December 2026 log](validation/2026-12.md))**. Public Linux binary release and `website/public/updates/linux.json*` deployment await the next owner-authorized release tag.
+- **Status:** Design accepted ([ADR 0005](decisions/0005-in-app-auto-updater.md)); **live in production on both Apple Silicon macOS and Linux (`v0.1.5`, build `6`, `release.yml` `48607241832`)** with signed Sparkle `appcast.xml` + `notes/0.1.5.html` and signed Linux `linux.json` + `linux.json.minisig` served on `https://gitturtle.com/updates/` ([December 2026 log](validation/2026-12.md)).
 - **Primary-source research:** [2026-12-05-in-app-auto-updater-research.md](development/2026-12-05-in-app-auto-updater-research.md)
 - **Security authority:** [security-review.md](development/security-review.md#auto-update-security-invariants)
 
