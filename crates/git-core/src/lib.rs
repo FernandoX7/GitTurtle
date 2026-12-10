@@ -4543,10 +4543,13 @@ mod tests {
             expected_top
         );
 
-        // Case 3: linked worktree (`commondir`) with `-2` and common `core.worktree`.
+        // Case 3: linked worktree (`commondir`) with `-2`, common `core.worktree`,
+        // and `config.worktree` (which negative versions skip in every Git).
         let root_linked = committed_repository(&base, "neg-linked");
         let linked_sub = root_linked.join("sub1");
+        let linked_sub2 = root_linked.join("sub2");
         std::fs::create_dir(&linked_sub).unwrap();
+        std::fs::create_dir(&linked_sub2).unwrap();
         let wt_dir = base.join("neg-linked-wt");
         git(&root_linked, &["worktree", "add", wt_dir.to_str().unwrap()]);
         let wt_git_dir = PathBuf::from(
@@ -4565,23 +4568,43 @@ mod tests {
             .unwrap(),
         );
         let common_git_dir = root_linked.join(".git");
+        // Use an absolute worktree path so Git >= 2.56 (which still applies
+        // common `core.worktree` to linked worktrees when formatversion < -1)
+        // can chdir to it from `wt_git_dir` (`.git/worktrees/<name>`).
         std::fs::write(
             common_git_dir.join("config"),
-            "[core]\n\trepositoryformatversion = -2\n\tbare = false\n\tworktree = ../sub1\n",
+            format!(
+                "[core]\n\trepositoryformatversion = -2\n\tbare = false\n\tworktree = {}\n[extensions]\n\tworktreeConfig = true\n",
+                linked_sub.display()
+            ),
         )
         .unwrap();
-        let linked_probe = Command::new("git")
-            .env("GIT_IMPLICIT_WORK_TREE", "0")
-            .env("LC_ALL", "C")
+        std::fs::write(
+            wt_git_dir.join("config.worktree"),
+            format!("[core]\n\tworktree = {}\n", linked_sub2.display()),
+        )
+        .unwrap();
+        let by_git_linked = Command::new("git")
             .arg("-C")
-            .arg(&wt_git_dir)
-            .args(["--git-dir=.", "rev-parse", "--show-toplevel"])
+            .arg(&wt_dir)
+            .args(["rev-parse", "--show-toplevel"])
             .output()
             .unwrap();
-        let expected_linked = linked_probe
-            .status
-            .success()
-            .then(|| PathBuf::from("../sub1"));
+        assert!(
+            by_git_linked.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&by_git_linked.stderr)
+        );
+        let expected_linked =
+            if trim_line(&by_git_linked.stdout) == linked_sub.as_os_str().as_encoded_bytes() {
+                Some(linked_sub)
+            } else {
+                assert_eq!(
+                    trim_line(&by_git_linked.stdout),
+                    wt_dir.as_os_str().as_encoded_bytes()
+                );
+                None
+            };
         assert_eq!(
             work_tree_git_reads(&wt_git_dir, &common_git_dir).unwrap(),
             expected_linked
