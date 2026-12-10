@@ -23,17 +23,21 @@ def create_fixture_bundle(
     *,
     legacy_flat_manifest: bool = False,
     compiled_target: str | None = None,
+    manifest_override: dict | None = None,
 ) -> Path:
     bundle = base / "bundle"
     (bundle / "bin").mkdir(parents=True)
-    (bundle / "licenses").mkdir(parents=True)
+    (bundle / "licenses/assets").mkdir(parents=True)
     binary = bundle / "bin/gitturtle"
     binary.write_bytes(b"\x7fELFfake-binary")
     binary.chmod(0o755)
     (bundle / "README.md").write_text("# GitTurtle Linux\n", encoding="utf-8")
     (bundle / "licenses/LICENSE").write_text("MIT License\n", encoding="utf-8")
     (bundle / "licenses/THIRD_PARTY_NOTICES.md").write_text("# Notices\n", encoding="utf-8")
-    if legacy_flat_manifest:
+    (bundle / "licenses/assets/example-LICENSE").write_text("MIT\n", encoding="utf-8")
+    if manifest_override is not None:
+        manifest = manifest_override
+    elif legacy_flat_manifest:
         manifest = {"application": "GitTurtle", "version": version, "target": target}
     else:
         manifest = {
@@ -69,8 +73,27 @@ capture = Path({str(capture_dir)!r})
 (capture / "argv.txt").write_text(" ".join(args) + "\\n", encoding="utf-8")
 pkg_dir = Path(args[-2])
 out_file = Path(args[-1])
-shutil.copytree(pkg_dir, capture / "staged", dirs_exist_ok=True)
+staged = capture / "staged"
+if staged.exists():
+    shutil.rmtree(staged)
+shutil.copytree(pkg_dir, staged)
 out_file.write_bytes(b"!<arch>\\ndebian-binary   ")
+""",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+
+
+def install_fake_readelf(bin_dir: Path, glibc_versions: tuple[str, ...]) -> None:
+    lines = "\n".join(
+        f"  0x0010:   Name: GLIBC_{ver}  Flags: none  Version: 1"
+        for ver in glibc_versions
+    )
+    stub = bin_dir / "readelf"
+    stub.write_text(
+        f"""#!/usr/bin/env python3
+print("Version needs section '.gnu.version_r' contains {len(glibc_versions)} entries:")
+print({lines!r})
 """,
         encoding="utf-8",
     )
@@ -94,12 +117,18 @@ class PackageDebTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def run_deb(self, *args: str) -> subprocess.CompletedProcess[str]:
+    def run_deb(
+        self,
+        *args: str,
+        env: dict[str, str] | None = None,
+        umask: int = 0o002,
+    ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             ["bash", str(SCRIPT), *args],
-            env=self.env,
+            env=self.env if env is None else env,
             capture_output=True,
             text=True,
+            umask=umask,
             timeout=30,
         )
 
@@ -154,17 +183,15 @@ class PackageDebTests(unittest.TestCase):
                 for hook in ("postinst", "postrm"):
                     mode = stat.S_IMODE((staged / "DEBIAN" / hook).stat().st_mode)
                     self.assertEqual(mode, 0o755, hook)
-                for pkg_dir in (
-                    "usr/bin",
-                    "usr/share/applications",
-                    "usr/share/metainfo",
-                    "usr/share/doc/gitturtle/licenses",
-                    "usr/share/icons/hicolor/512x512/apps",
-                ):
-                    dir_mode = stat.S_IMODE((staged / pkg_dir).stat().st_mode)
-                    self.assertEqual(dir_mode, 0o755, pkg_dir)
+                # Every staged directory (including root, DEBIAN, and nested license
+                # subdirs) must be 0755 even when invoked under UPG umask 0002.
+                self.assertEqual(stat.S_IMODE(staged.stat().st_mode), 0o755, "pkg root")
+                for dirpath, _, _ in os.walk(staged):
+                    rel = Path(dirpath).relative_to(staged)
+                    self.assertEqual(stat.S_IMODE(Path(dirpath).stat().st_mode), 0o755, str(rel))
                 self.assertTrue((staged / "usr/share/doc/gitturtle/copyright").is_file())
                 self.assertTrue((staged / "usr/share/doc/gitturtle/licenses/THIRD_PARTY_NOTICES.md").is_file())
+                self.assertTrue((staged / "usr/share/doc/gitturtle/licenses/assets/example-LICENSE").is_file())
                 for size in ICON_SIZES:
                     self.assertTrue(
                         (staged / f"usr/share/icons/hicolor/{size}x{size}/apps/{APP_ID}.png").is_file()
@@ -192,6 +219,72 @@ class PackageDebTests(unittest.TestCase):
         result = self.run_deb("--bundle", str(mismatched))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("target mismatch", result.stderr)
+
+        version_mismatch = create_fixture_bundle(
+            self.root / "ver-mismatch",
+            manifest_override={
+                "format": 2,
+                "version": "0.1.3",
+                "target": "x86_64-unknown-linux-gnu",
+                "compiled_identity": {
+                    "version": "0.1.4",
+                    "target": "x86_64-unknown-linux-gnu",
+                },
+            },
+        )
+        result = self.run_deb("--bundle", str(version_mismatch))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("version mismatch", result.stderr)
+
+        non_string_version = create_fixture_bundle(
+            self.root / "non-str-ver",
+            manifest_override={
+                "format": 2,
+                "target": "x86_64-unknown-linux-gnu",
+                "compiled_identity": {
+                    "version": 1,
+                    "target": "x86_64-unknown-linux-gnu",
+                },
+            },
+        )
+        result = self.run_deb("--bundle", str(non_string_version))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("must be a string", result.stderr)
+
+        missing_compiled = create_fixture_bundle(
+            self.root / "fmt2-missing-ci",
+            manifest_override={
+                "format": 2,
+                "version": "0.1.4",
+                "target": "x86_64-unknown-linux-gnu",
+            },
+        )
+        result = self.run_deb("--bundle", str(missing_compiled))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("compiled_identity", result.stderr)
+
+    def test_detects_higher_glibc_symbol_version_while_keeping_2_39_floor(self):
+        for label, versions, expected in [
+            ("newer-2.43", ("2.2.5", "2.4", "2.39", "2.43"), "libc6 (>= 2.43)"),
+            ("older-2.38-floored", ("2.2.5", "2.34", "2.38"), "libc6 (>= 2.39)"),
+        ]:
+            with self.subTest(label=label):
+                sub = self.root / label
+                sub.mkdir()
+                extra_bin = sub / "bin"
+                extra_bin.mkdir()
+                install_fake_readelf(extra_bin, versions)
+                env = {
+                    **self.env,
+                    "PATH": f"{extra_bin}{os.pathsep}{self.env['PATH']}",
+                }
+                bundle = create_fixture_bundle(sub, target="x86_64-unknown-linux-gnu", version="0.1.4")
+                out = sub / "out.deb"
+                result = self.run_deb("--bundle", str(bundle), "--output", str(out), env=env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                control = (self.capture / "staged/DEBIAN/control").read_text(encoding="utf-8")
+                depends_line = next(line for line in control.splitlines() if line.startswith("Depends:"))
+                self.assertIn(expected, depends_line)
 
     def test_accepts_legacy_flat_build_info_fallback(self):
         bundle = create_fixture_bundle(
