@@ -144,15 +144,19 @@ print(arch_map[target])
 print(libc_min)
 PY
 )"
-mapfile -t meta_lines <<< "$meta_out"
-if [[ ${#meta_lines[@]} -ne 3 ]]; then
-  echo "Failed to parse version, architecture, and libc floor from build-info.json." >&2
-  exit 1
-fi
-version="${meta_lines[0]}"
-deb_arch="${meta_lines[1]}"
-libc_min="${meta_lines[2]}"
-if [[ -z "$version" || -z "$deb_arch" || -z "$libc_min" ]]; then
+version=""
+deb_arch=""
+libc_min=""
+extra_meta=0
+{
+  IFS= read -r version || true
+  IFS= read -r deb_arch || true
+  IFS= read -r libc_min || true
+  if IFS= read -r _; then
+    extra_meta=1
+  fi
+} <<< "$meta_out"
+if [[ -z "$version" || -z "$deb_arch" || -z "$libc_min" || "$extra_meta" -ne 0 ]]; then
   echo "Failed to parse version, architecture, and libc floor from build-info.json." >&2
   exit 1
 fi
