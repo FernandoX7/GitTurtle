@@ -200,7 +200,7 @@ Modern, memory-safe Rust from top to bottom — with core library versions verif
 
 ### Download for macOS (Apple Silicon)
 
-**GitTurtle `v0.1.4`** (macOS 12+, Apple Silicon) is published via the official [Homebrew tap](https://github.com/FernandoX7/homebrew-tap) and on [GitHub Releases](https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.4) — Developer ID–signed and dual-notarized by Apple (`CloakShell LLC`, Team ID `MPVXFK9R85`), with a CycloneDX 1.5 SBOM, Sigstore SLSA build provenance, and signed Sparkle in-app updates:
+**GitTurtle `v0.1.5`** (macOS 12+, Apple Silicon) is published via the official [Homebrew tap](https://github.com/FernandoX7/homebrew-tap) and on [GitHub Releases](https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.5) — Developer ID–signed and dual-notarized by Apple (`CloakShell LLC`, Team ID `MPVXFK9R85`), with a CycloneDX 1.5 SBOM, Sigstore SLSA build provenance, and signed Sparkle in-app updates:
 
 ```sh
 brew install --cask fernandox7/tap/gitturtle
@@ -208,19 +208,26 @@ brew install --cask fernandox7/tap/gitturtle
 
 Or download directly:
 
-- **[Download `.dmg` installer](https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.4/GitTurtle-0.1.4-aarch64-apple-darwin-cb04839e3fba-notarized.dmg)** (drag **GitTurtle.app** to **Applications**)
-- **[Download `.zip` archive](https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.4/GitTurtle-0.1.4-aarch64-apple-darwin-cb04839e3fba-notarized.zip)** · **[`SHA256SUMS`](https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.4/SHA256SUMS)** · **[Homebrew cask notes](packaging/homebrew/README.md)**
+- **[Download `.dmg` installer](https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.5/GitTurtle-0.1.5-aarch64-apple-darwin-3e5c0be49198-notarized.dmg)** (drag **GitTurtle.app** to **Applications**)
+- **[Download `.zip` archive](https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.5/GitTurtle-0.1.5-aarch64-apple-darwin-3e5c0be49198-notarized.zip)** · **[`SHA256SUMS`](https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.5/SHA256SUMS)** · **[Homebrew cask notes](packaging/homebrew/README.md)**
 
 Verify the downloaded installer before opening it:
 
 ```sh
-shasum -a 256 GitTurtle-0.1.4-aarch64-apple-darwin-cb04839e3fba-notarized.dmg
-gh attestation verify GitTurtle-0.1.4-aarch64-apple-darwin-cb04839e3fba-notarized.dmg -R FernandoX7/GitTurtle
+shasum -a 256 GitTurtle-0.1.5-aarch64-apple-darwin-3e5c0be49198-notarized.dmg
+gh attestation verify GitTurtle-0.1.5-aarch64-apple-darwin-3e5c0be49198-notarized.dmg -R FernandoX7/GitTurtle
 ```
+
+### Download for Linux (`x86_64` & `aarch64`)
+
+**GitTurtle `v0.1.5`** ships on [GitHub Releases](https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.5) as direct Debian/Ubuntu `.deb` packages (`amd64` / `arm64`) and minisign-signed `.tar.gz` user-local bundles with built-in signed in-app auto-updates:
+
+- **Ubuntu 24.04+ / Pop!_OS / Debian:** **[`.deb` (`amd64`)](https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.5/GitTurtle-0.1.5-3e5c0be49198-linux-amd64.deb)** · **[`.deb` (`arm64`)](https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.5/GitTurtle-0.1.5-3e5c0be49198-linux-arm64.deb)** — install with `sudo apt install ./GitTurtle-0.1.5-3e5c0be49198-linux-amd64.deb`
+- **Arch / Omarchy / user-local Linux (with in-app updates):** **[`.tar.gz` (`x86_64`)](https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.5/GitTurtle-0.1.5-3e5c0be49198-linux-x86_64-release.tar.gz)** · **[`.tar.gz` (`aarch64`)](https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.5/GitTurtle-0.1.5-3e5c0be49198-linux-aarch64-release.tar.gz)** — extract and run `python3 GitTurtle-0.1.5-3e5c0be49198-linux-$(uname -m)-release/install.py`
 
 ### Build from source (macOS & Linux)
 
-Public Linux binaries and AUR publication follow separately after Linux updater verification. To build locally on macOS or Linux, you need Git and [Rust via rustup](https://rustup.rs/) (`rust-toolchain.toml` selects **Rust 1.100.0** automatically):
+Dedicated AUR (`gitturtle-bin`) and Flathub listings are prepared in-repo and follow separately. To build locally on macOS or Linux, you need Git and [Rust via rustup](https://rustup.rs/) (`rust-toolchain.toml` selects **Rust 1.100.0** automatically):
 
 ```sh
 git clone https://github.com/FernandoX7/GitTurtle.git
@@ -263,14 +270,13 @@ See the [macOS guide](docs/user-guide.md#package-locally-on-macos) and [Linux gu
 
 | Platform | Status |
 | --- | --- |
-| **macOS · Apple Silicon** | First-class target. Official `v0.1.4` Developer ID–signed, dual-notarized `.dmg`/`.zip` published on [GitHub Releases](https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.4) and [Homebrew Cask](https://github.com/FernandoX7/homebrew-tap) (`brew install --cask fernandox7/tap/gitturtle`) with SLSA provenance and signed Sparkle updates ([Dec 9 check](docs/validation/2026-12.md#december-9-public-macos-v014-release)); built, tested (macOS 15) and packaged (macOS 26) on CI for every product change. |
-| **Linux · Arch & Omarchy (x86-64)** | Supported & verified natively on Omarchy 4.0 and 4.5 ([Nov 17 check](docs/validation/2026-11.md#november-17-the-ci-built-x86-64-archive-passes-the-omarchy-check-on-an-x86-64-omarchy-45-laptop)); tested on Arch CI. |
-| **Linux · Omarchy on Apple Silicon (AArch64)** | Daily Linux dev host (M2 Pro, Wayland + Asahi Vulkan). Verified natively across workflows, live GitHub PR creation ([Nov 16](docs/validation/2026-11.md#november-16-a-live-github-sign-in-writes-no-token-and-the-app-creates-a-pull-request-end-to-end)) and the [Nov 23 UI refresh](docs/validation/2026-11.md#november-23-the-readmes-and-websites-screenshots-are-refreshed-on-omarchy-45). |
-| **Linux · Ubuntu 24.04 (x86-64)** | Reference Linux CI target (built, tested, packaged & install-verified on every product change); physical Ubuntu GNOME desktop pass pending. |
+| **macOS · Apple Silicon** | First-class target. Official `v0.1.5` Developer ID–signed, dual-notarized `.dmg`/`.zip` published on [GitHub Releases](https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.5) and [Homebrew Cask](https://github.com/FernandoX7/homebrew-tap) (`brew install --cask fernandox7/tap/gitturtle`) with SLSA provenance and signed Sparkle updates ([Dec 10 record](docs/validation/2026-12.md#december-10-unified-macos--linux-v015-release-homebrew-tap-update-cloudflare-pages-deploy-and-live-pop_os-2604-smoke)); built, tested (macOS 15) and packaged (macOS 26) on CI for every product change. |
+| **Linux · Pop!_OS 26.04 & Ubuntu 24.04 (`x86_64` & `aarch64`)** | Official `v0.1.5` direct `.deb` (`amd64`/`arm64`) and minisign-signed `.tar.gz` (with in-app updates) published on [GitHub Releases](https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.5) with SLSA provenance; natively verified on Pop!_OS 26.04 COSMIC Wayland ([Dec 9–10 checks](docs/validation/2026-12.md)) and built/tested/packaged on Ubuntu 24.04 CI (physical Ubuntu 24.04 GNOME desktop pass pending). |
+| **Linux · Arch & Omarchy (`x86_64` & `aarch64`)** | Official `v0.1.5` minisign-signed `.tar.gz` user-local bundles with in-app updates published on [GitHub Releases](https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.5); natively verified on Omarchy 4.5 x86-64 and Apple Silicon AArch64 ([Nov 16–23 checks](docs/validation/2026-11.md#november-23-the-readmes-and-websites-screenshots-are-refreshed-on-omarchy-45)) and tested on Arch CI; AUR `gitturtle-bin` follows next. |
 
 Full build logs and honest caveats live in [validation](docs/validation.md), [current limits](docs/user-guide.md#current-limits), and [Linux limits](docs/linux.md#platform-limits).
 
-**Good to know today:** Apple Silicon macOS ships as a signed, Apple-notarized public release (`v0.1.4`) via [Homebrew Cask](packaging/homebrew/README.md) and GitHub Releases; Linux currently builds from source (with 7-day Linux [CI test artifacts](docs/ci-artifacts.md#find-and-verify-a-download) and in-repo [`packaging/aur`](packaging/aur/README.md)/`.deb`/Flatpak recipes) pending Linux updater verification and Linux release publication. HEIC and full Quick Look require macOS; Linux Wayland/X11 IME and AT-SPI accessibility parity is covered by automated checks with live Orca/`fcitx5`/`IBus` desktop sessions still pending; and live VoiceOver speech synthesis, clean-Mac download checks, and physical Ubuntu GNOME desktop passes remain open.
+**Good to know today:** Both Apple Silicon macOS and Linux (`x86_64` & `aarch64`) ship as official `v0.1.5` public releases on [GitHub Releases](https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.5) with SLSA build provenance and signed in-app update feeds on `gitturtle.com`; dedicated AUR (`packaging/aur`) and Flathub (`packaging/flatpak`) store submissions follow next. HEIC and full Quick Look require macOS; live VoiceOver / Orca speech synthesis, multi-character CJK IME sessions, physical macOS `v0.1.5` `brew audit` / Sparkle upgrade, clean-Mac offline checks, and physical Ubuntu 24.04 GNOME desktop passes remain separate checks.
 
 ---
 

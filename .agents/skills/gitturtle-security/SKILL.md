@@ -16,7 +16,7 @@ Read [docs/development/security-review.md](../../../docs/development/security-re
 5. **Deleted-guard audit:** Whenever refactoring a guard or policy check, enumerate every security property of the removed lines (e.g., X11 held-key wait, cross-page withholding, canonicalization, lock flags) to confirm zero regressions.
 6. **CI & supply chain:** Pin third-party GitHub Actions to full 40-char commit SHAs, verify downloaded CI binaries by SHA-256, run `cargo deny --locked check`, and keep PR artifacts separated from trusted `main` release builds.
 
-## Auto-update security invariants (Phase 5: macOS `v0.1.4` published; Linux Slice 5 rehearsal pending)
+## Auto-update security invariants (Phase 5: unified macOS + Linux `v0.1.5` published)
 
 The repository owner authorized a narrow passive-network amendment in `AGENTS.md` on 2026-12-05 permitting **only** explicitly consented in-app update-feed checks (`gitturtle.com/updates/`) and optional default-OFF silent install-on-quit payload downloads from allowlisted GitHub Releases hosts. Git passive reads, watchers, focus refresh, GitHub collaboration, and all other network actions remain strictly explicit. All Phase 5 updater code must follow [docs/updater.md](../../../docs/updater.md), [ADR 0005](../../../docs/decisions/0005-in-app-auto-updater.md), and all five invariants in [security-review.md](../../../docs/development/security-review.md#auto-update-security-invariants):
 1. Explicit user consent before any background check (24 h interval once consented; silent install-on-quit optional, default OFF; `SUEnableSystemProfiling = false`; further widening requires owner authorization).

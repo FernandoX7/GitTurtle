@@ -2,13 +2,12 @@
 
 ## Tagged release workflow
 
-**Status: live for Apple Silicon macOS (`v0.1.4`, run `48351547209`); Linux release next.**
+**Status: live for Apple Silicon macOS and Linux (`v0.1.5`, run `48607241832`).**
 Protected GitHub environments (`gitturtle-macos-signing`, `gitturtle-sparkle-signing`,
 `gitturtle-linux-signing`, and `gitturtle-release`) and active `v*` tag protection
 are configured; the coordinator's [C4 checkpoint](development/commit-inspector-and-ci.md#c4--release-rehearsal-and-macos-distribution)
-is completed for Apple Silicon macOS ([December 2026 validation log](validation/2026-12.md)),
-while Linux public release publication follows separately after Linux updater
-verification. Complete C0 license notices are mandatory for every public binary,
+is completed for both Apple Silicon macOS and Linux (`x86_64` & `aarch64`) ([December 2026 validation log](validation/2026-12.md)).
+Complete C0 license notices are mandatory for every public binary,
 including temporary Actions artifacts.
 
 [`release.yml`](../.github/workflows/release.yml) is an explicitly dispatched
@@ -232,15 +231,16 @@ new complete reviewed run. Build timestamps/signing may change asset bytes, so a
 fresh run never establishes an identical publication retry merely by sharing a
 version number.
 
-### Public macOS `v0.1.4` release record & Linux launch runbook
+### Public release records (`v0.1.5` unified macOS + Linux; `v0.1.4` initial macOS)
 
-**macOS release completed (2026-12-09):** Protected GitHub environment `gitturtle-release` (`id: 29965987291`, `main`-only, reviewer `FernandoX7`) and active tag protection ruleset `Release tag protection (v*)` (`id: 29002577`, deletion and non-fast-forward disabled) are live alongside `gitturtle-macos-signing` (`id: 29639935458`), `gitturtle-sparkle-signing` (`id: 29782073804`), and `gitturtle-linux-signing` (`id: 29782135088`). GitTurtle **`v0.1.4`** (`cb04839e3fbaa546908393b24fbdde118a3662f2`, `tag_object: 4ee03ee1bc7f77f933698976fc798e465163f439`, `build_number: 5`, `Quality` run `48335013795`) was built, Developer ID signed, dual-notarized, Sparkle EdDSA signed, assembled, published to [GitHub Releases](https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.4), published in the official Homebrew Cask tap [`FernandoX7/homebrew-tap`](https://github.com/FernandoX7/homebrew-tap) (`brew install --cask fernandox7/tap/gitturtle`, commit `683ccd2`), and attested with Sigstore SLSA v1 provenance via `release.yml` run `48351547209` (`approval_sha256: 776a5d2dd19b292290119981c0aab871c5b04f64da83e124e7182675ae99999d`; assembly manifest `6bb3eb4cb0c9bccb6ddab2cb3a1edf02fc5c57024ffb3e414ac021173c81aa98`). Pre-launch annotated tags `v0.1.0`–`v0.1.3` remain immutable and unpublished (zero GitHub Releases) from hosted CI hardening passes (PRs `#272`–`#276`). All activation variables (`GITTURTLE_*_CONTEXT`) were cleared immediately after each gate. Full verification evidence (notary IDs, `SHA256SUMS`, SLSA verification, quarantined Gatekeeper, Sparkle feed, and end-to-end Homebrew Cask checks) is recorded in [docs/validation/2026-12.md](validation/2026-12.md).
+**Unified macOS + Linux release completed (2026-12-10):** GitTurtle **`v0.1.5`** (`3e5c0be4919864a9fa2f954968258ae2be8a0ec0`, `tag_object: 2ab4b0eed53beb2a35b971234e82733a5fb08896`, `build_number: 6`, `Quality` run `48600081447` `21/21` green, `Dependency advisories` `48600081196` green) was built natively across `macos-26`, `ubuntu-24.04`, and `ubuntu-24.04-arm`, Developer ID signed and dual-notarized (`7c36639d` / `1c4c7b88` `Accepted`), Sparkle EdDSA signed (`appcast.xml` + `0.1.5.html`), minisign Ed25519 signed (`linux.json{,.minisig}` + both `.tar.gz.minisig`, `keynum da17183000419891`), assembled (`release-manifest.json` `7576077c...`), published to [GitHub Releases (`Latest`, `id: 477101250`, `31` assets)](https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.5), and attested with `29/29` Sigstore SLSA v1 provenance attestations via `release.yml` run [`48607241832`](https://github.com/FernandoX7/GitTurtle/actions/runs/48607241832) (`approval_sha256: 6cc6388421bc18b6b6cb526758eaa015920ffee089ec38f8c69cb4797ea91fb0`). [`FernandoX7/homebrew-tap`](https://github.com/FernandoX7/homebrew-tap) updated to `0.1.5` (`ac26e482`), `https://gitturtle.com` deployed live signed macOS + Linux update feeds and Linux `.deb`/`.tar.gz` download guides (`71a62d8b-d900-47e5-baf5-347d709fd44d`, source `a06110b0`), and live post-publish Pop!_OS 26.04 COSMIC Wayland smoke verified both the `.tar.gz` live updater check and `.deb` Tier-5 `dpkg` deference ([docs/validation/2026-12.md](validation/2026-12.md)). All activation variables (`GITTURTLE_*_CONTEXT`) were cleared immediately after each gate (`[]`).
 
-**Remaining Linux release actions (owner-driven):**
+**Initial macOS release (2026-12-09):** Protected GitHub environment `gitturtle-release` (`id: 29965987291`, `main`-only, reviewer `FernandoX7`) and active tag protection ruleset `Release tag protection (v*)` (`id: 29002577`, deletion and non-fast-forward disabled) went live alongside `gitturtle-macos-signing` (`id: 29639935458`), `gitturtle-sparkle-signing` (`id: 29782073804`), and `gitturtle-linux-signing` (`id: 29782135088`), shipping Apple Silicon macOS **`v0.1.4`** (`cb04839e3fbaa546908393b24fbdde118a3662f2`, `tag_object: 4ee03ee1bc7f77f933698976fc798e465163f439`, `build_number: 5`, `Quality` `48335013795`, `release.yml` `48351547209`, `approval_sha256: 776a5d2d...`). Pre-launch annotated tags `v0.1.0`–`v0.1.3` remain immutable and unpublished (zero GitHub Releases) from hosted CI hardening passes (PRs `#272`–`#276`).
 
-1. **Phase 5 Slice 5 — Linux live updater rehearsal:** Complete disposable-key minisign upgrade (`~/.local/bin/gitturtle` swap, `single_instance` relaunch, rollback, dual-key rotation, and AUR/`.deb`/Flatpak package-manager deference) and physical Ubuntu 24.04 GNOME desktop checks listed in [STATE.md](development/STATE.md).
-2. **Tag, assemble, and publish Linux release:** Cut the next immutable `v*` tag on a green `main` `Quality` run, run `release.yml` with `linux` (or `linux,macos`) and `sign_updates: true`, verify `linux.json` + `linux.json.minisig` + `.tar.gz.minisig` + SBOM + install/rollback locally, and approve `gitturtle-release`.
-3. **AUR & website Linux update:** Populate `packaging/aur/gitturtle-bin/{PKGBUILD,.SRCINFO}` deterministically from the live release's verified `SHA256SUMS` via [`scripts/release/update-aur-package.py`](../scripts/release/update-aur-package.py) (`--version`, `--commit`, `--checksums`, optional `--pkgrel`, and `--check`), validate with `packaging/aur/test-local.sh`, push to AUR, deploy `website/public/updates/linux.json{,.minisig}`, and update the Linux website install/release guides via `website/build_guides.py`, `website/check.py --write-sitemap`, `website/visual_qa.py`, Wrangler Direct Upload, and `website/smoke.py`.
+**Remaining Linux distribution store submissions (owner-driven):**
+
+1. **AUR (`gitturtle-bin`):** Populate `packaging/aur/gitturtle-bin/{PKGBUILD,.SRCINFO}` deterministically from `v0.1.5`'s verified `SHA256SUMS` via [`scripts/release/update-aur-package.py`](../scripts/release/update-aur-package.py), validate with `packaging/aur/test-local.sh` on Arch/Omarchy, publish to AUR, and update the Arch/Omarchy website guide.
+2. **Flathub (`com.gitturtle.GitTurtle`):** Once upstream Flathub `org.freedesktop.Sdk.Extension.rust-stable//26.08` provides Rust `>= 1.100.0`, pin `tag: v0.1.5` and `commit: '3e5c0be4919864a9fa2f954968258ae2be8a0ec0'` in `packaging/flatpak/com.gitturtle.GitTurtle.yml`, test `x86_64`/`aarch64`, and submit to Flathub.
 
 ### Release contents and signing provenance
 
@@ -356,9 +356,8 @@ commands. They cover exact-source checks, selected platforms, complete notices,
 unsafe paths, digest failures, changed certificates, final signing transforms,
 collisions and uncertain publication. Local fixture tests do not by themselves
 establish hosted workflow success, downloadable assets, Apple notarization, or
-native launch; hosted Apple Silicon macOS C4 evidence is recorded separately in
-[docs/validation/2026-12.md](validation/2026-12.md), while hosted Linux release
-publication remains pending.
+native launch; hosted Apple Silicon macOS and Linux C4 evidence is recorded separately in
+[docs/validation/2026-12.md](validation/2026-12.md).
 
 
 ## macOS Developer ID signing component
