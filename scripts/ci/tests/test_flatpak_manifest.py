@@ -19,6 +19,7 @@ FLATPAK_DIR = ROOT / "packaging/flatpak"
 MANIFEST = FLATPAK_DIR / "com.gitturtle.GitTurtle.yml"
 METAINFO = FLATPAK_DIR / "com.gitturtle.GitTurtle.metainfo.xml"
 CARGO_SOURCES = FLATPAK_DIR / "cargo-sources.json"
+FLATHUB_JSON = FLATPAK_DIR / "flathub.json"
 GENERATOR = ROOT / "scripts/release/generate-flatpak-cargo-sources.py"
 APP_ID = "com.gitturtle.GitTurtle"
 HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
@@ -138,6 +139,15 @@ class FlatpakManifestTests(unittest.TestCase):
         commit_match = re.search(r"commit: '([0-9a-f]+)'", text)
         self.assertIsNotNone(commit_match, "gitturtle git source must quote a 40-hex commit")
         self.assertRegex(commit_match.group(1), COMMIT40_RE)
+        self.assertNotEqual(
+            commit_match.group(1),
+            "0" * 40,
+            "gitturtle git source commit must be pinned to a real release commit",
+        )
+
+    def test_flathub_json_pins_supported_arches(self):
+        cfg = json.loads(FLATHUB_JSON.read_text(encoding="utf-8"))
+        self.assertEqual(cfg, {"only-arches": ["x86_64", "aarch64"]})
 
     def test_metainfo_xml_satisfies_flathub_metadata_requirements(self):
         tree = ET.parse(METAINFO)

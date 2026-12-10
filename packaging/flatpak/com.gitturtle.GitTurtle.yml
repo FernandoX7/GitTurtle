@@ -1,9 +1,9 @@
 # Flathub offline source-build Flatpak manifest for GitTurtle.
 #
-# Not submitted to Flathub yet: pin `tag` and `commit` (and refresh
-# `cargo-sources.json` via scripts/release/generate-flatpak-cargo-sources.py)
-# once v0.1.5 is tagged and org.freedesktop.Sdk.Extension.rust-stable//26.08
-# provides Rust >= 1.100.0 on Flathub. See packaging/flatpak/README.md.
+# Pinned to immutable release tag v0.1.5 (commit 3e5c0be4919864a9fa2f954968258ae2be8a0ec0).
+# Refresh `cargo-sources.json` via scripts/release/generate-flatpak-cargo-sources.py
+# whenever Cargo.lock changes. Requires org.freedesktop.Sdk.Extension.rust-stable//26.08
+# providing Rust >= 1.100.0. See packaging/flatpak/README.md.
 app-id: com.gitturtle.GitTurtle
 runtime: org.freedesktop.Platform
 runtime-version: '26.08'
@@ -88,5 +88,5 @@ modules:
       - type: git
         url: https://github.com/FernandoX7/GitTurtle.git
         tag: v0.1.5
-        commit: '0000000000000000000000000000000000000000'
+        commit: '3e5c0be4919864a9fa2f954968258ae2be8a0ec0'
       - cargo-sources.json
