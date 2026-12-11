@@ -1,11 +1,55 @@
-// Progressive enhancement: all screenshots and captions remain available without JS.
-// This is a manual walkthrough, with no autoplay, tracking, or network requests.
-for (const walkthrough of document.querySelectorAll('[data-walkthrough]')) {
-  const tablist = walkthrough.querySelector('.tour-tabs');
+// Progressive enhancement: all install commands, screenshots, and captions remain
+// readable and selectable without JS. Zero tracking, autoplay, or network requests.
+(() => {
+'use strict';
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const canCopy = window.isSecureContext && typeof navigator.clipboard?.writeText === 'function';
+
+function createCopyIcon(kind) {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('width', '14');
+  svg.setAttribute('height', '14');
+  svg.setAttribute('aria-hidden', 'true');
+  if (kind === 'check') {
+    const path = document.createElementNS(SVG_NS, 'path');
+    path.setAttribute('d', 'M5 13l4 4L19 7');
+    svg.append(path);
+  } else {
+    const rect = document.createElementNS(SVG_NS, 'rect');
+    rect.setAttribute('x', '9');
+    rect.setAttribute('y', '9');
+    rect.setAttribute('width', '11');
+    rect.setAttribute('height', '11');
+    rect.setAttribute('rx', '2');
+    const path = document.createElementNS(SVG_NS, 'path');
+    path.setAttribute('d', 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1');
+    svg.append(rect, path);
+  }
+  return svg;
+}
+
+function detectOsPanel() {
+  const ua = (navigator.userAgent || '').toLowerCase();
+  const platform = (navigator.userAgentData?.platform || navigator.platform || '').toLowerCase();
+  if (/\b(arch(?:linux)?|omarchy|manjaro|endeavouros|cachyos)\b/.test(ua)) return 'panel-os-arch';
+  if (/\b(ubuntu|debian|pop(?:!_|-|_)?os)\b/.test(ua)) return 'panel-os-ubuntu';
+  if ((platform.includes('linux') || ua.includes('linux')) && !ua.includes('android')) return 'panel-os-ubuntu';
+  return 'panel-os-macos';
+}
+
+function initTablist(root, tablistSelector, defaultPanelId = null, onSelect = null) {
+  const tablist = root.querySelector(tablistSelector);
+  if (!tablist) return;
   const tabs = [...tablist.querySelectorAll('button[data-panel]')];
   const panels = tabs.map(tab => document.getElementById(tab.dataset.panel));
-  if (panels.some(panel => !panel)) continue;
+  if (!tabs.length || panels.some(panel => !panel)) return;
+
   tablist.setAttribute('role', 'tablist');
+  if (tablist.dataset.tablistLabel) {
+    tablist.setAttribute('aria-label', tablist.dataset.tablistLabel);
+  }
   tabs.forEach((tab, index) => {
     tab.setAttribute('role', 'tab');
     tab.setAttribute('aria-controls', panels[index].id);
@@ -13,6 +57,7 @@ for (const walkthrough of document.querySelectorAll('[data-walkthrough]')) {
     panels[index].setAttribute('aria-labelledby', tab.id);
     panels[index].tabIndex = 0;
   });
+
   function select(index, focus = false) {
     tabs.forEach((tab, current) => {
       const selected = current === index;
@@ -21,7 +66,9 @@ for (const walkthrough of document.querySelectorAll('[data-walkthrough]')) {
       panels[current].hidden = !selected;
     });
     if (focus) tabs[index].focus();
+    if (onSelect) onSelect(panels[index]);
   }
+
   tabs.forEach((tab, index) => {
     tab.addEventListener('click', () => select(index));
     tab.addEventListener('keydown', event => {
@@ -36,14 +83,160 @@ for (const walkthrough of document.querySelectorAll('[data-walkthrough]')) {
       }
     });
   });
-  walkthrough.dataset.enhanced = 'true';
-  function selectLinkedPanel() {
+
+  root.dataset.enhanced = 'true';
+
+  function selectLinkedPanel(scroll = false) {
     const index = panels.findIndex(panel => '#' + panel.id === location.hash);
-    if (index >= 0) select(index);
+    if (index >= 0) {
+      select(index);
+      if (scroll) panels[index].scrollIntoView({ block: 'start' });
+    }
   }
-  select(0);
-  selectLinkedPanel();
-  window.addEventListener('hashchange', selectLinkedPanel);
+
+  const initialIndex = defaultPanelId
+    ? Math.max(0, panels.findIndex(panel => panel.id === defaultPanelId))
+    : 0;
+  select(initialIndex);
+  selectLinkedPanel(false);
+  window.addEventListener('hashchange', () => selectLinkedPanel(true));
+}
+
+for (const dock of document.querySelectorAll('[data-install-dock]')) {
+  const scrollUpdaters = [];
+  for (const wrap of dock.querySelectorAll('[data-scroll-cue]')) {
+    const pre = wrap.querySelector('.dock-pre-multi');
+    if (!pre) continue;
+    function updateScrollCue() {
+      if (pre.clientHeight === 0) return;
+      const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 2;
+      wrap.classList.toggle('is-at-bottom', atBottom);
+    }
+    pre.addEventListener('scroll', updateScrollCue, { passive: true });
+    scrollUpdaters.push(updateScrollCue);
+  }
+  const updateAllScrollCues = () => scrollUpdaters.forEach(fn => fn());
+
+  initTablist(dock, '.dock-tabs', detectOsPanel(), updateAllScrollCues);
+  if (scrollUpdaters.length) {
+    window.addEventListener('resize', updateAllScrollCues, { passive: true });
+    document.fonts?.ready?.then(updateAllScrollCues);
+  }
+
+  for (const expandBtn of dock.querySelectorAll('button[data-expand-target]')) {
+    const pre = document.getElementById(expandBtn.dataset.expandTarget);
+    const cmd = expandBtn.closest('.dock-cmd-multi');
+    if (!pre || !cmd) {
+      expandBtn.hidden = true;
+      continue;
+    }
+    const hintText = cmd.querySelector('[data-scroll-hint-text]');
+    const lineCount = pre.textContent.replace(/\n$/, '').split('\n').length;
+    const defaultHint = canCopy
+      ? (hintText ? hintText.textContent : `${lineCount} lines · scroll or copy`)
+      : `${lineCount} lines · scroll to read`;
+    if (hintText && !canCopy) hintText.textContent = defaultHint;
+    const defaultLabel = expandBtn.textContent.trim() || 'Show all';
+    const defaultAria = expandBtn.getAttribute('aria-label') || defaultLabel;
+
+    expandBtn.addEventListener('click', () => {
+      const expanded = !cmd.classList.contains('is-expanded');
+      cmd.classList.toggle('is-expanded', expanded);
+      expandBtn.setAttribute('aria-expanded', String(expanded));
+      expandBtn.textContent = expanded ? 'Show less' : defaultLabel;
+      expandBtn.setAttribute('aria-label', expanded ? 'Show less' : defaultAria);
+      if (hintText) {
+        hintText.textContent = expanded ? `All ${lineCount} lines shown` : defaultHint;
+      }
+      if (!expanded) pre.scrollTop = 0;
+      updateAllScrollCues();
+    });
+  }
+
+  for (const button of dock.querySelectorAll('button[data-copy-target]')) {
+    if (!canCopy) {
+      button.hidden = true;
+      continue;
+    }
+    const target = document.getElementById(button.dataset.copyTarget);
+    if (!target) {
+      button.hidden = true;
+      continue;
+    }
+    const textEl = button.querySelector('.dock-copy-text');
+    const statusEl = button.parentElement?.querySelector('[data-copy-status]') || null;
+    const defaultLabel = (button.dataset.copyLabel || textEl?.textContent || 'Copy').trim();
+    const defaultAria = button.getAttribute('aria-label') || defaultLabel;
+    let resetTimer = null;
+    let statusTimer = null;
+
+    function announceStatus(message) {
+      if (!statusEl) return;
+      if (statusTimer !== null) {
+        clearTimeout(statusTimer);
+        statusTimer = null;
+      }
+      if (statusEl.textContent === message) {
+        statusEl.textContent = '';
+        statusTimer = setTimeout(() => {
+          statusTimer = null;
+          statusEl.textContent = message;
+        }, 20);
+      } else {
+        statusEl.textContent = message;
+      }
+    }
+
+    function resetButton() {
+      resetTimer = null;
+      button.classList.remove('is-copied', 'is-copy-error');
+      const currentSvg = button.querySelector('svg');
+      if (currentSvg) currentSvg.replaceWith(createCopyIcon('copy'));
+      if (textEl) textEl.textContent = defaultLabel;
+      button.setAttribute('aria-label', defaultAria);
+      if (statusEl) statusEl.textContent = '';
+    }
+
+    button.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(target.textContent.replace(/\n$/, ''));
+        if (resetTimer !== null) clearTimeout(resetTimer);
+        button.classList.remove('is-copy-error');
+        button.classList.add('is-copied');
+        const currentSvg = button.querySelector('svg');
+        if (currentSvg) currentSvg.replaceWith(createCopyIcon('check'));
+        if (textEl) textEl.textContent = 'Copied';
+        button.setAttribute('aria-label', 'Copied to clipboard');
+        announceStatus('Copied to clipboard.');
+        resetTimer = setTimeout(resetButton, 2000);
+      } catch {
+        if (resetTimer !== null) clearTimeout(resetTimer);
+        button.classList.remove('is-copied');
+        button.classList.add('is-copy-error');
+        const currentSvg = button.querySelector('svg');
+        if (currentSvg) currentSvg.replaceWith(createCopyIcon('copy'));
+        if (textEl) textEl.textContent = 'Select to copy';
+        button.setAttribute('aria-label', 'Select to copy — clipboard unavailable; command selected');
+        try {
+          const range = document.createRange();
+          range.selectNodeContents(target);
+          const selection = window.getSelection();
+          if (selection) {
+            selection.removeAllRanges();
+            selection.addRange(range);
+          }
+        } catch {
+          // Ignore selection errors on restricted environments.
+        }
+        announceStatus('Clipboard unavailable. Command selected; copy it manually.');
+        resetTimer = setTimeout(resetButton, 2500);
+      }
+    });
+  }
+}
+
+for (const walkthrough of document.querySelectorAll('[data-walkthrough]')) {
+  initTablist(walkthrough, '.tour-tabs');
 }
 
 // Keep the original image URL available to browsers without modal dialogs and to
@@ -149,3 +342,4 @@ if (screenshotLinks.length && typeof window.HTMLDialogElement?.prototype.showMod
     scale.hidden = true;
   });
 }
+})();

@@ -651,7 +651,7 @@ def run_browser_qa(
                                         page.add_script_tag(content=axe_source)
                                         axe_result = page.evaluate(
                                             "async () => await axe.run(document, "
-                                            "{ runOnly: ['wcag2a', 'wcag2aa', 'wcag21aa'] })"
+                                            "{ runOnly: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] })"
                                         )
                                         for violation in axe_result.get("violations", []):
                                             impact = violation.get("impact") or "unknown"

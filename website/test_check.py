@@ -225,6 +225,21 @@ class PageChecks(unittest.TestCase):
         self.assertIn('- **Bold term**', md)
         self.assertNotIn('****', md)
 
+    def test_html_to_markdown_omits_dock_ui_chrome(self):
+        from build_guides import html_to_markdown
+
+        md = html_to_markdown(
+            '<div class="dock-cmd-bar"><span class="dock-cmd-title">APT setup</span></div>'
+            '<pre data-label="Ubuntu APT"><code>sudo apt install gitturtle</code></pre>'
+            '<div class="dock-cmd-foot"><p class="dock-cmd-hint">14 lines · scroll or copy</p>'
+            '<button type="button" class="dock-expand">Show all</button></div>'
+        )
+        self.assertIn('**Ubuntu APT**', md)
+        self.assertIn('sudo apt install gitturtle', md)
+        self.assertNotIn('APT setup', md)
+        self.assertNotIn('14 lines', md)
+        self.assertNotIn('Show all', md)
+
     def test_sharing_image_is_first_party_and_exists(self):
         self.home.write_text(self.home.read_text() + '<meta property="og:image" content="/social.png">'
                              + f'<meta name="twitter:image" content="{ORIGIN}/missing.png">')

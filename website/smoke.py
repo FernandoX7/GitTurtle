@@ -197,7 +197,7 @@ class Client:
         status, headers, body = self.request(self.base)
         require(status == 200, f"homepage returned HTTP {status}, expected 200")
         page = Page(body)
-        require(page.title.strip().startswith("GitTurtle | ") and len(page.title.strip()) > 12,
+        require(page.title.strip().startswith(("GitTurtle | ", "GitTurtle — ")) and len(page.title.strip()) > 12,
                 "unexpected homepage title")
         security_headers(headers, "homepage")
         # The proxied Pages HTML response may omit ETag. Stable static assets

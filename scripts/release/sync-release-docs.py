@@ -508,7 +508,7 @@ def _sync_docs_user_guide(text: str, data: ReleaseDocsData) -> str:
 
 def _sync_website_index(text: str, data: ReleaseDocsData) -> str:
     rel = "website/public/index.html"
-    v = data.version
+    v, c = data.version, data.commit12
     rules: list[tuple[str, str, str, int]] = [
         (
             "jsonld-software-version",
@@ -523,16 +523,28 @@ def _sync_website_index(text: str, data: ReleaseDocsData) -> str:
             2,
         ),
         (
-            "hero-meta-version",
-            rf'<p class="hero-meta">v{VER_PAT} ·',
-            f'<p class="hero-meta">v{v} ·',
+            "deb-amd64-download-url",
+            rf"{re.escape(DL_BASE)}/v{VER_PAT}/GitTurtle-{VER_PAT}-{COMMIT12_PAT}-linux-amd64\.deb",
+            f"{DL_BASE}/v{v}/{data.deb_amd64_name}",
             1,
         ),
         (
-            "hero-release-tag",
-            rf"{re.escape(TAG_BASE)}/v{VER_PAT}",
-            f"{TAG_BASE}/v{v}",
+            "tar-x86_64-download-url",
+            rf"{re.escape(DL_BASE)}/v{VER_PAT}/GitTurtle-{VER_PAT}-{COMMIT12_PAT}-linux-x86_64-release\.tar\.gz",
+            f"{DL_BASE}/v{v}/{data.tar_x86_64_name}",
             1,
+        ),
+        (
+            "arch-dock-tar-command",
+            rf"(?<!/)GitTurtle-{VER_PAT}-{COMMIT12_PAT}-linux-x86_64-release",
+            f"GitTurtle-{v}-{c}-linux-x86_64-release",
+            2,
+        ),
+        (
+            "dock-release-notes-version",
+            rf"v{VER_PAT} release notes",
+            f"v{v} release notes",
+            3,
         ),
         (
             "install-band-lead",
@@ -542,20 +554,20 @@ def _sync_website_index(text: str, data: ReleaseDocsData) -> str:
         ),
         (
             "install-card-macos",
-            rf"· v{VER_PAT} Homebrew &amp; notarized \.dmg",
-            f"· v{v} Homebrew &amp; notarized .dmg",
-            1,
-        ),
-        (
-            "install-card-arch",
-            rf"· v{VER_PAT} signed \.tar\.gz",
-            f"· v{v} signed .tar.gz",
+            rf"· v{VER_PAT} Homebrew, notarized \.dmg &amp; built-in updates",
+            f"· v{v} Homebrew, notarized .dmg &amp; built-in updates",
             1,
         ),
         (
             "install-card-ubuntu",
-            rf"· v{VER_PAT} APT repo, \.deb &amp; \.tar\.gz",
-            f"· v{v} APT repo, .deb &amp; .tar.gz",
+            rf"· v{VER_PAT} signed APT repo, \.deb &amp; \.tar\.gz",
+            f"· v{v} signed APT repo, .deb &amp; .tar.gz",
+            1,
+        ),
+        (
+            "install-card-arch",
+            rf"· v{VER_PAT} signed \.tar\.gz with in-app updates",
+            f"· v{v} signed .tar.gz with in-app updates",
             1,
         ),
     ]

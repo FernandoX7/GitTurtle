@@ -301,7 +301,7 @@ class HtmlToMarkdown(HTMLParser):
             self.skip_depth += 1
             return
         classes = set((attr_map.get('class') or '').split())
-        if tag in ('script', 'style', 'svg', 'button', 'nav') or 'expand-shot' in classes:
+        if tag in ('script', 'style', 'svg', 'button', 'nav') or (classes & {'expand-shot', 'dock-cmd-foot', 'dock-cmd-title'}):
             self.skip_depth = 1
             return
         if tag == 'br':

@@ -250,7 +250,7 @@
         "check_release_urls": true,
         "require_version_patterns": [
           "\"softwareVersion\": \"{version}\"",
-          "<p class=\"hero-meta\">v{version} ·",
+          "v{version} release notes",
           "Download the signed v{version} release for Apple Silicon macOS"
         ]
       },
