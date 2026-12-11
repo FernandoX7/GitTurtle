@@ -1,27 +1,45 @@
-# Linux preview installation
+# Linux installation
 
-Initial target: **Ubuntu 24.04 LTS, x86-64**, in a Wayland or X11 desktop
-session. GitTurtle uses native GPUI; it needs a working graphics driver and
-system fonts. The [validation record](validation.md) separates clean Ubuntu
-userspace checks, virtual-display checks and actual desktop interaction.
-A container build does not establish Ubuntu GNOME desktop compatibility.
+Official **GitTurtle `v0.1.5`** Linux releases (`x86_64` and `aarch64`, built on
+**Ubuntu 24.04 LTS**, `glibc 2.39+`) are published across three signed channels:
 
-## Install a local preview bundle
+- **Ubuntu 24.04+ / Pop!_OS / Debian — OpenPGP-signed APT repository (`https://gitturtle.com/apt/`):**
+  Install using `deb822` sources so updates arrive via `sudo apt update && sudo apt upgrade`
+  (keyring SHA-256 `b2a18996a7eb675bf7ed037dd1505031df9e83c331a2777ddb4244e71f2c6ed5`;
+  Ed25519 primary fingerprint `8F5DB561E91B75E63D6A1A092433FBEB2C72681E`). See the
+  [Ubuntu & Pop!_OS guide](https://gitturtle.com/install/ubuntu/#apt) or the
+  [README quick install](../README.md#quick-install) for the copyable setup commands.
+- **Direct `.deb` packages (`amd64` & `arm64`):** Available on
+  [GitHub Releases (`v0.1.5`)](https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.5)
+  with `SHA256SUMS`, CycloneDX 1.5 SBOM, and Sigstore SLSA v1 build provenance;
+  install with `sudo apt install ./GitTurtle-0.1.5-3e5c0be49198-linux-amd64.deb` (or `arm64`).
+- **Arch / Omarchy / user-local Linux — minisign-signed `.tar.gz` bundles (`x86_64` & `aarch64`):**
+  Published on [GitHub Releases (`v0.1.5`)](https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.5)
+  with prehashed Ed25519 `.minisig` signatures, SLSA provenance, and built-in opt-in signed
+  in-app auto-updates ([updater.md](updater.md)). Extract and run `install.py` without `sudo`.
 
-Use a bundle built on Ubuntu 24.04 with the procedure below. It contains the
-release executable, installer, icon resources, license notices and checksums; neither Cargo nor
-this checkout is needed on the receiving machine. This is a user-local build
-bundle, not a signed distribution package, AppImage, Flatpak or `.deb`.
-Public binary availability is announced through the project's
-[GitHub releases](https://github.com/FernandoX7/GitTurtle/releases); a source
-checkout or locally prepared bundle is not a published release.
+Dedicated Arch AUR (`gitturtle-bin`) and Flathub store listings are prepared in-repo and follow
+separately. GitTurtle uses native GPUI in a Wayland or X11 desktop session and needs a working
+graphics driver and system fonts. The [validation record](validation.md) separates clean Ubuntu
+userspace checks, Pop!_OS 26.04 COSMIC Wayland and Omarchy 4.5/4.6.1 desktop verification,
+virtual-display checks, and remaining physical Ubuntu 24.04 GNOME desktop acceptance.
+
+<a id="install-a-local-preview-bundle"></a>
+## Install a `.tar.gz` release or local bundle
+
+Published `.tar.gz` releases (`GitTurtle-0.1.5-3e5c0be49198-linux-{x86_64,aarch64}-release.tar.gz`)
+and locally built bundles contain the release executable, installer, icon resources, license
+notices, and checksums; neither Cargo nor this checkout is needed on the receiving machine.
+Published release bundles carry minisign Ed25519 signatures and SLSA build provenance and
+support opt-in signed in-app auto-updates; locally built development bundles from a source
+checkout are unsigned and intended for local testing rather than distribution.
 
 On the receiving Ubuntu machine, install the runtime dependencies:
 
 ```sh
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
-  git openssh-client ca-certificates python3 desktop-file-utils xdg-utils \
+  git openssh-client ca-certificates curl python3 desktop-file-utils xdg-utils \
   libxcb1 libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libwayland-cursor0 \
   libwayland-egl1 libfontconfig1 fontconfig fonts-dejavu-core libdav1d7 \
   libvulkan1 mesa-vulkan-drivers libegl1 libgl1 libgl1-mesa-dri \
@@ -53,8 +71,8 @@ python3 gitturtle-linux-x86_64/install.py
 A bundle packaged on an AArch64 machine is named `gitturtle-linux-aarch64`
 instead. The installer refuses a bundle built for another architecture.
 
-An archive built by CI (a Quality run's artifact, or a GitHub release once one is
-published) is named
+An archive built by CI (a Quality run's artifact or a published GitHub release)
+is named
 `GitTurtle-<version>-<source commit, 12 characters>-linux-x86_64-release.tar.gz`,
 or the same with `linux-aarch64`, and unpacks to a folder of that name without
 `.tar.gz`: use those names in the three commands above.
@@ -905,8 +923,12 @@ menu item. Linux keyboard shortcuts use Control instead of Command.
   `forceFontDPI`, or RandR scaling, so GitTurtle does not apply the factor a
   second time on X11. Fractional scaling and live monitor changes still need
   checks on the target desktop.
-- This bundle does not provide automatic updates, desktop file associations,
-  distribution signing or support guarantees for other Ubuntu releases/CPUs.
+- Locally built unsigned development bundles do not provide distribution signing
+  or automatic updates (official `v0.1.5` releases publish OpenPGP-signed APT
+  packages, direct `.deb` packages, and minisign-signed `.tar.gz` bundles with
+  opt-in signed in-app updates via [updater.md](updater.md)); desktop file
+  associations and support guarantees for untested distributions/CPUs remain out
+  of scope.
 
 ## Ubuntu desktop acceptance checklist
 
