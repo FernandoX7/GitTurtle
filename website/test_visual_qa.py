@@ -1,6 +1,7 @@
 """Tests for website/visual_qa.py (HTML a11y, CSS contrast/guards, HTTP serving, SSRF & browser guards)."""
 from __future__ import annotations
 
+import base64
 import json
 from pathlib import Path
 import sys
@@ -213,6 +214,52 @@ class VisualQaTests(unittest.TestCase):
     def test_live_repository_website_passes_visual_qa(self) -> None:
         code, report = visual_qa.run_qa(WEBSITE_DIR)
         self.assertEqual(code, 0, json.dumps(report, indent=2))
+
+    def test_browser_qa_scrolls_below_the_fold_lazy_images_and_still_flags_broken_ones(self) -> None:
+        one_by_one_png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        )
+        (self.public / "assets" / "shot.png").write_bytes(one_by_one_png)
+        (self.public / "assets" / "lazy-ok.png").write_bytes(one_by_one_png)
+        (self.public / "styles.css").write_text(
+            GOOD_CSS + ".spacer { height: 4000px; }\n",
+            encoding="utf-8",
+        )
+        lazy_page = GOOD_PAGE.replace(
+            '<svg aria-hidden="true"></svg>',
+            '<svg aria-hidden="true"></svg>\n'
+            '    <div class="spacer"></div>\n'
+            '    <img src="/assets/lazy-ok.png" width="1" height="1" alt="Below-the-fold lazy image" loading="lazy">',
+        )
+        (self.public / "index.html").write_text(lazy_page, encoding="utf-8")
+        try:
+            findings, meta = visual_qa.run_browser_qa(
+                self.public,
+                ["/"],
+                viewports=(("desktop", 1440, 900),),
+                schemes=("light",),
+            )
+        except visual_qa.BrowserUnavailableError as error:
+            self.skipTest(str(error))
+        self.assertEqual(findings, [], [f.format() for f in findings])
+        self.assertEqual(meta["checks"], 1)
+
+        broken_lazy = lazy_page.replace(
+            'src="/assets/lazy-ok.png"',
+            'src="/assets/lazy-missing.png"',
+        )
+        (self.public / "index.html").write_text(broken_lazy, encoding="utf-8")
+        findings_broken, _ = visual_qa.run_browser_qa(
+            self.public,
+            ["/"],
+            viewports=(("desktop", 1440, 900),),
+            schemes=("light",),
+        )
+        messages = [f.message for f in findings_broken]
+        self.assertTrue(
+            any("broken image: /assets/lazy-missing.png" in m for m in messages),
+            messages,
+        )
 
 
 if __name__ == "__main__":

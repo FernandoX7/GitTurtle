@@ -596,15 +596,31 @@ def run_browser_qa(
                                         continue
 
                                     metrics = page.evaluate(
-                                        """() => {
+                                        """async () => {
+                                            const visibleImgs = Array.from(document.querySelectorAll('img'))
+                                                .filter(img => img.offsetParent !== null);
+                                            for (const img of visibleImgs) {
+                                                if (!img.complete) {
+                                                    img.scrollIntoView({ behavior: 'instant', block: 'center' });
+                                                    await new Promise(resolve => {
+                                                        if (img.complete) {
+                                                            resolve();
+                                                            return;
+                                                        }
+                                                        const done = () => resolve();
+                                                        img.addEventListener('load', done, { once: true });
+                                                        img.addEventListener('error', done, { once: true });
+                                                        setTimeout(done, 5000);
+                                                    });
+                                                }
+                                            }
+                                            window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
                                             const doc = document.documentElement;
-                                            const imgs = Array.from(document.querySelectorAll('img'))
-                                                .filter(img => img.offsetParent !== null)
-                                                .map(img => ({
-                                                    src: img.getAttribute('src'),
-                                                    complete: img.complete,
-                                                    naturalWidth: img.naturalWidth,
-                                                }));
+                                            const imgs = visibleImgs.map(img => ({
+                                                src: img.getAttribute('src'),
+                                                complete: img.complete,
+                                                naturalWidth: img.naturalWidth,
+                                            }));
                                             return {
                                                 scrollWidth: doc.scrollWidth,
                                                 innerWidth: window.innerWidth,
