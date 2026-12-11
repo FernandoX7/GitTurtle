@@ -38,6 +38,7 @@ packages = load("release_packages", ROOT / "scripts/ci/packages.py")
 dmg_builder = load("release_build_dmg", ROOT / "scripts/release/build-dmg.py")
 macos_bundle = dmg_builder.macos_bundle
 update_feed = load("release_update_feed", ROOT / "scripts/release/update_feed.py")
+apt_repo = load("release_apt_repo", ROOT / "scripts/release/apt_repo.py")
 package_id = packages.identity
 Error = github.Error
 MAC = "aarch64-apple-darwin"
@@ -156,6 +157,7 @@ def preflight(args):
             update_feed.parse_minisign_public_keys(
                 updater_cfg.get("linux", {}).get("minisign_public_keys", []),
             )
+            apt_repo.load_apt_config(ROOT / "scripts/release/updater-config.json", require_keys=True)
     elif raw_summary.strip():
         raise Error("release_summary applies only when sign_updates is true")
     signing_identity = None
@@ -925,7 +927,7 @@ def sign_sparkle_input(args, context):
 
 
 def finish_sparkle_signing(args, context):
-    """Independently verify generated appcast.xml and notes against final post-staple ZIP (zero secrets)."""
+    """Independently verify generated appcast.xml, notes, and optional deltas against final post-staple ZIP (zero secrets)."""
     local_identity(context)
     record = receipt(args.directory, context, MAC, signed=True)
     zip_path = args.directory / record["expected"]["archive"]
@@ -935,26 +937,60 @@ def finish_sparkle_signing(args, context):
     expected_files = {"appcast.xml", notes_name, "macos-update-signing-result.json"}
     if {p.name for p in args.signing.iterdir()} != expected_files:
         raise Error("macOS update signing output contains missing or unexpected files")
-    update_feed.verify_macos_feed(
+
+    signing_receipt = package_id.read_json(args.signing / "macos-update-signing-result.json")
+    raw_deltas = signing_receipt.get("deltas", [])
+    if not isinstance(raw_deltas, list) or len(raw_deltas) > update_feed.MAX_DELTAS_PER_ITEM:
+        raise Error("macOS update signing receipt has malformed deltas list")
+    delta_names: list[str] = []
+    for entry in raw_deltas:
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if not isinstance(name, str) or not update_feed.DELTA_NAME_RE.fullmatch(name) or ".." in name:
+            raise Error("macOS update signing receipt contains invalid delta filename")
+        if name in delta_names or name in expected_files:
+            raise Error("macOS update signing receipt contains duplicate or colliding delta filename")
+        delta_names.append(name)
+
+    delta_map: dict[str, Path] | None = None
+    deltas_dir = getattr(args, "deltas_dir", None)
+    if delta_names:
+        if deltas_dir is None or not deltas_dir.is_dir():
+            raise Error("Signed appcast declares deltas but --deltas-dir is missing")
+        delta_map = {}
+        for name in delta_names:
+            candidate = deltas_dir / name
+            if candidate.is_symlink() or not candidate.is_file():
+                raise Error(f"Declared macOS delta file is missing or symlinked: {name}")
+            delta_map[name] = candidate
+    verified = update_feed.verify_macos_feed(
         args.signing / "appcast.xml",
         [pub_key],
         zip_path=zip_path,
         notes_file=args.signing / notes_name,
+        delta_paths=delta_map,
         expected_version=context["identity"]["version"],
         expected_build=context_build_number(context),
         expected_commit=context["identity"]["commit"],
     )
+    if len(verified["items"][0].deltas) != len(delta_names):
+        raise Error("appcast.xml latest item deltas disagree with macos-update-signing-result.json")
     args.output.mkdir(mode=0o700)
     records = {}
     for name in sorted(expected_files):
         shutil.copyfile(args.signing / name, args.output / name)
         records[name] = github.file_record(args.output / name)
-    write_json(args.output / "receipt.json", {
+    for name in sorted(delta_names):
+        shutil.copyfile(delta_map[name], args.output / name)
+        records[name] = github.file_record(args.output / name)
+    receipt_body = {
         "format": 1,
         "producer": "signed-macos-update-feed",
         "context": context,
         "files": records,
-    })
+    }
+    if delta_names:
+        receipt_body["deltas"] = sorted(delta_names)
+    write_json(args.output / "receipt.json", receipt_body)
 
 
 def sign_linux_input(args, context):
@@ -1018,6 +1054,134 @@ def finish_linux_signing(args, context):
         "context": context,
         "files": records,
     })
+
+
+def sign_apt_input(args, context):
+    """Verify both same-run Linux .deb packages before exposing the APT OpenPGP signing subkey."""
+    local_identity(context)
+    if not context.get("sign_updates") or not set(LINUX_TARGETS) <= set(context["identity"]["platforms"]):
+        raise Error("Signed APT repository generation was not selected")
+    github.remote_identity(api(), context["identity"])
+    github.verify_checks(api(), context)
+    outputs = {}
+    with tempfile.TemporaryDirectory(prefix="gitturtle-apt-deb-verify-") as tmp_dir:
+        verify_dir = Path(tmp_dir)
+        for target in LINUX_TARGETS:
+            directory = args.directory / f"release-package-{target}-{context['run_id']}-{context['run_attempt']}"
+            record = receipt(directory, context, target, signed=False)
+            archive = record["expected"]["archive"]
+            if archive != archive_name(context, target):
+                raise Error("Linux archive is not named for its target")
+            _, _, package = packages.verify_payload(directory, record["expected"], complete=True, probe=False)
+            tar_outer = package_id.read_json(directory / (archive + ".manifest.json"))
+            verify_deb_sidecars(directory, record["deb"], tar_outer, package, context)
+            deb_path = directory / record["deb"]["archive"]
+            verify_deb_archive(
+                deb_path,
+                target=target,
+                version=context["identity"]["version"],
+                expected_binary_sha256=package["binary_sha256"],
+                work_dir=verify_dir,
+                validate_desktop=False,
+            )
+            shutil.rmtree(directory / "extracted")
+            arch = DEB_ARCHS[target]
+            outputs[f"{arch}_deb"] = str(deb_path)
+            outputs[f"{arch}_sha256"] = record["deb"]["archive_sha256"]
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+        for key, value in outputs.items():
+            output.write(f"{key}={value}\n")
+
+
+def _snapshot_tree_records(root: Path, *, exclude: set[str] | None = None) -> dict[str, dict[str, object]]:
+    records: dict[str, dict[str, object]] = {}
+    skip = exclude or set()
+    for directory, folders, files in os.walk(root, topdown=True, followlinks=False):
+        folders.sort()
+        for dname in folders:
+            dpath = Path(directory) / dname
+            if dpath.is_symlink():
+                raise Error("Signed APT artifact contains symlinked directory")
+        for fname in sorted(files):
+            fpath = Path(directory) / fname
+            rel = fpath.relative_to(root).as_posix()
+            if rel in skip:
+                continue
+            if fpath.is_symlink() or not fpath.is_file():
+                raise Error(f"Signed APT artifact contains non-regular file: {rel}")
+            rec = github.file_record(fpath)
+            records[rel] = {"bytes": rec["bytes"], "sha256": rec["sha256"]}
+    return records
+
+
+def finish_apt_signing(args, context):
+    """Independently verify generated static APT repository and _redirects.apt (zero secrets)."""
+    local_identity(context)
+    apt_cfg = apt_repo.load_apt_config(ROOT / "scripts/release/updater-config.json", require_keys=True)
+    debs = {}
+    for target in LINUX_TARGETS:
+        directory = args.directory / f"release-package-{target}-{context['run_id']}-{context['run_attempt']}"
+        record = receipt(directory, context, target, signed=False)
+        debs[DEB_ARCHS[target]] = directory / record["deb"]["archive"]
+    expected_top = {"apt", "_redirects.apt", "apt-signing-result.json"}
+    if {p.name for p in args.signing.iterdir()} != expected_top:
+        raise Error("APT repository signing output contains missing or unexpected entries")
+    verified = apt_repo.verify_apt_repo(
+        args.signing / "apt",
+        primary_fingerprint=apt_cfg["primary_fingerprint"],
+        signing_subkey_fingerprints=apt_cfg["signing_subkey_fingerprints"],
+        expected_public_key_sha256=apt_cfg["public_key_sha256"],
+        redirects_path=args.signing / "_redirects.apt",
+        deb_paths=debs,
+        expected_version=context["identity"]["version"],
+        expected_commit=context["identity"]["commit"],
+        retain_versions=apt_cfg["retain_versions"],
+    )
+    signing_result = package_id.read_json(args.signing / "apt-signing-result.json")
+    _verify_apt_signing_result(signing_result, verified, apt_cfg, context)
+
+    args.output.mkdir(mode=0o700)
+    shutil.copytree(args.signing / "apt", args.output / "apt", symlinks=False)
+    shutil.copyfile(args.signing / "_redirects.apt", args.output / "_redirects.apt")
+    shutil.copyfile(args.signing / "apt-signing-result.json", args.output / "apt-signing-result.json")
+    records = _snapshot_tree_records(args.output)
+    write_json(args.output / "receipt.json", {
+        "format": 1,
+        "producer": "signed-apt-repo",
+        "context": context,
+        "files": records,
+    })
+
+
+def _verify_apt_signing_result(signing_result: dict, verified: dict, apt_cfg: dict, context: dict) -> None:
+    if (
+        signing_result.get("schema_version") != 1
+        or signing_result.get("version") != context["identity"]["version"]
+        or signing_result.get("source_revision") != context["identity"]["commit"]
+        or signing_result.get("primary_fingerprint") != apt_cfg["primary_fingerprint"]
+        or signing_result.get("signing_subkey_fingerprint") != verified["signature"]["signing_subkey_fingerprint"]
+        or signing_result.get("public_key_sha256") != apt_cfg["public_key_sha256"]
+        or signing_result.get("retained_versions") != verified["versions"]
+        or signing_result.get("inrelease", {}).get("sha256") != verified["inrelease_sha256"]
+        or signing_result.get("self_verification") != "passed"
+    ):
+        raise Error("apt-signing-result.json disagrees with independently verified APT repository")
+
+
+def _verify_apt_artifact_receipt(directory: Path, context: dict) -> dict[str, dict[str, object]]:
+    expected_top = {"apt", "_redirects.apt", "apt-signing-result.json", "receipt.json"}
+    if {p.name for p in directory.iterdir()} != expected_top:
+        raise Error("APT repository artifact contains missing or unexpected top-level entries")
+    value = package_id.read_json(directory / "receipt.json")
+    if value.get("format") != 1 or value.get("producer") != "signed-apt-repo" or value.get("context") != context:
+        raise Error("APT repository artifact receipt is not the expected same-run producer")
+    files = value.get("files")
+    if not isinstance(files, dict) or not files:
+        raise Error("APT repository receipt file inventory is missing")
+    actual = _snapshot_tree_records(directory, exclude={"receipt.json"})
+    if actual != files:
+        raise Error("APT repository artifact contents differ from its same-run receipt")
+    return files
 
 
 def _verify_update_receipt(directory, context, producer, expected_names):
@@ -1112,21 +1276,36 @@ def assemble(args, context):
             allowed.add(mac_upd_name)
             mac_upd_dir = args.directory / mac_upd_name
             notes_name = macos_notes_asset_name(context)
-            mac_upd_files = {"appcast.xml", notes_name, "macos-update-signing-result.json"}
+            mac_receipt = package_id.read_json(mac_upd_dir / "receipt.json")
+            raw_delta_names = mac_receipt.get("deltas", [])
+            if not isinstance(raw_delta_names, list) or len(raw_delta_names) > update_feed.MAX_DELTAS_PER_ITEM:
+                raise Error("macOS update feed receipt has invalid deltas list")
+            delta_names = []
+            for dname in raw_delta_names:
+                if not isinstance(dname, str) or not update_feed.DELTA_NAME_RE.fullmatch(dname) or ".." in dname:
+                    raise Error("macOS update feed receipt contains invalid delta filename")
+                if dname in delta_names:
+                    raise Error("macOS update feed receipt contains duplicate delta filename")
+                delta_names.append(dname)
+            mac_upd_files = {"appcast.xml", notes_name, "macos-update-signing-result.json", *delta_names}
             update_records["macos"] = _verify_update_receipt(
                 mac_upd_dir, context, "signed-macos-update-feed", mac_upd_files,
             )
             mac_entry = next(item for item in platform_records if item["target"] == MAC)
             zip_in_output = args.output / mac_entry["expected"]["archive"]
-            update_feed.verify_macos_feed(
+            delta_map = {n: mac_upd_dir / n for n in delta_names} if delta_names else None
+            verified_mac = update_feed.verify_macos_feed(
                 mac_upd_dir / "appcast.xml",
                 [cfg["macos"]["sparkle_public_ed_key"]],
                 zip_path=zip_in_output,
                 notes_file=mac_upd_dir / notes_name,
+                delta_paths=delta_map,
                 expected_version=context["identity"]["version"],
                 expected_build=context_build_number(context),
                 expected_commit=context["identity"]["commit"],
             )
+            if len(verified_mac["items"][0].deltas) != len(delta_names):
+                raise Error("appcast.xml latest item deltas disagree with signed macOS feed artifact")
             for name in sorted(mac_upd_files):
                 if (args.output / name).exists():
                     raise Error("Update feed asset collides with platform package asset")
@@ -1157,6 +1336,39 @@ def assemble(args, context):
                 if (args.output / name).exists():
                     raise Error("Update feed asset collides with platform package asset")
                 shutil.copyfile(lin_upd_dir / name, args.output / name)
+
+            apt_upd_name = f"release-apt-{context['run_id']}-{context['run_attempt']}"
+            allowed.add(apt_upd_name)
+            apt_upd_dir = args.directory / apt_upd_name
+            apt_files = _verify_apt_artifact_receipt(apt_upd_dir, context)
+            apt_cfg = apt_repo.load_apt_config(ROOT / "scripts/release/updater-config.json", require_keys=True)
+            debs_in_output = {
+                DEB_ARCHS[target]: args.output / deb_name(context, target)
+                for target in LINUX_TARGETS
+            }
+            verified_apt = apt_repo.verify_apt_repo(
+                apt_upd_dir / "apt",
+                primary_fingerprint=apt_cfg["primary_fingerprint"],
+                signing_subkey_fingerprints=apt_cfg["signing_subkey_fingerprints"],
+                expected_public_key_sha256=apt_cfg["public_key_sha256"],
+                redirects_path=apt_upd_dir / "_redirects.apt",
+                deb_paths=debs_in_output,
+                expected_version=context["identity"]["version"],
+                expected_commit=context["identity"]["commit"],
+                retain_versions=apt_cfg["retain_versions"],
+            )
+            apt_signing_result = package_id.read_json(apt_upd_dir / "apt-signing-result.json")
+            _verify_apt_signing_result(apt_signing_result, verified_apt, apt_cfg, context)
+            # Keep raw APT metadata in the verified `release-apt-*` workflow artifact
+            # (not uploaded to GitHub Releases) while recording its verified digests here.
+            update_records["apt"] = {
+                "artifact": apt_upd_name,
+                "receipt_sha256": package_id.digest(apt_upd_dir / "receipt.json"),
+                "inrelease_sha256": verified_apt["inrelease_sha256"],
+                "signing_subkey_fingerprint": verified_apt["signature"]["signing_subkey_fingerprint"],
+                "retained_versions": verified_apt["versions"],
+                "files": apt_files,
+            }
     if not set(p.name for p in args.directory.iterdir()) <= allowed:
         raise Error("Unexpected platform artifacts were downloaded")
     source = context["identity"]
@@ -1177,9 +1389,16 @@ def assemble(args, context):
     if update_records:
         notes += ["", "## Signed update metadata", ""]
         if "macos" in update_records:
-            notes.append(f"- macOS Sparkle feed: `appcast.xml` and `{macos_notes_asset_name(context)}` (EdDSA signed over the exact final post-staple archive).")
+            mac_delta_files = sorted(name for name in update_records["macos"] if name.endswith(".delta"))
+            if mac_delta_files:
+                joined_deltas = ", ".join(f"`{name}`" for name in mac_delta_files)
+                notes.append(f"- macOS Sparkle feed: `appcast.xml`, `{macos_notes_asset_name(context)}`, and binary delta patch(es) {joined_deltas} (EdDSA signed over the exact final post-staple archive).")
+            else:
+                notes.append(f"- macOS Sparkle feed: `appcast.xml` and `{macos_notes_asset_name(context)}` (EdDSA signed over the exact final post-staple archive).")
         if "linux" in update_records:
             notes.append("- Linux update manifest: `linux.json`, `linux.json.minisig`, and detached `.tar.gz.minisig` prehashed Ed25519 signatures.")
+        if "apt" in update_records:
+            notes.append("- Debian/Ubuntu APT repository metadata: Ed25519-signed `InRelease` + `Packages` (`Acquire-By-Hash: yes`, retained in the verified `release-apt-*` workflow artifact for `https://gitturtle.com/apt/`).")
     if MAC in actual:
         notes += ["", "macOS Gatekeeper, quarantine and native launch evidence remains a separate release-owner requirement.",
                   "Ad-hoc packages are developer test builds and are not Developer ID signed or notarized."]
@@ -1227,14 +1446,21 @@ def main():
     p = sub.add_parser("activate-signing")
     p = sub.add_parser("activate-sparkle-signing")
     p = sub.add_parser("activate-linux-signing")
+    p = sub.add_parser("activate-apt-signing")
     p = sub.add_parser("sign-sparkle-input")
     p.add_argument("--directory", type=Path, required=True)
     p = sub.add_parser("finish-sparkle-signing")
     for name in ("directory", "signing", "output"):
         p.add_argument("--" + name, type=Path, required=True)
+    p.add_argument("--deltas-dir", type=Path)
     p = sub.add_parser("sign-linux-input")
     p.add_argument("--directory", type=Path, required=True)
     p = sub.add_parser("finish-linux-signing")
+    for name in ("directory", "signing", "output"):
+        p.add_argument("--" + name, type=Path, required=True)
+    p = sub.add_parser("sign-apt-input")
+    p.add_argument("--directory", type=Path, required=True)
+    p = sub.add_parser("finish-apt-signing")
     for name in ("directory", "signing", "output"):
         p.add_argument("--" + name, type=Path, required=True)
     p = sub.add_parser("publish")
@@ -1257,6 +1483,8 @@ def main():
                 github.require_activation(context, os.environ, "GITTURTLE_SPARKLE_SIGNING_CONTEXT")
             elif args.command == "activate-linux-signing":
                 github.require_activation(context, os.environ, "GITTURTLE_LINUX_SIGNING_CONTEXT")
+            elif args.command == "activate-apt-signing":
+                github.require_activation(context, os.environ, "GITTURTLE_APT_SIGNING_CONTEXT")
             elif args.command == "publish":
                 if os.environ.get("RELEASE_PUBLISH") != "true":
                     raise Error("Publication was not explicitly requested")
@@ -1266,11 +1494,11 @@ def main():
                 print("Release publication status: " + result["status"])
             else:
                 globals()[args.command.replace("-", "_")](args, context)
-    except (Error, identity.IdentityError, package_id.PackageError, update_feed.FeedError, OSError, ValueError, KeyError) as error:
+    except (Error, identity.IdentityError, package_id.PackageError, update_feed.FeedError, apt_repo.AptRepoError, OSError, ValueError, KeyError) as error:
         # Never print raw network response bodies, filesystem paths, or environment values.
         reason = (
             str(error)
-            if isinstance(error, (Error, identity.IdentityError, package_id.PackageError, update_feed.FeedError))
+            if isinstance(error, (Error, identity.IdentityError, package_id.PackageError, update_feed.FeedError, apt_repo.AptRepoError))
             else f"Malformed or unavailable release input ({type(error).__name__})"
         )
         print("Release operation refused: " + reason, file=sys.stderr)

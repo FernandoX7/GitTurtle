@@ -57,8 +57,9 @@ pub use origin::detect_macos_origin;
 #[cfg(unix)]
 pub use origin::verify_system_tool;
 pub use origin::{
-    InstallOrigin, OriginProbe, UserLocalCheck, classify_with_probes, escape_dpkg_glob,
-    is_valid_package_name, parse_dpkg_query_owner, parse_pacman_owner,
+    InstallOrigin, OriginProbe, UserLocalCheck, apt_sources_has_gitturtle_repo,
+    classify_with_probes, escape_dpkg_glob, is_valid_package_name, parse_dpkg_query_owner,
+    parse_pacman_owner,
 };
 pub use state::{AvailableUpdate, StateMachine, UpdaterState};
 #[cfg(unix)]

@@ -28,3 +28,39 @@
 /updates/linux.json.minisig
   Cache-Control: public, max-age=300, must-revalidate
   Content-Type: text/plain; charset=utf-8
+
+/apt/gitturtle-archive-keyring.asc
+  Cache-Control: public, max-age=3600, must-revalidate
+  Content-Type: text/plain; charset=utf-8
+
+/apt/dists/stable/InRelease
+  Cache-Control: public, max-age=300, must-revalidate
+  Content-Type: text/plain; charset=utf-8
+
+/apt/dists/stable/main/binary-amd64/Packages
+  Cache-Control: public, max-age=300, must-revalidate
+  Content-Type: text/plain; charset=utf-8
+
+/apt/dists/stable/main/binary-amd64/Packages.gz
+  Cache-Control: public, max-age=300, must-revalidate
+  Content-Type: application/gzip
+
+/apt/dists/stable/main/binary-arm64/Packages
+  Cache-Control: public, max-age=300, must-revalidate
+  Content-Type: text/plain; charset=utf-8
+
+/apt/dists/stable/main/binary-arm64/Packages.gz
+  Cache-Control: public, max-age=300, must-revalidate
+  Content-Type: application/gzip
+
+/apt/dists/stable/main/binary-amd64/by-hash/SHA256/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/apt/dists/stable/main/binary-amd64/by-hash/SHA512/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/apt/dists/stable/main/binary-arm64/by-hash/SHA256/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/apt/dists/stable/main/binary-arm64/by-hash/SHA512/*
+  Cache-Control: public, max-age=31536000, immutable

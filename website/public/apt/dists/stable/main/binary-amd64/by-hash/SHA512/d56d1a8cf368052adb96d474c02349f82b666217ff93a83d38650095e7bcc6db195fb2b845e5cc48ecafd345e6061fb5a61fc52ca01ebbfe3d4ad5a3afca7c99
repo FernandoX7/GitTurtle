@@ -1,0 +1,18 @@
+Package: gitturtle
+Version: 0.1.5
+Architecture: amd64
+Maintainer: GitTurtle Contributors <gitturtle@users.noreply.github.com>
+Installed-Size: 129972
+Depends: libc6 (>= 2.39), libgcc-s1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1, libvulkan1, libegl1, git, hicolor-icon-theme
+Recommends: libdav1d7, curl, mesa-vulkan-drivers, libwayland-cursor0, gnome-keyring | kwallet6 | keepassxc, xdg-desktop-portal, xdg-utils, libglib2.0-0t64 | libglib2.0-0, fontconfig, openssh-client
+Suggests: git-lfs, gh
+Section: vcs
+Priority: optional
+Homepage: https://gitturtle.com
+Filename: pool/main/g/gitturtle/GitTurtle-0.1.5-3e5c0be49198-linux-amd64.deb
+Size: 24606456
+SHA256: 89ea254aadfa8fc9a9a63cea6b2db43d0188ec6ca5aa2a221595b5bacbaafccf
+SHA512: 8ffae1b78a88caee3062870dc9a55bc330ff0ce0fd1b65fdbd2fe56bf5b18a7a3e1e8aac5df0d6fd07d80dfd7442c149b01989cea67e705bda54521df1a002b3
+Description: Fast native Git client for history inspection and everyday Git work
+ GitTurtle is a fast native Rust/GPUI Git client built for clear history
+ inspection, diff review, and everyday repository work.

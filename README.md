@@ -220,9 +220,9 @@ gh attestation verify GitTurtle-0.1.5-aarch64-apple-darwin-3e5c0be49198-notarize
 
 ### Download for Linux (`x86_64` & `aarch64`)
 
-**GitTurtle `v0.1.5`** ships on [GitHub Releases](https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.5) as direct Debian/Ubuntu `.deb` packages (`amd64` / `arm64`) and minisign-signed `.tar.gz` user-local bundles with built-in signed in-app auto-updates:
+**GitTurtle `v0.1.5`** ships via the OpenPGP-signed APT repository (`https://gitturtle.com/apt/`) and on [GitHub Releases](https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.5) as direct Debian/Ubuntu `.deb` packages (`amd64` / `arm64`) and minisign-signed `.tar.gz` user-local bundles with built-in signed in-app auto-updates:
 
-- **Ubuntu 24.04+ / Pop!_OS / Debian:** **[`.deb` (`amd64`)](https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.5/GitTurtle-0.1.5-3e5c0be49198-linux-amd64.deb)** · **[`.deb` (`arm64`)](https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.5/GitTurtle-0.1.5-3e5c0be49198-linux-arm64.deb)** — install with `sudo apt install ./GitTurtle-0.1.5-3e5c0be49198-linux-amd64.deb`
+- **Ubuntu 24.04+ / Pop!_OS / Debian:** **[Signed APT repository](https://gitturtle.com/install/ubuntu/#apt)** (`sudo apt update && sudo apt upgrade`), or direct **[`.deb` (`amd64`)](https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.5/GitTurtle-0.1.5-3e5c0be49198-linux-amd64.deb)** · **[`.deb` (`arm64`)](https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.5/GitTurtle-0.1.5-3e5c0be49198-linux-arm64.deb)** (`sudo apt install ./GitTurtle-0.1.5-3e5c0be49198-linux-amd64.deb`)
 - **Arch / Omarchy / user-local Linux (with in-app updates):** **[`.tar.gz` (`x86_64`)](https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.5/GitTurtle-0.1.5-3e5c0be49198-linux-x86_64-release.tar.gz)** · **[`.tar.gz` (`aarch64`)](https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.5/GitTurtle-0.1.5-3e5c0be49198-linux-aarch64-release.tar.gz)** — extract and run `python3 GitTurtle-0.1.5-3e5c0be49198-linux-$(uname -m)-release/install.py`
 
 ### Build from source (macOS & Linux)

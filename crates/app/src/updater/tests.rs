@@ -488,6 +488,11 @@ fn worker_managed_origins_emit_managed_and_never_download() {
         },
         InstallOrigin::Dpkg {
             package: "gitturtle".to_owned(),
+            apt_repo_configured: false,
+        },
+        InstallOrigin::Dpkg {
+            package: "gitturtle".to_owned(),
+            apt_repo_configured: true,
         },
         InstallOrigin::Flatpak,
         InstallOrigin::Snap,

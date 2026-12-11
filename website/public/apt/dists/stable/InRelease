@@ -1,0 +1,29 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Origin: GitTurtle
+Label: GitTurtle
+Suite: stable
+Codename: stable
+Date: Thu, 10 Dec 2026 18:16:51 UTC
+Architectures: amd64 arm64
+Components: main
+Acquire-By-Hash: yes
+Description: Signed APT repository for GitTurtle (Ubuntu 24.04+, Pop!_OS, Debian 13+)
+SHA256:
+ 37da8c5e226e12991eec58d80c1c15b69af1bcc8a29e31b59ebe86edeff4ae92             1108 main/binary-amd64/Packages
+ b0c4310a968f9f0d3b1aeed072d7301dc939ad343bf5d35e252206bd91e99975              691 main/binary-amd64/Packages.gz
+ ffd15d34ef09436af6173a667aad8cbdccf7023d6abfae983e6d93c88eb126fb             1108 main/binary-arm64/Packages
+ 54281dddaf105558a4decbdac1a3c8bac481521e1ea93143b4f69e174916d796              695 main/binary-arm64/Packages.gz
+SHA512:
+ d56d1a8cf368052adb96d474c02349f82b666217ff93a83d38650095e7bcc6db195fb2b845e5cc48ecafd345e6061fb5a61fc52ca01ebbfe3d4ad5a3afca7c99             1108 main/binary-amd64/Packages
+ bd91fa9c7f708ffaa7954a2aad7fbbc4209fd0d8ee7f67e31d5cc0918fe14da257094422f652ff8644164c3ce4831363b2af56e1f779241e1a299a9f7ea85217              691 main/binary-amd64/Packages.gz
+ a54f4c8fc56d764f835c8b6b062489d3153a1cd4a82eb01f26edbe722ee10c2c8a1417dfc64677ebe34d680dd666d8eb8c02f6ba56cadc63ea77791aeccf7a90             1108 main/binary-arm64/Packages
+ 4180b634cb7486726638589980efaebded84881eb2843b40e52723fa00beddbcc8ca7d9d1451a87e93d5359d117516c11107b3071add4d1973abcc5ac28fe5b2              695 main/binary-arm64/Packages.gz
+-----BEGIN PGP SIGNATURE-----
+
+iHUEARYKAB0WIQRkhRBWMO/ucmJcRjqs1g7NQ1iqdwUCaxvv+QAKCRCs1g7NQ1iq
+d7wOAPwK8Z4HZ1Rw4zN/T50rubL/XblrB0t1fIbdej3E1N2LXQEArxxKHgknMoWg
+HJ8dBnntWUYQS76Pul0lo1X4ZZABrgQ=
+=R8/g
+-----END PGP SIGNATURE-----

@@ -705,7 +705,7 @@ async fn linux_managed_install_notice_shows_exact_command_and_disables_self_upda
 ) {
     let (app, mut visual) = open_app_window(cx);
     let cx = &mut visual;
-    let cases: [(InstallOrigin, Option<&'static str>); 3] = [
+    let cases: [(InstallOrigin, Option<&'static str>); 4] = [
         (
             InstallOrigin::Pacman {
                 package: "gitturtle-bin".to_owned(),
@@ -715,8 +715,16 @@ async fn linux_managed_install_notice_shows_exact_command_and_disables_self_upda
         (
             InstallOrigin::Dpkg {
                 package: "gitturtle".to_owned(),
+                apt_repo_configured: false,
             },
             None,
+        ),
+        (
+            InstallOrigin::Dpkg {
+                package: "gitturtle".to_owned(),
+                apt_repo_configured: true,
+            },
+            Some("update-managed-command: sudo apt update && sudo apt upgrade"),
         ),
         (
             InstallOrigin::Flatpak,

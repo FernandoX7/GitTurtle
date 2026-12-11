@@ -91,21 +91,31 @@ trusted-ref policy. It never creates or moves a tag.
    context (`GITTURTLE_SIGNING_CONTEXT`). The signing helper executes the
    explicit 5-step inside-out `codesign` plan without `--deep`, handles
    credentials and cleanup; no signing step builds Rust or runs PR code.
-   - **Optional signed update feeds (`sign_updates: true`, with required
-     `release_summary` hashed into `approval_sha256`):** run in **two separate**
+   - **Optional signed update feeds & APT metadata (`sign_updates: true`, with required
+     `release_summary` hashed into `approval_sha256`):** run in **three separate**
      protected GitHub environments — `gitturtle-sparkle-signing`
      (`GITTURTLE_SPARKLE_SIGNING_CONTEXT`, `SPARKLE_EDDSA_PRIVATE_KEY`, on
      `macos-26`, strictly after `sign` appends `build-info.json` so EdDSA
      signatures cover the exact final post-staple `release_archive` bytes and
-     never pre-append `final_archive`) and `gitturtle-linux-signing`
+     never pre-append `final_archive`, preceded by a secret-free
+     [`scripts/release/macos_deltas.py`](../scripts/release/macos_deltas.py) step
+     generating and `BinaryDelta apply` round-trip verifying up to 3 `.delta`
+     patches with fail-closed fallback to full `.zip`), `gitturtle-linux-signing`
      (`GITTURTLE_LINUX_SIGNING_CONTEXT`, `LINUX_MINISIGN_PRIVATE_KEY`,
      `LINUX_MINISIGN_KEY_PASSWORD`, on `ubuntu-24.04`, using pinned
      `minisign 2.0.0` `-S -H` prehashed `ED` signatures; `sign-linux-updates`
      validates each full Linux receipt including `.deb*`, but signs strictly
-     the two `.tar.gz` archives and `linux.json` — never `.deb` packages).
-     Neither key is ever
+     the two `.tar.gz` archives and `linux.json` — never `.deb` packages), and
+     `gitturtle-apt-signing` (`GITTURTLE_APT_SIGNING_CONTEXT`,
+     `APT_GPG_PRIVATE_KEY` exported via `--export-secret-subkeys` so the offline
+     Certify primary key never touches CI, and `APT_GPG_KEY_PASSPHRASE`, on
+     `ubuntu-24.04`, invoking [`scripts/release/apt_repo.py`](../scripts/release/apt_repo.py)
+     to generate and Ed25519/SHA-512 clearsign static `InRelease`, `Packages*`,
+     `by-hash/{SHA256,SHA512}/*`, and exact `_redirects.apt` rules per
+     [ADR 0006](decisions/0006-apt-repository-and-sparkle-deltas.md)).
+     None of these keys is ever
      co-located with the Apple Developer ID `.p12`. Each job independently
-     self-verifies all emitted signatures against the committed public keys in
+     self-verifies all emitted signatures against the committed public keys/fingerprints in
      [`scripts/release/updater-config.json`](../scripts/release/updater-config.json)
      in a secret-free step before uploading its artifact. Keep
      `HOSTED_UPLOAD_PLATFORMS` at `frozenset({"linux"})` in
@@ -128,10 +138,15 @@ trusted-ref policy. It never creates or moves a tag.
    `build_number` and all 5 verified inside-out component signatures), selected
    certificate/Team ID, final executable digest and final archive digest. When
    `sign_updates` is `true`, assembly also cryptographically re-verifies
-   `appcast.xml`, `GitTurtle-<VERSION>-macos-notes.html`, `linux.json`,
-   `linux.json.minisig`, and both `.tar.gz.minisig` files against the exact
-   copied final archives and includes them (plus receipts) in `SHA256SUMS` and
-   `release-manifest.json` so SLSA provenance covers them.
+   `appcast.xml`, `GitTurtle-<VERSION>-macos-notes.html`, any emitted macOS
+   `*.delta` patches, `linux.json`, `linux.json.minisig`, and both
+   `.tar.gz.minisig` files against the exact copied final archives and includes
+   them (plus receipts) in `SHA256SUMS` and `release-manifest.json` so SLSA
+   provenance covers them; it additionally re-verifies the `release-apt-*`
+   static APT repository artifact (`InRelease`, `Packages*`, `by-hash/{SHA256,SHA512}/*`,
+   and `_redirects.apt`) against both copied `.deb` packages and records its
+   verified inventory under `release-manifest.json["update_feeds"]["apt"]`
+   without cluttering the GitHub Releases asset list.
 5. **Publication** is a separate Ubuntu job with `contents: write`,
    `id-token: write`, and `attestations: write`, selected only by an explicit
    `publish: true`. The constant `gitturtle-release` environment must authorize
@@ -341,12 +356,14 @@ release record outside transient run storage before relying on it.
 ### Source validation for assembly and publication
 
 ```sh
-python3 -m py_compile scripts/release/identity.py scripts/release/github.py scripts/release/workflow.py scripts/release/build-dmg.py scripts/release/render-dmg-background.py scripts/release/update-homebrew-cask.py scripts/release/update-aur-package.py
+python3 -m py_compile scripts/release/identity.py scripts/release/github.py scripts/release/workflow.py scripts/release/build-dmg.py scripts/release/render-dmg-background.py scripts/release/update-homebrew-cask.py scripts/release/update-aur-package.py scripts/release/apt_repo.py scripts/release/macos_deltas.py
 python3 scripts/release/workflow.py --help
+python3 scripts/release/apt_repo.py --help
+python3 scripts/release/macos_deltas.py --help
 python3 scripts/release/update-homebrew-cask.py --help
 python3 scripts/release/update-aur-package.py --help
 python3 -m unittest discover -s scripts/ci/tests -p 'test_release*.py'
-python3 -m unittest scripts/ci/tests/test_build_dmg.py scripts/ci/tests/test_sign_macos.py scripts/ci/tests/test_package_macos.py scripts/ci/tests/test_package_deb.py scripts/ci/tests/test_aur_package.py
+python3 -m unittest scripts/ci/tests/test_build_dmg.py scripts/ci/tests/test_sign_macos.py scripts/ci/tests/test_package_macos.py scripts/ci/tests/test_package_deb.py scripts/ci/tests/test_aur_package.py scripts/ci/tests/test_apt_repo.py scripts/ci/tests/test_macos_deltas.py
 actionlint -shellcheck='' -pyflakes='' .github/workflows/release.yml
 ```
 

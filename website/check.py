@@ -92,6 +92,132 @@ def _load_update_feed(repo_root):
     return module
 
 
+def _load_apt_repo(repo_root):
+    script = Path(repo_root) / "scripts/release/apt_repo.py"
+    if not script.is_file() or script.is_symlink():
+        script = ROOT.parent / "scripts/release/apt_repo.py"
+    if not script.is_file() or script.is_symlink():
+        return None
+    name = "gitturtle_website_apt_repo"
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, script)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+APT_MUTABLE_MAX_AGE = {
+    "/apt/gitturtle-archive-keyring.asc": 3600,
+    "/apt/dists/stable/InRelease": 300,
+    "/apt/dists/stable/main/binary-amd64/Packages": 300,
+    "/apt/dists/stable/main/binary-amd64/Packages.gz": 300,
+    "/apt/dists/stable/main/binary-arm64/Packages": 300,
+    "/apt/dists/stable/main/binary-arm64/Packages.gz": 300,
+}
+APT_IMMUTABLE_PATTERNS = frozenset({
+    "/apt/dists/stable/main/binary-amd64/by-hash/SHA256/*",
+    "/apt/dists/stable/main/binary-amd64/by-hash/SHA512/*",
+    "/apt/dists/stable/main/binary-arm64/by-hash/SHA256/*",
+    "/apt/dists/stable/main/binary-arm64/by-hash/SHA512/*",
+})
+REQUIRED_APT_HEADER_PATTERNS = frozenset(APT_MUTABLE_MAX_AGE) | APT_IMMUTABLE_PATTERNS
+
+
+def _parse_headers_cache_control(headers_path):
+    rules = {}
+    current = None
+    for raw in headers_path.read_text(encoding="utf-8").splitlines():
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if not raw[0].isspace():
+            current = stripped
+            rules.setdefault(current, [])
+        elif current is not None and ":" in stripped and not stripped.startswith("!"):
+            name, value = stripped.split(":", 1)
+            if name.strip().lower() == "cache-control":
+                rules[current].append(value.strip())
+    return rules
+
+
+def _check_apt_cache_headers(headers_path):
+    errors = []
+    rules = _parse_headers_cache_control(headers_path)
+    for pattern in sorted(REQUIRED_APT_HEADER_PATTERNS):
+        if pattern not in rules:
+            errors.append(f"_headers: missing required APT cache rule for {pattern}")
+            continue
+        cc_values = rules[pattern]
+        if len(cc_values) != 1:
+            errors.append(f"_headers: {pattern} must declare exactly one Cache-Control header")
+            continue
+        directives = [part.strip().lower() for part in cc_values[0].split(",") if part.strip()]
+        if pattern in APT_IMMUTABLE_PATTERNS:
+            if "immutable" not in directives:
+                errors.append(f"_headers: {pattern} must declare immutable Cache-Control")
+            continue
+        max_limit = APT_MUTABLE_MAX_AGE[pattern]
+        if "immutable" in directives:
+            errors.append(f"_headers: mutable APT path {pattern} must not declare immutable")
+        if "must-revalidate" not in directives:
+            errors.append(f"_headers: mutable APT path {pattern} must declare must-revalidate")
+        max_ages = [d for d in directives if d.startswith("max-age=")]
+        if len(max_ages) != 1 or not max_ages[0][8:].isdigit():
+            errors.append(f"_headers: mutable APT path {pattern} must declare numeric max-age")
+        elif int(max_ages[0][8:]) > max_limit:
+            errors.append(
+                f"_headers: mutable APT path {pattern} max-age={max_ages[0][8:]} exceeds {max_limit}s bound"
+            )
+    return errors
+
+
+def check_apt_dir(public, root):
+    """Strictly validate optional `public/apt/` static APT repo and `public/_redirects`."""
+    apt_dir = public / "apt"
+    redirects = public / "_redirects"
+    has_apt = os.path.lexists(apt_dir)
+    has_redirects = os.path.lexists(redirects)
+    if not has_apt and not has_redirects:
+        return []
+    if has_redirects and not has_apt:
+        return ["public/_redirects: unexpected redirect rules without public/apt/"]
+    if apt_dir.is_symlink() or not apt_dir.is_dir():
+        return ["public/apt: must be a regular directory"]
+    if not has_redirects or redirects.is_symlink() or not redirects.is_file():
+        return ["public/_redirects: signed public/apt/ requires regular static _redirects file"]
+
+    apt_mod = _load_apt_repo(root.parent)
+    if apt_mod is None:
+        return ["public/apt: apt_repo.py validator is unavailable"]
+    config_path = root.parent / "scripts/release/updater-config.json"
+    if not config_path.is_file():
+        config_path = ROOT.parent / "scripts/release/updater-config.json"
+    try:
+        cfg = apt_mod.load_apt_config(config_path, require_keys=True)
+    except apt_mod.AptRepoError as error:
+        return [f"public/apt: {error}"]
+
+    errors = []
+    try:
+        apt_mod.verify_apt_repo(
+            apt_dir,
+            primary_fingerprint=cfg["primary_fingerprint"],
+            signing_subkey_fingerprints=cfg["signing_subkey_fingerprints"],
+            expected_public_key_sha256=cfg["public_key_sha256"],
+            redirects_path=redirects,
+            retain_versions=cfg["retain_versions"],
+        )
+    except apt_mod.AptRepoError as error:
+        errors.append(f"public/apt: {error}")
+
+    headers_path = public / "_headers"
+    if headers_path.is_file() and not headers_path.is_symlink():
+        errors.extend(_check_apt_cache_headers(headers_path))
+    return errors
+
+
 def check_updates_dir(public, root):
     """Strictly validate optional `public/updates/` static signed feeds without relaxing site rules."""
     updates = public / "updates"
@@ -425,14 +551,27 @@ def check_headers(public):
         directives = {item.strip().lower() for item in headers.get("cache-control", "").split(",")}
         if "immutable" not in directives:
             continue
+        by_hash_match = re.fullmatch(
+            r"/apt/dists/stable/main/binary-(?:amd64|arm64)/by-hash/(SHA256|SHA512)/\*",
+            pattern,
+        )
         assets = [path for path in public.rglob("*")
                   if path.is_file() and fnmatchcase("/" + path.relative_to(public).as_posix(), pattern)]
         if not assets:
+            if by_hash_match and not os.path.lexists(public / "apt"):
+                continue
             errors.append(f"_headers: immutable rule matches no files: {pattern}")
         for asset in assets:
-            digest = hashlib.sha256(asset.read_bytes()).hexdigest()
-            if not any(part == digest[:12] for part in asset.name.split(".")):
-                errors.append(f"{asset.name}: immutable URL needs its current 12-character SHA-256 prefix")
+            raw = asset.read_bytes()
+            if by_hash_match:
+                algo = by_hash_match.group(1)
+                expected_hex = hashlib.sha256(raw).hexdigest() if algo == "SHA256" else hashlib.sha512(raw).hexdigest()
+                if asset.name != expected_hex:
+                    errors.append(f"{asset.name}: APT by-hash immutable URL must equal its exact {algo} digest")
+            else:
+                digest = hashlib.sha256(raw).hexdigest()
+                if not any(part == digest[:12] for part in asset.name.split(".")):
+                    errors.append(f"{asset.name}: immutable URL needs its current 12-character SHA-256 prefix")
     return errors
 
 
@@ -526,6 +665,7 @@ def check_site(root=ROOT, write_sitemap=False):
                 errors.append(f"{target.name}: differs from its source, so it needs source_sha256 and method")
     errors.extend(check_headers(public))
     errors.extend(check_updates_dir(public, root))
+    errors.extend(check_apt_dir(public, root))
     errors.extend(check_pages(public, documents, write_sitemap and not errors))
     return errors
 
