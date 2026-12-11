@@ -824,3 +824,113 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
           include-hidden-files: false
+
+  post-release-pr:
+    name: Open post-release sync PR (feeds, APT, cask, AUR, README, website)
+    needs: [context, assemble, publish]
+    if: >-
+      !cancelled() && inputs.publish && inputs.sign_updates &&
+      inputs.macos_signing == 'notarized' &&
+      needs.context.outputs.linux == 'true' &&
+      needs.context.outputs.macos == 'true' &&
+      needs.context.result == 'success' &&
+      needs.assemble.result == 'success' &&
+      needs.publish.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # Push release/post-v<VERSION> branch (never main).
+      pull-requests: write # Open ready-to-merge post-release sync PR.
+      actions: read
+    env:
+      RELEASE_CONTEXT: ${{ needs.context.outputs.context }}
+      ASSEMBLY_SHA256: ${{ needs.assemble.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assembly-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/post-release-assembly
+          digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-apt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/post-release-apt
+          digest-mismatch: error
+      - name: Verify artifacts, sync feeds/APT/cask/AUR/docs/website, and run checks
+        id: prepare
+        run: |
+          python3 scripts/release/prepare-post-release.py \
+            --assembly "$RUNNER_TEMP/post-release-assembly" \
+            --apt-artifact "$RUNNER_TEMP/post-release-apt" \
+            --expected-manifest-sha256 "$ASSEMBLY_SHA256" \
+            --check-env-context \
+            --github-output "$GITHUB_OUTPUT"
+      - name: Push post-release branch and open ready-to-merge PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          POST_VERSION: ${{ steps.prepare.outputs.version }}
+          POST_COMMIT12: ${{ steps.prepare.outputs.commit12 }}
+          POST_BUILD: ${{ steps.prepare.outputs.build }}
+          POST_BRANCH: ${{ steps.prepare.outputs.branch }}
+          POST_TITLE: ${{ steps.prepare.outputs.title }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$POST_BRANCH"
+          git add -A -- \
+            website/public/updates/ \
+            website/public/apt/ \
+            website/public/_redirects \
+            website/public/index.html \
+            website/public/install/ \
+            website/public/releases/ \
+            website/guides/reference/ \
+            packaging/homebrew/gitturtle.rb \
+            packaging/aur/gitturtle-bin/ \
+            README.md \
+            docs/linux.md \
+            docs/user-guide.md
+          if [[ -n "$(git status --porcelain --untracked-files=all | grep -v '^[MADRC] ' || true)" ]]; then
+            echo "error: unexpected unstaged or untracked files outside post-release allowlist" >&2
+            git status --short >&2
+            exit 1
+          fi
+          if git diff --cached --quiet; then
+            echo "Post-release surfaces are already up to date for v${POST_VERSION}." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git commit -m "$POST_TITLE"
+          gh auth setup-git --hostname github.com
+          git push --force origin "HEAD:refs/heads/${POST_BRANCH}"
+          PR_BODY="$(cat <<EOF
+          ## Summary
+          Automated post-release synchronization for **GitTurtle \`v${POST_VERSION}\`** (build \`${POST_BUILD}\`, commit \`${POST_COMMIT12}\`) from [release run](${RUN_URL}).
+
+          - Updated signed macOS Sparkle feed (\`website/public/updates/macos/appcast.xml\`, \`notes/${POST_VERSION}.html\`) and Linux minisign feed (\`website/public/updates/linux.json{,.minisig}\`).
+          - Updated OpenPGP-signed APT repository metadata (\`website/public/apt/\`) and Cloudflare Pages redirects (\`website/public/_redirects\`).
+          - Synced \`packaging/homebrew/gitturtle.rb\` and \`packaging/aur/gitturtle-bin/{PKGBUILD,.SRCINFO}\`.
+          - Synced \`README.md\`, \`docs/linux.md\`, \`docs/user-guide.md\`, \`website/public/index.html\`, \`website/guides/reference/**\`, and regenerated \`website/public/\`.
+
+          ## Verification
+          - Verified \`release-manifest.json\` against \`ASSEMBLY_SHA256\` and \`RELEASE_CONTEXT\`, plus every feed and APT file digest.
+          - Ran \`scripts/check-docs-sync.py\`, \`scripts/check-agent-guidance.py\`, \`website/check.py\`, and \`website/build_guides.py --check\`.
+
+          ## Remaining owner action
+          - Review and squash-merge this PR (all doc-sync, guidance, APT, and website checks passed above; close & reopen if you want \`Quality\` to re-run on the PR). Cloudflare Pages deploys \`gitturtle.com\` automatically on merge.
+          - Copy \`packaging/homebrew/gitturtle.rb\` to \`FernandoX7/homebrew-tap\`.
+          EOF
+          )"
+          EXISTING_URL="$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --head "$POST_BRANCH" --state open --json url --jq '.[0].url // ""')"
+          if [[ -n "$EXISTING_URL" ]]; then
+            gh pr edit "$EXISTING_URL" --title "$POST_TITLE" --body "$PR_BODY"
+            PR_URL="$EXISTING_URL"
+          else
+            PR_URL="$(gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$POST_BRANCH" --title "$POST_TITLE" --body "$PR_BODY")"
+          fi
+          printf '### Post-release sync PR\n- %s\n' "$PR_URL" >> "$GITHUB_STEP_SUMMARY"

@@ -237,17 +237,27 @@ or authorizes publication.
    Silicon macOS before pushing the tap update ([Homebrew cask guide](../packaging/homebrew/README.md),
    which also records eligibility thresholds for future submission to official
    `homebrew/homebrew-cask`).
-9. **Sync README, docs, and website download links (enforced in CI):** In the
-   same post-release commit that publishes `website/public/updates/` and
-   `website/public/apt/`, run
-   [`scripts/release/sync-release-docs.py`](../scripts/release/sync-release-docs.py)
-   against the verified local `release-manifest.json` (and optional `SHA256SUMS`)
-   to update `README.md`, `docs/linux.md`, `docs/user-guide.md`,
-   `website/public/index.html`, and `website/guides/reference/` atomically and
-   rebuild `website/public/` via `website/build_guides.py`. Verify with
-   `python3 scripts/check-docs-sync.py` (which cross-checks `linux.json`,
-   `appcast.xml`, Homebrew cask, APT `Packages`, and all user-facing download
-   links/digests and fails closed on any drift).
+9. **Automated post-release sync PR (`post-release-pr` job in `release.yml`):**
+   Immediately after `publish` succeeds on a unified signed release
+   (`platforms: linux,macos`, `macos_signing: notarized`, `sign_updates: true`,
+   `publish: true`), the secret-free `post-release-pr` job runs
+   [`scripts/release/prepare-post-release.py`](../scripts/release/prepare-post-release.py)
+   against the verified `release-assembly` and `release-apt` artifacts to:
+   - publish `website/public/updates/` (`appcast.xml`, `macos/notes/<ver>.html`
+     with orphaned note pruning, `linux.json{,.minisig}`),
+   - publish `website/public/apt/` and `website/public/_redirects`,
+   - sync `packaging/homebrew/gitturtle.rb` and `packaging/aur/gitturtle-bin/{PKGBUILD,.SRCINFO}`,
+   - sync `README.md`, `docs/linux.md`, `docs/user-guide.md`,
+     `website/public/index.html`, and `website/guides/reference/**` via
+     [`scripts/release/sync-release-docs.py`](../scripts/release/sync-release-docs.py)
+     (and regenerate `website/public/` via `website/build_guides.py`),
+   - verify everything with `check-docs-sync.py`, `check-agent-guidance.py`,
+     `website/check.py`, and `website/build_guides.py --check`,
+   - push `release/post-v<VERSION>` and open a ready-to-merge PR targeting `main`
+     (owner reviews and squash-merges; Cloudflare Pages deploys `gitturtle.com`
+     on merge, and `check-docs-sync.py` blocks any future drift in CI).
+   You can also run `scripts/release/sync-release-docs.py --manifest /path/to/release-manifest.json`
+   or `scripts/release/prepare-post-release.py` locally whenever needed.
 
 A rehearsal is useful evidence, not authorization to publish a later arbitrary
 version. The context digest deliberately excludes workflow run IDs so the same
@@ -367,13 +377,14 @@ release record outside transient run storage before relying on it.
 ### Source validation for assembly and publication
 
 ```sh
-python3 -m py_compile scripts/release/identity.py scripts/release/github.py scripts/release/workflow.py scripts/release/build-dmg.py scripts/release/render-dmg-background.py scripts/release/update-homebrew-cask.py scripts/release/update-aur-package.py scripts/release/sync-release-docs.py scripts/release/apt_repo.py scripts/release/macos_deltas.py
+python3 -m py_compile scripts/release/identity.py scripts/release/github.py scripts/release/workflow.py scripts/release/build-dmg.py scripts/release/render-dmg-background.py scripts/release/update-homebrew-cask.py scripts/release/update-aur-package.py scripts/release/sync-release-docs.py scripts/release/prepare-post-release.py scripts/release/apt_repo.py scripts/release/macos_deltas.py
 python3 scripts/release/workflow.py --help
 python3 scripts/release/apt_repo.py --help
 python3 scripts/release/macos_deltas.py --help
 python3 scripts/release/update-homebrew-cask.py --help
 python3 scripts/release/update-aur-package.py --help
 python3 scripts/release/sync-release-docs.py --help
+python3 scripts/release/prepare-post-release.py --help
 python3 -m unittest discover -s scripts/ci/tests -p 'test_release*.py'
 python3 -m unittest scripts/ci/tests/test_build_dmg.py scripts/ci/tests/test_sign_macos.py scripts/ci/tests/test_package_macos.py scripts/ci/tests/test_package_deb.py scripts/ci/tests/test_aur_package.py scripts/ci/tests/test_apt_repo.py scripts/ci/tests/test_macos_deltas.py
 actionlint -shellcheck='' -pyflakes='' .github/workflows/release.yml
