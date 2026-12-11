@@ -24,7 +24,7 @@
   <meta name="twitter:image:alt" content="The GitTurtle turtle icon and “A calmer home for your Git” above the native History view and its branch graph.">
   <link rel="icon" type="image/png" href="/assets/app-icon.png">
   <link rel="preload" href="/fonts/manrope-latin.a30ddcd34970.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/styles.css?v=7">
+  <link rel="stylesheet" href="/styles.css?v=8">
   <script src="/site.js" defer></script>
   <script type="application/ld+json">
   {
@@ -114,8 +114,14 @@
           <div class="dock-cmd">
             <pre class="dock-pre dock-pre-prompt" tabindex="0" data-label="macOS — Homebrew Cask"><code id="cmd-macos"><span class="cmd-line">brew install --cask fernandox7/tap/gitturtle</span></code></pre>
             <button type="button" class="dock-copy" data-copy-target="cmd-macos" data-copy-label="Copy" aria-label="Copy macOS Homebrew command">
-              <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-              <span class="dock-copy-text">Copy</span>
+              <span class="dock-copy-state dock-copy-idle">
+                <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                <span class="dock-copy-text">Copy</span>
+              </span>
+              <span class="dock-copy-state dock-copy-done" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>
+                <span>Copied</span>
+              </span>
             </button>
             <span class="sr-only" role="status" data-copy-status></span>
           </div>
@@ -132,8 +138,14 @@
             <div class="dock-cmd-bar">
               <span class="dock-cmd-title">Signed APT repository setup</span>
               <button type="button" class="dock-copy" data-copy-target="cmd-ubuntu" data-copy-label="Copy APT setup" aria-label="Copy APT setup for Ubuntu and Pop!_OS">
-                <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                <span class="dock-copy-text">Copy APT setup</span>
+                <span class="dock-copy-state dock-copy-idle">
+                  <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  <span class="dock-copy-text">Copy APT setup</span>
+                </span>
+                <span class="dock-copy-state dock-copy-done" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>
+                  <span>Copied</span>
+                </span>
               </button>
               <span class="sr-only" role="status" data-copy-status></span>
             </div>
@@ -174,8 +186,14 @@ sudo apt update &amp;&amp; sudo apt install gitturtle</code></pre>
             <pre class="dock-pre dock-pre-prompt" tabindex="0" data-label="Arch &amp; Omarchy — Extract &amp; install"><code id="cmd-arch"><span class="cmd-line">tar -xzf GitTurtle-0.1.5-3e5c0be49198-linux-x86_64-release.tar.gz</span>
 <span class="cmd-line">python3 GitTurtle-0.1.5-3e5c0be49198-linux-x86_64-release/install.py</span></code></pre>
             <button type="button" class="dock-copy" data-copy-target="cmd-arch" data-copy-label="Copy" aria-label="Copy Arch and Omarchy install commands">
-              <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-              <span class="dock-copy-text">Copy</span>
+              <span class="dock-copy-state dock-copy-idle">
+                <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                <span class="dock-copy-text">Copy</span>
+              </span>
+              <span class="dock-copy-state dock-copy-done" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>
+                <span>Copied</span>
+              </span>
             </button>
             <span class="sr-only" role="status" data-copy-status></span>
           </div>

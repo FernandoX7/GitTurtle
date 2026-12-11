@@ -24,8 +24,8 @@
   <meta name="twitter:image:alt" content="The GitTurtle turtle icon and “A calmer home for your Git” above the native History view and its branch graph.">
   <link rel="icon" type="image/png" href="/assets/app-icon.png">
   <link rel="preload" href="/fonts/manrope-latin.a30ddcd34970.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/styles.css?v=7">
-  <link rel="stylesheet" href="/guides.css">
+  <link rel="stylesheet" href="/styles.css?v=8">
+  <link rel="stylesheet" href="/guides.css?v=2">
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Home", "item": "https://gitturtle.com/"}, {"@type": "ListItem", "position": 2, "name": "Release status", "item": "https://gitturtle.com/releases/"}]}</script>
 </head>
 <body class="guide-page">
@@ -46,7 +46,7 @@
       <header class="guide-intro"><h1>Releases and platform status</h1><p>Published GitTurtle 0.1.5 macOS and Linux release channels, SHA-256 checksums, signed update feeds, and exercised desktop platform coverage.</p></header>
       <h2 id="channels">Distribution &amp; update channels</h2>
 <p>Compare published <code>v0.1.5</code> packages, signatures, and <a href="/docs/updates/">in-app update behavior</a> across macOS and Linux.</p>
-<div class="guide-table"><table><caption>Distribution and update channels for GitTurtle v0.1.5 (build 6)</caption><thead><tr><th scope="col">Channel</th><th scope="col">Target &amp; architecture</th><th scope="col">Verification</th><th scope="col">Update behavior</th></tr></thead><tbody>
+<div class="guide-table" role="region" aria-label="Distribution and update channels for GitTurtle v0.1.5" tabindex="0"><table><caption>Distribution and update channels for GitTurtle v0.1.5 (build 6)</caption><thead><tr><th scope="col">Channel</th><th scope="col">Target &amp; architecture</th><th scope="col">Verification</th><th scope="col">Update behavior</th></tr></thead><tbody>
 <tr><th scope="row">macOS Homebrew Cask</th><td>Apple Silicon (<code>arm64</code>, macOS 12+)</td><td>Developer ID, dual notarization, <code>.dmg</code> SHA-256</td><td>Sparkle EdDSA updates (<code>auto_updates true</code>) or <code>brew upgrade</code></td></tr>
 <tr><th scope="row">macOS Direct (<code>.dmg</code> / <code>.zip</code>)</th><td>Apple Silicon (<code>arm64</code>, macOS 12+)</td><td>Developer ID, dual notarization, <code>SHA256SUMS</code>, SLSA</td><td>Opt-in Sparkle <code>2.10.1</code> EdDSA appcast &amp; deltas (<code>v0.1.6+</code>)</td></tr>
 <tr><th scope="row">Linux APT Repository</th><td><code>amd64</code> &amp; <code>arm64</code> (<code>glibc 2.39+</code>)</td><td>OpenPGP <code>InRelease</code> (<code>8F5DB561…C72681E</code>)</td><td>Notify-only; upgrade via <code>sudo apt update &amp;&amp; sudo apt upgrade</code></td></tr>

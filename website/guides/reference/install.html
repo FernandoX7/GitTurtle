@@ -27,7 +27,7 @@ sudo apt install gitturtle</code></pre>
 </div>
 <h2 id="updates-matrix">Update &amp; verification matrix</h2>
 <p>Every official package is cryptographically verified and cooperates with your platform’s software manager. Read <a href="/docs/updates/">Updates and security</a> for full transport and signature guarantees.</p>
-<div class="guide-table"><table><caption>Official v0.1.5 channels, verification, and update behavior</caption><thead><tr><th scope="col">Channel</th><th scope="col">Verification</th><th scope="col">In-app update behavior</th></tr></thead><tbody>
+<div class="guide-table" role="region" aria-label="Official v0.1.5 channels, verification, and update behavior" tabindex="0"><table><caption>Official v0.1.5 channels, verification, and update behavior</caption><thead><tr><th scope="col">Channel</th><th scope="col">Verification</th><th scope="col">In-app update behavior</th></tr></thead><tbody>
 <tr><th scope="row">macOS Homebrew Cask</th><td>Developer ID, dual notarization, <code>.dmg</code> SHA-256</td><td>Sparkle EdDSA updates (<code>auto_updates true</code>) or <code>brew upgrade</code></td></tr>
 <tr><th scope="row">macOS Direct <code>.dmg</code> / <code>.zip</code></th><td><code>SHA256SUMS</code>, Sigstore SLSA provenance, <code>spctl</code></td><td>Opt-in Sparkle <code>2.10.1</code> EdDSA appcast &amp; deltas (<code>v0.1.6+</code>)</td></tr>
 <tr><th scope="row">Linux APT Repository</th><td>OpenPGP <code>InRelease</code> &amp; keyring SHA-256</td><td>Notify-only; upgrade with <code>sudo apt update &amp;&amp; sudo apt upgrade</code></td></tr>

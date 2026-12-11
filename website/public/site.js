@@ -163,6 +163,8 @@ for (const dock of document.querySelectorAll('[data-install-dock]')) {
       button.hidden = true;
       continue;
     }
+    const idleEl = button.querySelector('.dock-copy-idle');
+    const doneEl = button.querySelector('.dock-copy-done');
     const textEl = button.querySelector('.dock-copy-text');
     const statusEl = button.parentElement?.querySelector('[data-copy-status]') || null;
     const defaultLabel = (button.dataset.copyLabel || textEl?.textContent || 'Copy').trim();
@@ -190,8 +192,13 @@ for (const dock of document.querySelectorAll('[data-install-dock]')) {
     function resetButton() {
       resetTimer = null;
       button.classList.remove('is-copied', 'is-copy-error');
-      const currentSvg = button.querySelector('svg');
-      if (currentSvg) currentSvg.replaceWith(createCopyIcon('copy'));
+      if (idleEl && doneEl) {
+        idleEl.removeAttribute('aria-hidden');
+        doneEl.setAttribute('aria-hidden', 'true');
+      } else {
+        const currentSvg = button.querySelector('svg');
+        if (currentSvg) currentSvg.replaceWith(createCopyIcon('copy'));
+      }
       if (textEl) textEl.textContent = defaultLabel;
       button.setAttribute('aria-label', defaultAria);
       if (statusEl) statusEl.textContent = '';
@@ -203,9 +210,14 @@ for (const dock of document.querySelectorAll('[data-install-dock]')) {
         if (resetTimer !== null) clearTimeout(resetTimer);
         button.classList.remove('is-copy-error');
         button.classList.add('is-copied');
-        const currentSvg = button.querySelector('svg');
-        if (currentSvg) currentSvg.replaceWith(createCopyIcon('check'));
-        if (textEl) textEl.textContent = 'Copied';
+        if (idleEl && doneEl) {
+          idleEl.setAttribute('aria-hidden', 'true');
+          doneEl.removeAttribute('aria-hidden');
+        } else {
+          const currentSvg = button.querySelector('svg');
+          if (currentSvg) currentSvg.replaceWith(createCopyIcon('check'));
+          if (textEl) textEl.textContent = 'Copied';
+        }
         button.setAttribute('aria-label', 'Copied to clipboard');
         announceStatus('Copied to clipboard.');
         resetTimer = setTimeout(resetButton, 2000);
@@ -213,8 +225,13 @@ for (const dock of document.querySelectorAll('[data-install-dock]')) {
         if (resetTimer !== null) clearTimeout(resetTimer);
         button.classList.remove('is-copied');
         button.classList.add('is-copy-error');
-        const currentSvg = button.querySelector('svg');
-        if (currentSvg) currentSvg.replaceWith(createCopyIcon('copy'));
+        if (idleEl && doneEl) {
+          idleEl.removeAttribute('aria-hidden');
+          doneEl.setAttribute('aria-hidden', 'true');
+        } else {
+          const currentSvg = button.querySelector('svg');
+          if (currentSvg) currentSvg.replaceWith(createCopyIcon('copy'));
+        }
         if (textEl) textEl.textContent = 'Select to copy';
         button.setAttribute('aria-label', 'Select to copy — clipboard unavailable; command selected');
         try {
@@ -271,6 +288,7 @@ if (screenshotLinks.length && typeof window.HTMLDialogElement?.prototype.showMod
   function setActualSize(actual, x = 0.5, y = 0.5) {
     dialog.classList.toggle('actual-size', actual);
     scale.textContent = actual ? 'Fit to window' : 'Actual size';
+    scale.setAttribute('aria-pressed', String(actual));
     viewport.tabIndex = actual ? 0 : -1;
     if (actual) {
       viewport.scrollLeft = photo.clientWidth * x - viewport.clientWidth / 2;

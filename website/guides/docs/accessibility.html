@@ -12,7 +12,7 @@
 <p class="note"><strong>Verification status:</strong> Automated AccessKit and AT-SPI adapter tree tests verify roles, names, active descendants, clipping, modal isolation, and live-region announcements on every build. Full live macOS VoiceOver and Linux Orca speech-synthesis sessions remain separate manual passes recorded under <a href="/releases/#coverage">desktop coverage</a>.</p>
 <h2 id="keyboard">Keyboard-first workflow</h2>
 <p>Every major GitTurtle panel and list is reachable without a pointer. Lists that manage a selection (the repository navigator, project list pane, History commits, changed files, Working Changes files, Blame, Reflog, and Stashes) act as single <code>Tab</code> stops in visual order so you do not have to tab through hundreds of individual rows.</p>
-<div class="guide-table"><table><thead><tr><th scope="col">Action</th><th scope="col">macOS</th><th scope="col">Linux</th></tr></thead><tbody>
+<div class="guide-table" role="region" aria-label="Keyboard shortcuts" tabindex="0"><table><thead><tr><th scope="col">Action</th><th scope="col">macOS</th><th scope="col">Linux</th></tr></thead><tbody>
 <tr><th scope="row">Quick Open tracked file</th><td><code>Command-P</code></td><td><code>Ctrl+P</code></td></tr>
 <tr><th scope="row">Open Command Palette</th><td><code>Command-Shift-P</code></td><td><code>Ctrl+Shift+P</code></td></tr>
 <tr><th scope="row">Search Keyboard Shortcuts</th><td><code>Command-?</code></td><td><code>Ctrl+?</code></td></tr>

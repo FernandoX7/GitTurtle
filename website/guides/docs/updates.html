@@ -28,7 +28,7 @@
 </ul>
 <h3>Package-manager deference (notify only)</h3>
 <p>GitTurtle never invokes <code>sudo</code>, <code>pkexec</code>, or <code>doas</code> and never modifies files owned by a system package manager or read-only store. Instead, <strong>Settings → Updates</strong> and the update notice display the exact upgrade command or guidance for your install method:</p>
-<div class="guide-table"><table><thead><tr><th scope="col">Install source</th><th scope="col">Detection signal</th><th scope="col">Update behavior</th></tr></thead><tbody>
+<div class="guide-table" role="region" aria-label="Linux install-source update behavior" tabindex="0"><table><thead><tr><th scope="col">Install source</th><th scope="col">Detection signal</th><th scope="col">Update behavior</th></tr></thead><tbody>
 <tr><th scope="row">User-local bundle (<code>~/.local/bin/gitturtle</code>)</th><td>Matches <code>~/.local/bin/gitturtle</code> with safe permissions and ownership</td><td>One-click <strong>Install &amp; Restart</strong> (or optional install on quit) with atomic swap and rollback</td></tr>
 <tr><th scope="row">Signed APT repository</th><td><code>dpkg-query</code> ownership plus <code>/etc/apt/sources.list.d/gitturtle.sources</code> (or configured APT source)</td><td>Notify only with copyable <code>sudo apt update &amp;&amp; sudo apt upgrade</code></td></tr>
 <tr><th scope="row">Standalone <code>.deb</code> (<code>dpkg</code>)</th><td><code>dpkg-query</code> ownership without GitTurtle’s APT source configured</td><td>Notify only with <a href="/install/ubuntu/#apt">APT repository</a> or <a href="https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.5">GitHub Releases</a> guidance</td></tr>
