@@ -31,8 +31,9 @@ use crate::manifest::{
     verify_and_parse_manifest,
 };
 use crate::origin::{
-    InstallOrigin, OriginProbe, UserLocalCheck, classify_with_probes, escape_dpkg_glob,
-    is_valid_package_name, parse_dpkg_query_owner, parse_pacman_owner, verify_system_tool,
+    InstallOrigin, OriginProbe, UserLocalCheck, apt_sources_has_gitturtle_repo,
+    classify_with_probes, escape_dpkg_glob, is_valid_package_name, parse_dpkg_query_owner,
+    parse_pacman_owner, verify_system_tool,
 };
 use crate::state::{AvailableUpdate, StateMachine, UpdaterState};
 use crate::test_signer::TestKeyPair;
@@ -1397,6 +1398,7 @@ struct FakeProbe {
     snap_env: bool,
     pacman: Option<String>,
     dpkg: Option<String>,
+    apt_repo_configured: bool,
     uid: u32,
     euid: u32,
     gid: u32,
@@ -1414,6 +1416,7 @@ impl Default for FakeProbe {
             snap_env: false,
             pacman: None,
             dpkg: None,
+            apt_repo_configured: false,
             uid: 1000,
             euid: 1000,
             gid: 1000,
@@ -1449,6 +1452,9 @@ impl OriginProbe for FakeProbe {
     }
     fn query_dpkg_owner(&self, _exe: &[u8]) -> Option<String> {
         self.dpkg.clone()
+    }
+    fn has_gitturtle_apt_source(&self) -> bool {
+        self.apt_repo_configured
     }
     fn uid(&self) -> u32 {
         self.uid
@@ -1570,14 +1576,151 @@ fn linux_origin_all_8_tiers_and_parsers() {
     );
     let p = FakeProbe {
         dpkg: parse_dpkg_query_owner("gitturtle:amd64: /usr/bin/gitturtle\n"),
+        apt_repo_configured: false,
         ..Default::default()
     };
+    let standalone_dpkg = classify_with_probes(&p);
     assert_eq!(
-        classify_with_probes(&p),
+        standalone_dpkg,
         InstallOrigin::Dpkg {
-            package: "gitturtle".to_owned()
+            package: "gitturtle".to_owned(),
+            apt_repo_configured: false,
         }
     );
+    assert_eq!(standalone_dpkg.update_command(), None);
+    assert!(
+        standalone_dpkg
+            .guidance()
+            .contains("https://gitturtle.com/install/ubuntu/")
+    );
+
+    let p_apt = FakeProbe {
+        dpkg: parse_dpkg_query_owner("gitturtle:amd64: /usr/bin/gitturtle\n"),
+        apt_repo_configured: true,
+        ..Default::default()
+    };
+    let apt_dpkg = classify_with_probes(&p_apt);
+    assert_eq!(
+        apt_dpkg,
+        InstallOrigin::Dpkg {
+            package: "gitturtle".to_owned(),
+            apt_repo_configured: true,
+        }
+    );
+    assert_eq!(
+        apt_dpkg.update_command(),
+        Some("sudo apt update && sudo apt upgrade")
+    );
+    assert!(
+        apt_dpkg
+            .guidance()
+            .contains("sudo apt update && sudo apt upgrade")
+    );
+
+    // APT .sources (deb822) and .list parser edge cases.
+    assert!(apt_sources_has_gitturtle_repo(
+        "gitturtle.sources",
+        "Types: deb\nURIs: https://gitturtle.com/apt/\nSuites: stable\nComponents: main\nSigned-By: /etc/apt/keyrings/gitturtle-archive-keyring.asc\n"
+    ));
+    assert!(apt_sources_has_gitturtle_repo(
+        "gitturtle.sources",
+        "Types: deb\nURIs:\n https://example.invalid/repo\n https://gitturtle.com/apt\nSuites: stable\nComponents: main\n"
+    ));
+    assert!(!apt_sources_has_gitturtle_repo(
+        "gitturtle.sources",
+        "Enabled: no\nTypes: deb\nURIs: https://gitturtle.com/apt/\nSuites: stable\nComponents: main\n"
+    ));
+    assert!(!apt_sources_has_gitturtle_repo(
+        "gitturtle.sources",
+        "Types: deb-src\nURIs: https://gitturtle.com/apt/\nSuites: stable\nComponents: main\n"
+    ));
+    assert!(!apt_sources_has_gitturtle_repo(
+        "gitturtle.sources",
+        "Types: deb\nURIs: http://gitturtle.com/apt/\nSuites: stable\nComponents: main\n"
+    ));
+    assert!(!apt_sources_has_gitturtle_repo(
+        "gitturtle.sources",
+        "Types: deb\nURIs: https://gitturtle.com.evil.example/apt/\nSuites: stable\nComponents: main\n"
+    ));
+    assert!(!apt_sources_has_gitturtle_repo(
+        "gitturtle.sources",
+        "# URIs: https://gitturtle.com/apt/\nTypes: deb\nURIs: https://archive.ubuntu.com/ubuntu\n"
+    ));
+    assert!(apt_sources_has_gitturtle_repo(
+        "gitturtle.list",
+        "deb [arch=amd64 signed-by=/etc/apt/keyrings/gitturtle-archive-keyring.asc] https://gitturtle.com/apt/ stable main\n"
+    ));
+    assert!(!apt_sources_has_gitturtle_repo(
+        "gitturtle.list",
+        "# deb https://gitturtle.com/apt/ stable main\ndeb-src https://gitturtle.com/apt/ stable main\n"
+    ));
+    assert!(!apt_sources_has_gitturtle_repo(
+        "gitturtle.txt",
+        "deb https://gitturtle.com/apt/ stable main\n"
+    ));
+
+    // Hardened O_NOFOLLOW APT directory probe (Linux only).
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::fs::{CWD, Mode, OFlags, openat};
+        use std::os::unix::fs::PermissionsExt;
+
+        let euid = rustix::process::geteuid().as_raw();
+        let tmp = canonical_test_root();
+        let apt_dir = tmp.path().join("apt");
+        let parts = apt_dir.join("sources.list.d");
+        std::fs::create_dir_all(&parts).unwrap();
+        std::fs::set_permissions(&apt_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&parts, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let apt_fd = openat(
+            CWD,
+            &apt_dir,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .unwrap();
+        assert!(!crate::origin::probe_apt_root_fd(&apt_fd, euid));
+
+        // Symlinked .sources file must be ignored (O_NOFOLLOW).
+        let target = tmp.path().join("outside.sources");
+        std::fs::write(
+            &target,
+            "Types: deb\nURIs: https://gitturtle.com/apt/\nSuites: stable\nComponents: main\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::os::unix::fs::symlink(&target, parts.join("gitturtle.sources")).unwrap();
+        assert!(!crate::origin::probe_apt_root_fd(&apt_fd, euid));
+        std::fs::remove_file(parts.join("gitturtle.sources")).unwrap();
+
+        // Group-writable .sources file (0664) must be ignored.
+        let src = parts.join("gitturtle.sources");
+        std::fs::write(
+            &src,
+            "Types: deb\nURIs: https://gitturtle.com/apt/\nSuites: stable\nComponents: main\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o664)).unwrap();
+        assert!(!crate::origin::probe_apt_root_fd(&apt_fd, euid));
+
+        // Wrong expected UID (root=0 when owned by euid!=0) must be ignored.
+        std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o644)).unwrap();
+        if euid != 0 {
+            assert!(!crate::origin::probe_apt_root_fd(&apt_fd, 0));
+        }
+
+        // Valid 0644 regular file owned by expected_uid matches!
+        assert!(crate::origin::probe_apt_root_fd(&apt_fd, euid));
+
+        // Oversized (> 64 KiB) file is ignored.
+        let oversized = format!(
+            "{}Types: deb\nURIs: https://gitturtle.com/apt/\nSuites: stable\nComponents: main\n",
+            "# padding\n".repeat(7000)
+        );
+        std::fs::write(&src, oversized).unwrap();
+        std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!crate::origin::probe_apt_root_fd(&apt_fd, euid));
+    }
 
     // Tier 6: System paths, root euid==0, setuid, setgid, non-writable parent.
     for sys in [

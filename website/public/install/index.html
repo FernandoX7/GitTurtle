@@ -5,12 +5,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Install GitTurtle</title>
-  <meta name="description" content="Install GitTurtle 0.1.5 on Apple Silicon macOS (Homebrew or notarized .dmg) and Linux (direct .deb packages or minisign-signed .tar.gz archives with in-app updates), or build from source.">
+  <meta name="description" content="Install GitTurtle 0.1.5 on Apple Silicon macOS (Homebrew or notarized .dmg) and Linux (signed APT repository, direct .deb packages, or minisign-signed .tar.gz archives with in-app updates), or build from source.">
   <link rel="canonical" href="https://gitturtle.com/install/">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="GitTurtle">
   <meta property="og:title" content="Install GitTurtle">
-  <meta property="og:description" content="Install GitTurtle 0.1.5 on Apple Silicon macOS (Homebrew or notarized .dmg) and Linux (direct .deb packages or minisign-signed .tar.gz archives with in-app updates), or build from source.">
+  <meta property="og:description" content="Install GitTurtle 0.1.5 on Apple Silicon macOS (Homebrew or notarized .dmg) and Linux (signed APT repository, direct .deb packages, or minisign-signed .tar.gz archives with in-app updates), or build from source.">
   <meta property="og:url" content="https://gitturtle.com/install/">
   <meta property="og:image" content="https://gitturtle.com/assets/gitturtle-social.png">
   <meta property="og:image:type" content="image/png">
@@ -19,7 +19,7 @@
   <meta property="og:image:alt" content="The GitTurtle turtle icon and “A calmer home for your Git” above the native History view and its branch graph.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Install GitTurtle">
-  <meta name="twitter:description" content="Install GitTurtle 0.1.5 on Apple Silicon macOS (Homebrew or notarized .dmg) and Linux (direct .deb packages or minisign-signed .tar.gz archives with in-app updates), or build from source.">
+  <meta name="twitter:description" content="Install GitTurtle 0.1.5 on Apple Silicon macOS (Homebrew or notarized .dmg) and Linux (signed APT repository, direct .deb packages, or minisign-signed .tar.gz archives with in-app updates), or build from source.">
   <meta name="twitter:image" content="https://gitturtle.com/assets/gitturtle-social.png">
   <meta name="twitter:image:alt" content="The GitTurtle turtle icon and “A calmer home for your Git” above the native History view and its branch graph.">
   <link rel="icon" type="image/png" href="/assets/app-icon.png">
@@ -42,18 +42,18 @@
   <main class="guide-layout wrap" id="main">
     <article class="guide-copy">
       <nav class="guide-crumbs" aria-label="Breadcrumb"><ol><li><a href="/">Home</a></li><li><a href="/install/" aria-current="page">Installation overview</a></li></ol></nav>
-      <header class="guide-intro"><h1>Install GitTurtle</h1><p>Install GitTurtle 0.1.5 on Apple Silicon macOS (Homebrew or notarized .dmg) and Linux (direct .deb packages or minisign-signed .tar.gz archives with in-app updates), or build from source.</p></header>
+      <header class="guide-intro"><h1>Install GitTurtle</h1><p>Install GitTurtle 0.1.5 on Apple Silicon macOS (Homebrew or notarized .dmg) and Linux (signed APT repository, direct .deb packages, or minisign-signed .tar.gz archives with in-app updates), or build from source.</p></header>
       <h2 id="platform">Choose your platform</h2>
 <div class="guide-cards">
   <a class="guide-card" href="/install/macos/"><strong>macOS</strong><span>Install v0.1.5 on Apple Silicon via Homebrew Cask or the notarized .dmg installer, or build locally.</span></a>
-  <a class="guide-card" href="/install/ubuntu/"><strong>Ubuntu, Pop!_OS &amp; Debian</strong><span>Install v0.1.5 via direct .deb package (amd64 / arm64) or the signed user-local .tar.gz with in-app updates.</span></a>
+  <a class="guide-card" href="/install/ubuntu/"><strong>Ubuntu, Pop!_OS &amp; Debian</strong><span>Install v0.1.5 from the signed APT repository (amd64 / arm64), standalone .deb, or signed .tar.gz.</span></a>
   <a class="guide-card" href="/install/arch-omarchy/"><strong>Arch Linux and Omarchy</strong><span>Install v0.1.5 from the signed x86-64 or AArch64 .tar.gz with in-app updates, or build locally from source.</span></a>
 </div>
 <h2 id="source">Official downloads and building from source</h2>
 <p>GitTurtle <strong>v0.1.5</strong> (build 6, commit <code>3e5c0be49198</code>) ships on <a href="https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.5">GitHub Releases</a> for both Apple Silicon macOS and Linux (x86-64 and AArch64) with verified <code>SHA256SUMS</code>, a CycloneDX 1.5 SBOM, and Sigstore SLSA build provenance:</p>
 <ul>
   <li><strong>Apple Silicon macOS 12+:</strong> official <a href="https://github.com/FernandoX7/homebrew-tap">Homebrew tap</a> (<code>brew install --cask fernandox7/tap/gitturtle</code>) or direct Developer ID–signed, dual-notarized <code>.dmg</code> / <code>.zip</code> with signed Sparkle in-app updates.</li>
-  <li><strong>Ubuntu, Pop!_OS &amp; Debian (x86-64 and AArch64):</strong> direct <code>.deb</code> packages for system package management (<code>dpkg</code> / <code>apt</code>, notify-only on updates), or minisign-signed <code>.tar.gz</code> user-local archives with built-in signed in-app auto-updates.</li>
+  <li><strong>Ubuntu, Pop!_OS &amp; Debian (x86-64 and AArch64):</strong> OpenPGP-signed APT repository (<code>https://gitturtle.com/apt/</code> for <code>sudo apt update &amp;&amp; sudo apt upgrade</code>), standalone <code>.deb</code> packages, or minisign-signed <code>.tar.gz</code> user-local archives with built-in signed in-app auto-updates.</li>
   <li><strong>Arch Linux, Omarchy &amp; other Linux desktops (x86-64 and AArch64):</strong> minisign-signed <code>.tar.gz</code> user-local archives with built-in signed in-app auto-updates. Dedicated AUR and Flathub listings are prepared in-repo and follow next.</li>
 </ul>
 <p>For release details and desktop coverage, see <a href="/releases/">release and platform status</a>. Already running GitTurtle? <a href="/docs/first-repository/">Open your first repository</a>.</p>

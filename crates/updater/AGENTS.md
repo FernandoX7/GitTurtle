@@ -12,7 +12,7 @@ These instructions supplement root [AGENTS.md](../../AGENTS.md) for `crates/upda
 | SemVer, monotonic build numbers, anti-rollback, macOS candidate checks, RFC 3339, summary sanitization | [src/version.rs](src/version.rs) |
 | Strict `linux.json` duplicate-key-rejecting parser and verify-before-parse entry point | [src/manifest.rs](src/manifest.rs) |
 | Monotonic generation-guarded UI state machine | [src/state.rs](src/state.rs) |
-| 8-tier Linux package-manager & install-origin detector, host/`--user` Flatpak system-tool verifier, and macOS origin helper | [src/origin.rs](src/origin.rs) |
+| 8-tier Linux package-manager & install-origin detector (including bounded root-owned `O_NOFOLLOW` `/etc/apt/sources.list.d/` probe), host/`--user` Flatpak system-tool verifier, and macOS origin helper | [src/origin.rs](src/origin.rs) |
 | Bounded pure-Rust `.tar.gz` extractor, ELF64 inspector, and `--build-info` verifier | [src/archive.rs](src/archive.rs) |
 | Fixed-arg hardened `curl` HTTPS transport and header dump parser | [src/transport.rs](src/transport.rs) |
 | Bounded Unix subprocess runner with `process_group(0)` teardown | [src/proc.rs](src/proc.rs) |

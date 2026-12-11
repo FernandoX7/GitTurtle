@@ -296,6 +296,120 @@ class PageChecks(unittest.TestCase):
         (pub / "_headers").write_text("  ! X-Frame-Options\n")
         self.assertTrue(check_headers(pub))
 
+    def test_apt_directory_strict_allowlist_redirects_headers_and_signature_verification(self):
+        import importlib.util
+        import json
+        import shutil
+        import sys
+
+        if not (shutil.which("gpg", path="/usr/bin:/bin") and shutil.which("gpgv", path="/usr/bin:/bin")):
+            if sys.platform.startswith("linux"):
+                self.fail("gpg and gpgv are required on Linux hosts")
+            self.skipTest("gpg/gpgv not installed on non-Linux host")
+
+        repo_root = Path(__file__).resolve().parents[1]
+        apt_test_spec = importlib.util.spec_from_file_location(
+            "gt_web_test_apt_helpers", repo_root / "scripts/ci/tests/test_apt_repo.py",
+        )
+        apt_helpers = importlib.util.module_from_spec(apt_test_spec)
+        apt_test_spec.loader.exec_module(apt_helpers)
+        apt_mod = apt_helpers.apt_repo
+
+        site_parent = self.root / "apt-repo-site"
+        site_root = site_parent / "website"
+        pub = site_root / "public"
+        pub.mkdir(parents=True)
+        (site_root / "asset-provenance.json").write_text('{"assets": []}')
+        (pub / "_headers").write_text((repo_root / "website/public/_headers").read_text(encoding="utf-8"))
+        # Drop the font immutable rule from the minimal fixture so only APT rules apply here.
+        (pub / "_headers").write_text(
+            (pub / "_headers").read_text(encoding="utf-8").replace(
+                "/fonts/*.woff2\n  Cache-Control: public, max-age=31536000, immutable\n\n", ""
+            )
+        )
+        (pub / "robots.txt").write_text(f"User-agent: *\nAllow: /\nSitemap: {ORIGIN}/sitemap.xml\n")
+        (pub / "404.html").write_text('<meta name="robots" content="noindex"><a href="/">Home</a>')
+        (pub / "index.html").write_text(
+            '<title>Home</title><meta name="description" content="Home information">'
+            f'<link rel="canonical" href="{ORIGIN}/">'
+            '<script type="application/ld+json">{"@context":"https://schema.org",'
+            '"@type":"SoftwareApplication","name":"GitTurtle","url":"https://gitturtle.com/"}</script>'
+        )
+        # Pre-registered APT by-hash immutable rules pass cleanly before public/apt/ exists.
+        self.assertEqual(check_site(site_root, write_sitemap=True), [])
+
+        # Orphan _redirects without public/apt/ is refused.
+        (pub / "_redirects").write_text("/foo /bar 302\n")
+        self.assertTrue(any("_redirects" in err for err in check_site(site_root)))
+        (pub / "_redirects").unlink()
+
+        keys = apt_helpers.generate_ephemeral_gpg_keypair(self.root)
+        keyring = self.root / "gitturtle-archive-keyring.asc"
+        keyring.write_bytes(keys["pub_asc"])
+        commit = "a" * 40
+        amd = apt_helpers.make_synthetic_deb(self.root, version="0.1.5", commit=commit, arch="amd64")
+        arm = apt_helpers.make_synthetic_deb(self.root, version="0.1.5", commit=commit, arch="arm64")
+        signed_out = self.root / "apt-signed"
+        apt_mod.sign_apt_repo(
+            version="0.1.5", commit=commit, published_at="2026-12-10T18:00:00Z",
+            amd64_deb=amd, arm64_deb=arm, keyring_asc_path=keyring,
+            output_dir=signed_out,
+            primary_fingerprint=keys["primary_fingerprint"],
+            signing_subkey_fingerprints=[keys["subkey_fingerprint"]],
+            expected_public_key_sha256=keys["pub_sha256"],
+            private_key_env_value=keys["sub_sec_asc"],
+            passphrase_env_value=keys["passphrase"],
+        )
+
+        cfg_path = site_parent / "scripts/release/updater-config.json"
+        cfg_path.parent.mkdir(parents=True)
+        cfg_obj = json.loads((repo_root / "scripts/release/updater-config.json").read_text(encoding="utf-8"))
+        cfg_obj["apt"]["primary_fingerprint"] = keys["primary_fingerprint"]
+        cfg_obj["apt"]["signing_subkey_fingerprints"] = [keys["subkey_fingerprint"]]
+        cfg_obj["apt"]["public_key_sha256"] = keys["pub_sha256"]
+        cfg_path.write_text(json.dumps(cfg_obj), encoding="utf-8")
+
+        shutil.copytree(signed_out / "apt", pub / "apt")
+        (pub / "_redirects").write_bytes((signed_out / "_redirects.apt").read_bytes())
+        self.assertEqual(check_site(site_root), [])
+        self.assertNotIn("/apt/", (pub / "sitemap.xml").read_text())
+
+        # Wildcard redirect rule refused.
+        orig_red = (pub / "_redirects").read_bytes()
+        (pub / "_redirects").write_text("/apt/pool/* https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.5/:splat 302\n")
+        self.assertTrue(any("wildcards" in err for err in check_site(site_root)))
+        (pub / "_redirects").write_bytes(orig_red)
+
+        # Stray .deb inside public/apt/ refused.
+        stray_deb = pub / "apt/pool.deb"
+        stray_deb.write_bytes(b"deb")
+        self.assertTrue(check_site(site_root))
+        stray_deb.unlink()
+
+        # Tampered InRelease refused.
+        inrel = pub / "apt/dists/stable/InRelease"
+        orig_inrel = inrel.read_bytes()
+        flipped = bytearray(orig_inrel)
+        flipped[orig_inrel.index(b"Origin: GitTurtle") + 8] ^= 0x01
+        inrel.write_bytes(bytes(flipped))
+        self.assertTrue(any("gpgv rejected" in err for err in check_site(site_root)))
+        inrel.write_bytes(orig_inrel)
+
+        # Excessive max-age or missing must-revalidate on mutable InRelease refused (M4).
+        orig_headers = (pub / "_headers").read_text(encoding="utf-8")
+        (pub / "_headers").write_text(
+            orig_headers.replace(
+                "/apt/dists/stable/InRelease\n  Cache-Control: public, max-age=300, must-revalidate",
+                "/apt/dists/stable/InRelease\n  Cache-Control: public, max-age=86400",
+            ),
+            encoding="utf-8",
+        )
+        hdr_errs = check_site(site_root)
+        self.assertTrue(any("must-revalidate" in err for err in hdr_errs), hdr_errs)
+        self.assertTrue(any("exceeds 300s bound" in err for err in hdr_errs), hdr_errs)
+        (pub / "_headers").write_text(orig_headers, encoding="utf-8")
+        self.assertEqual(check_site(site_root), [])
+
 
 if __name__ == "__main__":
     unittest.main()

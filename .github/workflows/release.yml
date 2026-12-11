@@ -45,7 +45,7 @@ on:
         required: false
         type: string
       sign_updates:
-        description: Sign Sparkle appcast.xml and Linux minisign manifest in dedicated protected environments
+        description: Sign Sparkle appcast/deltas, Linux minisign manifest, and APT InRelease in dedicated protected environments
         required: true
         default: false
         type: boolean
@@ -328,7 +328,7 @@ jobs:
     needs: [context, sign]
     if: inputs.sign_updates && needs.context.outputs.macos == 'true' && inputs.macos_signing == 'notarized'
     runs-on: macos-26
-    timeout-minutes: 15
+    timeout-minutes: 25
     # Isolated from gitturtle-macos-signing (Apple Developer ID .p12) per ADR 0005.
     environment: gitturtle-sparkle-signing
     env:
@@ -355,7 +355,7 @@ jobs:
         run: |
           umask 077
           python3 scripts/release/workflow.py sign-sparkle-input --directory "$RUNNER_TEMP/release-signed-macos"
-      - name: Download and SHA-256-verify Sparkle 2.10.1 sign_update tool
+      - name: Download and SHA-256-verify Sparkle 2.10.1 CLI tools (sign_update, BinaryDelta)
         run: |
           umask 077
           sparkle_dir="$RUNNER_TEMP/sparkle-tools"
@@ -370,14 +370,36 @@ jobs:
             echo "::error::Sparkle-2.10.1.tar.xz SHA-256 is not the pinned one"
             exit 1
           }
-          python3 - "$sparkle_dir/Sparkle-2.10.1.tar.xz" "$sparkle_dir/sign_update" <<'PY'
+          python3 - "$sparkle_dir/Sparkle-2.10.1.tar.xz" "$sparkle_dir/sign_update" "$sparkle_dir/BinaryDelta" <<'PY'
           import importlib.util, sys
           from pathlib import Path
           spec = importlib.util.spec_from_file_location("macos_bundle", "scripts/release/macos_bundle.py")
           mod = importlib.util.module_from_spec(spec)
           spec.loader.exec_module(mod)
           mod.extract_sparkle_cli_tool(Path(sys.argv[1]), "sign_update", Path(sys.argv[2]))
+          mod.extract_sparkle_cli_tool(Path(sys.argv[1]), "BinaryDelta", Path(sys.argv[3]))
           PY
+      - name: Generate and round-trip verify macOS Sparkle .delta patches (secret-free, fail-closed)
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_BUILD_NUMBER: ${{ needs.context.outputs.build_number }}
+          RELEASE_SOURCE: ${{ inputs.commit }}
+          FINAL_ZIP: ${{ steps.sparkle_input.outputs.zip }}
+        run: |
+          umask 077
+          delta_args=()
+          if [ -f "website/public/updates/macos/appcast.xml" ]; then
+            delta_args+=(--appcast "$GITHUB_WORKSPACE/website/public/updates/macos/appcast.xml")
+          fi
+          python3 scripts/release/macos_deltas.py \
+            --version "$RELEASE_VERSION" \
+            --build "$RELEASE_BUILD_NUMBER" \
+            --commit "$RELEASE_SOURCE" \
+            --new-zip "$FINAL_ZIP" \
+            --binary-delta "$RUNNER_TEMP/sparkle-tools/BinaryDelta" \
+            --output-dir "$RUNNER_TEMP/macos-deltas" \
+            --summary-file "$GITHUB_STEP_SUMMARY" \
+            ${delta_args[@]+"${delta_args[@]}"}
       - name: Render CSP-hardened release notes HTML
         env:
           RELEASE_VERSION: ${{ inputs.version }}
@@ -388,7 +410,7 @@ jobs:
             --version "$RELEASE_VERSION" \
             --summary="$RELEASE_SUMMARY" \
             --output "$RUNNER_TEMP/macos-notes.html"
-      - name: Sign final post-staple ZIP, notes, and appcast.xml with Sparkle EdDSA key
+      - name: Sign final post-staple ZIP, verified deltas, notes, and appcast.xml with Sparkle EdDSA key
         env:
           SPARKLE_EDDSA_PRIVATE_KEY: ${{ secrets.SPARKLE_EDDSA_PRIVATE_KEY }}
           RELEASE_VERSION: ${{ inputs.version }}
@@ -405,6 +427,15 @@ jobs:
           if [ -f "website/public/updates/macos/appcast.xml" ]; then
             extra_args+=(--existing-appcast "$GITHUB_WORKSPACE/website/public/updates/macos/appcast.xml")
           fi
+          while IFS= read -r -d '' spec; do
+            extra_args+=(--delta "$spec")
+          done < <(python3 - "$RUNNER_TEMP/macos-deltas/deltas-manifest.json" <<'PY'
+          import json, sys
+          data = json.load(open(sys.argv[1], encoding="utf-8"))
+          for item in data.get("deltas", []):
+              sys.stdout.buffer.write(item["cli_spec"].encode("utf-8") + b"\0")
+          PY
+          )
           python3 scripts/release/update_feed.py sign-macos \
             --version "$RELEASE_VERSION" \
             --build "$RELEASE_BUILD_NUMBER" \
@@ -418,12 +449,13 @@ jobs:
             --sign-update "$RUNNER_TEMP/sparkle-tools/sign_update" \
             --output-dir "$RUNNER_TEMP/sparkle-feed-out" \
             ${extra_args[@]+"${extra_args[@]}"}
-      - name: Independently self-verify signed macOS feed without secret access
+      - name: Independently self-verify signed macOS feed and deltas without secret access
         run: |
           umask 077
           python3 scripts/release/workflow.py finish-sparkle-signing \
             --directory "$RUNNER_TEMP/release-signed-macos" \
             --signing "$RUNNER_TEMP/sparkle-feed-out" \
+            --deltas-dir "$RUNNER_TEMP/macos-deltas" \
             --output "$RUNNER_TEMP/release-update-macos-upload"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -437,8 +469,12 @@ jobs:
       - name: Clean temporary Sparkle signing workspaces
         if: always()
         run: |
-          rm -rf "$RUNNER_TEMP/sparkle-tools" "$RUNNER_TEMP/sparkle-feed-out" "$RUNNER_TEMP/macos-notes.html"
+          rm -rf "$RUNNER_TEMP/sparkle-tools" "$RUNNER_TEMP/sparkle-feed-out" "$RUNNER_TEMP/macos-notes.html" "$RUNNER_TEMP/macos-deltas"
           find /private/tmp -maxdepth 1 -name 'gitturtle-sparkle-sign-*' -user "$(id -u)" -exec rm -rf {} + 2>/dev/null || true
+          find /private/tmp -maxdepth 1 -name 'gitturtle-macos-deltas-*' -user "$(id -u)" -exec rm -rf {} + 2>/dev/null || true
+          if [ -n "${TMPDIR:-}" ] && [ -d "${TMPDIR}" ] && [ "${TMPDIR%/}" != "/private/tmp" ]; then
+            find "${TMPDIR}" -maxdepth 1 -name 'gitturtle-macos-deltas-*' -user "$(id -u)" -exec rm -rf {} + 2>/dev/null || true
+          fi
 
   sign-linux-updates:
     name: Sign Linux minisign manifest and tarballs
@@ -557,14 +593,108 @@ jobs:
             find "${TMPDIR}" -maxdepth 1 -name 'gitturtle-linux-sign-*' -user "$(id -u)" -exec rm -rf {} + 2>/dev/null || true
           fi
 
+  sign-apt:
+    name: Sign static Debian/Ubuntu APT repository
+    needs: [context, build]
+    if: inputs.sign_updates && needs.context.outputs.linux == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Dedicated 4th protected signing environment strictly isolated from macOS/Sparkle/Linux-minisign keys per ADR 0006.
+    environment: gitturtle-apt-signing
+    env:
+      RELEASE_CONTEXT: ${{ needs.context.outputs.context }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Require this exact APT signing context to be activated
+        env:
+          GITTURTLE_APT_SIGNING_CONTEXT: ${{ vars.GITTURTLE_APT_SIGNING_CONTEXT }}
+        run: python3 scripts/release/workflow.py activate-apt-signing
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-package-x86_64-unknown-linux-gnu-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-apt-inputs/release-package-x86_64-unknown-linux-gnu-${{ github.run_id }}-${{ github.run_attempt }}
+          digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-package-aarch64-unknown-linux-gnu-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-apt-inputs/release-package-aarch64-unknown-linux-gnu-${{ github.run_id }}-${{ github.run_attempt }}
+          digest-mismatch: error
+      - name: Verify both Linux .deb packages before exposing APT OpenPGP signing subkey
+        id: apt_input
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          python3 scripts/release/workflow.py sign-apt-input --directory "$RUNNER_TEMP/release-apt-inputs"
+      - name: Sign static APT repository metadata with Ed25519 signing subkey
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+          APT_GPG_KEY_PASSPHRASE: ${{ secrets.APT_GPG_KEY_PASSPHRASE }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_SOURCE: ${{ inputs.commit }}
+          AMD64_DEB: ${{ steps.apt_input.outputs.amd64_deb }}
+          AMD64_SHA256: ${{ steps.apt_input.outputs.amd64_sha256 }}
+          ARM64_DEB: ${{ steps.apt_input.outputs.arm64_deb }}
+          ARM64_SHA256: ${{ steps.apt_input.outputs.arm64_sha256 }}
+        run: |
+          umask 077
+          published_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          extra_args=()
+          if [ -d "website/public/apt/dists" ] || [ -f "website/public/_redirects" ]; then
+            extra_args+=(
+              --existing-repo "$GITHUB_WORKSPACE/website/public/apt"
+              --existing-redirects "$GITHUB_WORKSPACE/website/public/_redirects"
+            )
+          fi
+          python3 scripts/release/apt_repo.py sign-apt \
+            --version "$RELEASE_VERSION" \
+            --commit "$RELEASE_SOURCE" \
+            --published-at "$published_at" \
+            --amd64-deb "$AMD64_DEB" \
+            --expected-amd64-sha256 "$AMD64_SHA256" \
+            --arm64-deb "$ARM64_DEB" \
+            --expected-arm64-sha256 "$ARM64_SHA256" \
+            --keyring "$GITHUB_WORKSPACE/website/public/apt/gitturtle-archive-keyring.asc" \
+            --output-dir "$RUNNER_TEMP/apt-repo-out" \
+            ${extra_args[@]+"${extra_args[@]}"}
+      - name: Independently self-verify signed APT repository without secret access
+        run: |
+          umask 077
+          python3 scripts/release/workflow.py finish-apt-signing \
+            --directory "$RUNNER_TEMP/release-apt-inputs" \
+            --signing "$RUNNER_TEMP/apt-repo-out" \
+            --output "$RUNNER_TEMP/release-apt-upload"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-apt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-apt-upload/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+          include-hidden-files: false
+          overwrite: false
+      - name: Clean temporary APT signing workspaces
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/apt-repo-out"
+          find /tmp -maxdepth 1 -name 'gitturtle-apt-sign-*' -user "$(id -u)" -exec rm -rf {} + 2>/dev/null || true
+          if [ -n "${TMPDIR:-}" ] && [ -d "${TMPDIR}" ] && [ "${TMPDIR%/}" != "/tmp" ]; then
+            find "${TMPDIR}" -maxdepth 1 -name 'gitturtle-apt-sign-*' -user "$(id -u)" -exec rm -rf {} + 2>/dev/null || true
+          fi
+
   assemble:
     name: Assemble and verify the complete promised release
-    needs: [context, build, sign, sign-sparkle, sign-linux-updates]
+    needs: [context, build, sign, sign-sparkle, sign-linux-updates, sign-apt]
     if: >-
       always() && needs.context.result == 'success' && needs.build.result == 'success' &&
       (needs.sign.result == 'success' || (needs.sign.result == 'skipped' && inputs.macos_signing == 'ad-hoc')) &&
       (needs.sign-sparkle.result == 'success' || (needs.sign-sparkle.result == 'skipped' && (!inputs.sign_updates || needs.context.outputs.macos != 'true'))) &&
-      (needs.sign-linux-updates.result == 'success' || (needs.sign-linux-updates.result == 'skipped' && (!inputs.sign_updates || needs.context.outputs.linux != 'true')))
+      (needs.sign-linux-updates.result == 'success' || (needs.sign-linux-updates.result == 'skipped' && (!inputs.sign_updates || needs.context.outputs.linux != 'true'))) &&
+      (needs.sign-apt.result == 'success' || (needs.sign-apt.result == 'skipped' && (!inputs.sign_updates || needs.context.outputs.linux != 'true')))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
@@ -616,6 +746,12 @@ jobs:
         with:
           name: release-update-linux-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release-inputs/release-update-linux-${{ github.run_id }}-${{ github.run_attempt }}
+          digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.sign_updates && needs.context.outputs.linux == 'true'
+        with:
+          name: release-apt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-inputs/release-apt-${{ github.run_id }}-${{ github.run_attempt }}
           digest-mismatch: error
       - name: Require every promised package and write exact release asset plan
         id: assembly

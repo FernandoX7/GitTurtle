@@ -27,5 +27,21 @@
     "minisign_macos_url": "https://github.com/jedisct1/minisign/releases/download/2.0.0/minisign-2.0.0-macos.zip",
     "minisign_macos_bytes": 159958,
     "minisign_macos_sha256": "011dbff0f96b630907b0e2b21f82219eeeff535c0798073384f61e1541922c86"
+  },
+  "apt": {
+    "repo_url": "https://gitturtle.com/apt/",
+    "suite": "stable",
+    "component": "main",
+    "architectures": [
+      "amd64",
+      "arm64"
+    ],
+    "retain_versions": 3,
+    "keyring_url": "https://gitturtle.com/apt/gitturtle-archive-keyring.asc",
+    "primary_fingerprint": "8F5DB561E91B75E63D6A1A092433FBEB2C72681E",
+    "signing_subkey_fingerprints": [
+      "6485105630EFEE72625C463AACD60ECD4358AA77"
+    ],
+    "public_key_sha256": "b2a18996a7eb675bf7ed037dd1505031df9e83c331a2777ddb4244e71f2c6ed5"
   }
 }

@@ -290,7 +290,7 @@ class Fixture(unittest.TestCase):
             return b"\x7fELF\x02\x01" + b"\0" * 12 + machine + b"\0" * 12
         return bytes.fromhex("cffaedfe0c000001") + b"\0" * 24
 
-    def archive(self, directory, target, *, name=None, executable=None, gaps=False, signing=None):
+    def archive(self, directory, target, *, name=None, executable=None, gaps=False, signing=None, build_number=1):
         """Write one fabricated archive, its checksum and its manifest into directory."""
         linux = target in LINUX_TARGETS
         self.build_index += 1
@@ -319,7 +319,7 @@ class Fixture(unittest.TestCase):
             "packaged_from_revision": SHA, "packaging_tree_status": "clean", "release_built_by_packager": False,
             "binary_sha256": release.package_id.digest(binary), "input_binary_sha256": release.package_id.digest(binary),
             "compiled_identity": {"application": "GitTurtle", "source_revision": SHA, "version": "0.1.0",
-                "build": 1, "target": target, "profile": "release", "source_tree": "clean", "rustc": "rustc fixture",
+                "build": build_number, "target": target, "profile": "release", "source_tree": "clean", "rustc": "rustc fixture",
                 "build_unix_seconds": "1"}, "cargo_lock_sha256": LOCK,
             "license_inventory_sha256": release.package_id.digest(licenses / "dependencies.json"),
             "license_review_required": inventory["review_required"], "distribution": "complete-notices",
@@ -351,7 +351,9 @@ class Fixture(unittest.TestCase):
         signed = signing == "developer-id-notarized"
         directory = self.inputs / (("release-signed-" if signed else "release-package-") + target + "-123-1")
         directory.mkdir()
-        archive, package, binary = self.archive(directory, target, name=name, gaps=gaps, signing=signing)
+        archive, package, binary = self.archive(
+            directory, target, name=name, gaps=gaps, signing=signing, build_number=ctx.get("build_number", 1),
+        )
         expected = release.expected_package(directory, ctx, target)
         receipt = {"format": 1, "context": ctx, "expected": expected,
             "producer": "signed-release-build" if signed else "fresh-release-build", "platform_checks": "passed",
@@ -1853,7 +1855,7 @@ class UpdateFeedWorkflowTests(Fixture):
         with self.assertRaises(github.Error):
             release.context_from_env(environment(tampered_ctx))
         # Dual-control activation requires exact per-environment approval digest.
-        for var in ("GITTURTLE_SPARKLE_SIGNING_CONTEXT", "GITTURTLE_LINUX_SIGNING_CONTEXT"):
+        for var in ("GITTURTLE_SPARKLE_SIGNING_CONTEXT", "GITTURTLE_LINUX_SIGNING_CONTEXT", "GITTURTLE_APT_SIGNING_CONTEXT"):
             with self.assertRaises(github.Error):
                 github.require_activation(self.ctx, {}, var)
             github.require_activation(self.ctx, {var: self.ctx["approval_sha256"]}, var)
@@ -1953,6 +1955,13 @@ class UpdateFeedWorkflowTests(Fixture):
 
         notes_src = self.root / "notes.html"
         notes_src.write_bytes(release.update_feed.render_release_notes_html("0.1.0", "Initial signed test release.", []))
+        # Also exercise Sparkle .delta propagation through sign-macos -> finish-sparkle-signing -> assemble -> publish.
+        deltas_dir = self.root / "macos-deltas"
+        deltas_dir.mkdir()
+        delta_name = "GitTurtle-0.1.0-from-0.0.9-aarch64-apple-darwin.delta"
+        delta_file = deltas_dir / delta_name
+        delta_file.write_bytes(b"synthetic-sparkle-delta-v4-payload")
+        # Use build=2 for this test? Keep build=1 in this test and verify deltas in a dedicated build=2 test below.
         mac_sign_out = self.root / "mac-sign-out"
         release.update_feed.sign_macos(
             version="0.1.0",
@@ -1985,21 +1994,128 @@ class UpdateFeedWorkflowTests(Fixture):
             minisign_bin=fake_minisign,
         )
 
+        apt_helpers_spec = importlib.util.spec_from_file_location("gt_test_apt_helpers", Path(__file__).with_name("test_apt_repo.py"))
+        apt_helpers = importlib.util.module_from_spec(apt_helpers_spec)
+        apt_helpers_spec.loader.exec_module(apt_helpers)
+        # Replace dummy .deb bytes in Linux fixtures with valid ar+control.tar.gz .deb archives so real dpkg-deb -f works.
+        for target in LINUX_TARGETS:
+            pkg_dir = self.inputs / f"release-package-{target}-123-1"
+            dname = release.deb_name(self.ctx, target)
+            dpath = pkg_dir / dname
+            darch = release.DEB_ARCHS[target]
+            real_deb = apt_helpers.make_synthetic_deb(
+                pkg_dir, version="0.1.0", commit=SHA, arch=darch,
+                payload_seed=self.executable(target),
+            )
+            self.assertEqual(real_deb, dpath)
+            deb_rec = github.file_record(dpath)
+            Path(str(dpath) + ".sha256").write_text(f"{deb_rec['sha256']}  {dname}\n")
+            dman_path = Path(str(dpath) + ".manifest.json")
+            dman = json.loads(dman_path.read_text())
+            dman.update(archive_sha256=deb_rec["sha256"], archive_bytes=deb_rec["bytes"])
+            dman_path.write_bytes(github.canonical(dman))
+            self.mutate_receipt(pkg_dir, lambda r, dr=deb_rec, mp=dman_path: r["deb"].update(
+                archive_sha256=dr["sha256"], manifest_sha256=release.package_id.digest(mp), bytes=dr["bytes"],
+            ))
+            self._register_deb_fixture(dpath, target=target, version="0.1.0", binary=self.executable(target))
+        has_gpg = bool(shutil.which("gpg", path="/usr/bin:/bin") and shutil.which("gpgv", path="/usr/bin:/bin"))
+        apt_upd_dir = self.inputs / "release-apt-123-1"
+        if has_gpg:
+            apt_gh_out = self.root / "apt-gh-out.txt"
+            with patch.object(release, "local_identity"), patch.object(release, "api", return_value=FakeGitHub()), \
+                    patch.object(release.packages, "run", side_effect=lambda argv, **_: self._run_fake_deb_tool(argv)), \
+                    patch.dict(os.environ, {"GITHUB_OUTPUT": str(apt_gh_out)}):
+                release.sign_apt_input(types.SimpleNamespace(directory=self.inputs), self.ctx)
+            apt_parsed = dict(line.split("=", 1) for line in apt_gh_out.read_text().splitlines())
+            gpg_keys = apt_helpers.generate_ephemeral_gpg_keypair(self.root)
+            keyring_asc = self.root / "gitturtle-archive-keyring.asc"
+            keyring_asc.write_bytes(gpg_keys["pub_asc"])
+            apt_sign_out = self.root / "apt-sign-out"
+            release.apt_repo.sign_apt_repo(
+                version="0.1.0",
+                commit=SHA,
+                published_at="2026-12-05T18:00:00Z",
+                amd64_deb=Path(apt_parsed["amd64_deb"]),
+                arm64_deb=Path(apt_parsed["arm64_deb"]),
+                expected_amd64_sha256=apt_parsed["amd64_sha256"],
+                expected_arm64_sha256=apt_parsed["arm64_sha256"],
+                keyring_asc_path=keyring_asc,
+                output_dir=apt_sign_out,
+                primary_fingerprint=gpg_keys["primary_fingerprint"],
+                signing_subkey_fingerprints=[gpg_keys["subkey_fingerprint"]],
+                expected_public_key_sha256=gpg_keys["pub_sha256"],
+                private_key_env_value=gpg_keys["sub_sec_asc"],
+                passphrase_env_value=gpg_keys["passphrase"],
+            )
+            fake_apt_cfg = {
+                "repo_url": "https://gitturtle.com/apt/",
+                "suite": "stable",
+                "component": "main",
+                "architectures": ["amd64", "arm64"],
+                "retain_versions": 3,
+                "keyring_url": "https://gitturtle.com/apt/gitturtle-archive-keyring.asc",
+                "primary_fingerprint": gpg_keys["primary_fingerprint"],
+                "signing_subkey_fingerprints": [gpg_keys["subkey_fingerprint"]],
+                "public_key_sha256": gpg_keys["pub_sha256"],
+            }
+        else:
+            fake_apt_cfg = {
+                "repo_url": "https://gitturtle.com/apt/",
+                "suite": "stable",
+                "component": "main",
+                "architectures": ["amd64", "arm64"],
+                "retain_versions": 3,
+                "keyring_url": "https://gitturtle.com/apt/gitturtle-archive-keyring.asc",
+                "primary_fingerprint": "A" * 40,
+                "signing_subkey_fingerprints": ["B" * 40],
+                "public_key_sha256": "0" * 64,
+            }
+            apt_sign_out = self.root / "apt-sign-out"
+            (apt_sign_out / "apt/dists/stable").mkdir(parents=True)
+            (apt_sign_out / "apt/dists/stable/InRelease").write_text("stub")
+            (apt_sign_out / "_redirects.apt").write_text("")
+            (apt_sign_out / "apt-signing-result.json").write_text(json.dumps({
+                "schema_version": 1, "version": "0.1.0", "source_revision": SHA,
+                "primary_fingerprint": "A" * 40,
+                "signing_subkey_fingerprint": "B" * 40,
+                "public_key_sha256": "0" * 64,
+                "retained_versions": ["0.1.0"],
+                "inrelease": {"sha256": "c" * 64}, "self_verification": "passed",
+            }))
+
         fake_cfg = {
             "schema_version": 1,
             "build_number": 1,
             "macos": {"sparkle_public_ed_key": mac_pub},
             "linux": {"minisign_public_keys": [lin_pub]},
+            "apt": fake_apt_cfg,
         }
         mac_upd_dir = self.inputs / "release-update-macos-123-1"
         lin_upd_dir = self.inputs / "release-update-linux-123-1"
+        verify_apt_ctx = (
+            patch.object(
+                release.apt_repo, "verify_apt_repo",
+                return_value={
+                    "inrelease_sha256": "c" * 64,
+                    "signature": {"signing_subkey_fingerprint": "B" * 40},
+                    "versions": ["0.1.0"],
+                },
+            )
+            if not has_gpg
+            else contextlib.nullcontext()
+        )
         with patch.object(release, "local_identity"), \
-                patch.object(release.update_feed, "load_config", return_value=fake_cfg):
+                patch.object(release.update_feed, "load_config", return_value=fake_cfg), \
+                patch.object(release.apt_repo, "load_apt_config", return_value=fake_apt_cfg), \
+                verify_apt_ctx:
             release.finish_sparkle_signing(
-                types.SimpleNamespace(directory=mac_dir, signing=mac_sign_out, output=mac_upd_dir), self.ctx,
+                types.SimpleNamespace(directory=mac_dir, signing=mac_sign_out, deltas_dir=None, output=mac_upd_dir), self.ctx,
             )
             release.finish_linux_signing(
                 types.SimpleNamespace(directory=self.inputs, signing=lin_sign_out, output=lin_upd_dir), self.ctx,
+            )
+            release.finish_apt_signing(
+                types.SimpleNamespace(directory=self.inputs, signing=apt_sign_out, output=apt_upd_dir), self.ctx,
             )
             assembled = self.assemble(ctx=self.ctx, name="assembled-signed-updates")
 
@@ -2023,15 +2139,18 @@ class UpdateFeedWorkflowTests(Fixture):
         asset_names = {item["name"] for item in manifest["assets"]}
         self.assertTrue(expected_update_assets <= asset_names)
         self.assertTrue(expected_deb_assets <= asset_names)
+        # APT metadata stays out of GitHub Release assets (30 manifest assets), while recorded in update_feeds["apt"].
         self.assertEqual(len(manifest["assets"]), 30)
         for name in (*expected_update_assets, *expected_deb_assets):
             self.assertIn(f"{release.package_id.digest(assembled / name)}  {name}\n", sums)
-        self.assertEqual(set(manifest["update_feeds"]), {"macos", "linux"})
+        self.assertEqual(set(manifest["update_feeds"]), {"macos", "linux", "apt"})
+        self.assertEqual(manifest["update_feeds"]["apt"]["artifact"], "release-apt-123-1")
+        self.assertNotIn("InRelease", asset_names)
         # sign-linux-updates signs strictly .tar.gz + linux.json, never .deb.
         self.assertFalse(any(".deb" in p.name for p in lin_upd_dir.iterdir()))
 
         # Full linux,macos + notarized + sign_updates publication uploads all 31 assets
-        # (30 manifest assets + release-manifest.json) including both .deb packages.
+        # (30 manifest assets + release-manifest.json) including both .deb packages, without APT clutter.
         api = FakeGitHub()
         pub_result = github.publish(api, self.ctx, assembled, self.root / "full-publish-result.json")
         self.assertEqual(pub_result["status"], "published")
@@ -2042,8 +2161,46 @@ class UpdateFeedWorkflowTests(Fixture):
         notes = (assembled / "RELEASE_NOTES.md").read_text()
         for target in LINUX_TARGETS:
             self.assertIn(release.deb_name(self.ctx, target), notes)
+        self.assertIn("Debian/Ubuntu APT repository metadata", notes)
 
-        # Remove extracted verification subdirs left by the first assemble() call, then
+        # Unexpected top-level empty directory in release-apt artifact is rejected (M7).
+        stray_dir = apt_upd_dir / "unexpected-empty-dir"
+        stray_dir.mkdir()
+        with self.assertRaisesRegex(release.Error, "top-level entries"):
+            release._verify_apt_artifact_receipt(apt_upd_dir, self.ctx)
+        stray_dir.rmdir()
+
+        # Verify a 1-bit tamper in APT InRelease (even with updated receipt) fails assemble when gpgv is present!
+        if has_gpg:
+            for sub in self.inputs.iterdir():
+                if (sub / "extracted").is_dir():
+                    shutil.rmtree(sub / "extracted")
+            inrel_file = apt_upd_dir / "apt/dists/stable/InRelease"
+            orig_inrel = inrel_file.read_bytes()
+            tampered_inrel = bytearray(orig_inrel)
+            pos = orig_inrel.index(b"Origin: GitTurtle") + 8
+            tampered_inrel[pos] ^= 0x01
+            inrel_file.write_bytes(bytes(tampered_inrel))
+            apt_rec_path = apt_upd_dir / "receipt.json"
+            apt_rec = json.loads(apt_rec_path.read_text())
+            apt_rec["files"]["apt/dists/stable/InRelease"] = {
+                "bytes": len(tampered_inrel),
+                "sha256": release.package_id.digest(inrel_file),
+            }
+            apt_rec_path.write_bytes(github.canonical(apt_rec))
+            with patch.object(release, "local_identity"), \
+                    patch.object(release.update_feed, "load_config", return_value=fake_cfg), \
+                    patch.object(release.apt_repo, "load_apt_config", return_value=fake_apt_cfg), \
+                    self.assertRaises(release.apt_repo.AptRepoError):
+                self.assemble(ctx=self.ctx, name="assembled-tampered-apt")
+            inrel_file.write_bytes(orig_inrel)
+            apt_rec["files"]["apt/dists/stable/InRelease"] = {
+                "bytes": len(orig_inrel),
+                "sha256": release.package_id.digest(inrel_file),
+            }
+            apt_rec_path.write_bytes(github.canonical(apt_rec))
+
+        # Remove extracted verification subdirs left by earlier assemble() calls, then
         # verify a 1-bit tamper in appcast.xml (even with updated receipt digest) fails assemble!
         for sub in self.inputs.iterdir():
             if (sub / "extracted").is_dir():
@@ -2055,9 +2212,139 @@ class UpdateFeedWorkflowTests(Fixture):
         self.mutate_receipt(mac_upd_dir, lambda r: r["files"].update({"appcast.xml": github.file_record(appcast_file)}))
         with patch.object(release, "local_identity"), \
                 patch.object(release.update_feed, "load_config", return_value=fake_cfg), \
+                patch.object(release.apt_repo, "load_apt_config", return_value=fake_apt_cfg), \
+                verify_apt_ctx, \
                 self.assertRaises(release.update_feed.FeedError):
             self.assemble(ctx=self.ctx, name="assembled-tampered-appcast")
         self.assertFalse((self.root / "assembled-tampered-appcast/release-manifest.json").exists())
+
+    def test_macos_delta_propagation_and_tamper_refusal_in_assemble(self):
+        helpers = self._load_feed_test_helpers()
+        mac_seed = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+        mac_priv, mac_pub = helpers._make_sparkle_keypair(mac_seed)
+        fake_sign_update = helpers._write_fake_sign_update(self.root)
+        self.ctx = context((MAC,), signed=True, build_number=2, sign_updates=True,
+                           release_summary="Signed macOS release with verified delta.")
+        import plistlib
+        mac_dir, _, _ = self.package(MAC, ctx=self.ctx, signing="developer-id-notarized",
+                                     name=f"GitTurtle-0.1.0-{MAC}-{SHA[:12]}-notarized.zip")
+        mac_zip = mac_dir / f"GitTurtle-0.1.0-{MAC}-{SHA[:12]}-notarized.zip"
+        plist_bytes = plistlib.dumps({
+            "CFBundleIdentifier": "com.gitturtle.GitTurtle",
+            "CFBundleExecutable": "gitturtle",
+            "CFBundlePackageType": "APPL",
+            "CFBundleShortVersionString": "0.1.0",
+            "CFBundleVersion": "2",
+            "SUPublicEDKey": mac_pub,
+            **release.macos_bundle.REQUIRED_UPDATER_PLIST_VALUES,
+        })
+        arm64 = release.macos_bundle.ARM64_MACHO_PREFIX + b"\x00" * 24
+        fw = "GitTurtle.app/Contents/Frameworks/Sparkle.framework"
+        vb = f"{fw}/Versions/B"
+        with zipfile.ZipFile(mac_zip, "a") as zf:
+            for d in (
+                "GitTurtle.app/Contents/Frameworks/",
+                f"{fw}/", f"{fw}/Versions/", f"{vb}/", f"{vb}/Resources/",
+                f"{vb}/Updater.app/", f"{vb}/Updater.app/Contents/", f"{vb}/Updater.app/Contents/MacOS/",
+            ):
+                di = zipfile.ZipInfo(d)
+                di.create_system = 3
+                di.external_attr = (stat.S_IFDIR | 0o755) << 16
+                zf.writestr(di, b"")
+            for name, mode, data in (
+                ("GitTurtle.app/Contents/Info.plist", 0o644, plist_bytes),
+                ("GitTurtle.app/Contents/CodeResources", 0o644, b"stapled-ticket"),
+                (f"{vb}/Sparkle", 0o755, arm64),
+                (f"{vb}/Autoupdate", 0o755, arm64),
+                (f"{vb}/Updater.app/Contents/MacOS/Updater", 0o755, arm64),
+                (f"{vb}/Resources/Info.plist", 0o644, plistlib.dumps({
+                    "CFBundleIdentifier": "org.sparkle-project.Sparkle",
+                    "CFBundleShortVersionString": release.macos_bundle.SPARKLE_VERSION,
+                    "CFBundleVersion": release.macos_bundle.SPARKLE_BUNDLE_VERSION,
+                    "LSMinimumSystemVersion": release.macos_bundle.MIN_MACOS_VERSION,
+                })),
+                (f"{vb}/Updater.app/Contents/Info.plist", 0o644, plistlib.dumps({
+                    "CFBundleIdentifier": "org.sparkle-project.Sparkle.Updater",
+                    "CFBundleShortVersionString": release.macos_bundle.SPARKLE_VERSION,
+                    "CFBundleVersion": release.macos_bundle.SPARKLE_BUNDLE_VERSION,
+                    "LSMinimumSystemVersion": release.macos_bundle.MIN_MACOS_VERSION,
+                })),
+            ):
+                fi = zipfile.ZipInfo(name)
+                fi.create_system = 3
+                fi.external_attr = (stat.S_IFREG | mode) << 16
+                zf.writestr(fi, data)
+            for rel, tgt in sorted(release.macos_bundle.ALLOWED_SYMLINKS.items()):
+                li = zipfile.ZipInfo(f"GitTurtle.app/{rel}")
+                li.create_system = 3
+                li.external_attr = (stat.S_IFLNK | 0o755) << 16
+                zf.writestr(li, tgt.encode("ascii"))
+        zip_rec = github.file_record(mac_zip)
+        Path(str(mac_zip) + ".sha256").write_text(f"{zip_rec['sha256']}  {mac_zip.name}\n")
+        outer_path = Path(str(mac_zip) + ".manifest.json")
+        outer_data = json.loads(outer_path.read_text())
+        outer_data.update(archive_sha256=zip_rec["sha256"], archive_bytes=zip_rec["bytes"])
+        outer_path.write_bytes(github.canonical(outer_data))
+        report_path = mac_dir / "signing-result.json"
+        report_data = json.loads(report_path.read_text())
+        report_data["sparkle_public_ed_key"] = mac_pub
+        report_data["release_archive"] = zip_rec
+        report_data["final_archive"] = {"name": zip_rec["name"], "sha256": "1" * 64, "bytes": 10}
+        report_path.write_bytes(github.canonical(report_data))
+        self.mutate_receipt(mac_dir, lambda r: (
+            r["expected"].update(archive_sha256=zip_rec["sha256"], manifest_sha256=release.package_id.digest(outer_path)),
+            r.update(signing_report_sha256=release.package_id.digest(report_path)),
+        ))
+
+        deltas_dir = self.root / "deltas-in"
+        deltas_dir.mkdir()
+        delta_name = "GitTurtle-0.1.0-from-0.0.9-aarch64-apple-darwin.delta"
+        delta_path = deltas_dir / delta_name
+        delta_path.write_bytes(b"verified-binary-delta-payload-bytes")
+        notes_src = self.root / "delta-notes.html"
+        notes_src.write_bytes(release.update_feed.render_release_notes_html("0.1.0", "Release with delta.", []))
+        mac_sign_out = self.root / "mac-delta-sign-out"
+        release.update_feed.sign_macos(
+            version="0.1.0", build=2, commit=SHA, published_at="2026-12-06T18:00:00Z",
+            zip_path=mac_zip, dmg_path=mac_dir / release.notarized_dmg_name(self.ctx),
+            notes_html_path=notes_src, output_dir=mac_sign_out,
+            public_key=mac_pub, private_key_env_value=mac_priv,
+            sign_update_bin=fake_sign_update, signing_result_path=report_path,
+            flat_notes_name=release.macos_notes_asset_name(self.ctx),
+            deltas=[release.update_feed._parse_delta_arg(f"{delta_path}|1|468528|de,en")],
+        )
+        fake_cfg = {"schema_version": 1, "build_number": 2, "macos": {"sparkle_public_ed_key": mac_pub}, "linux": {"minisign_public_keys": []}}
+        mac_upd_dir = self.inputs / "release-update-macos-123-1"
+        with patch.object(release, "local_identity"), patch.object(release.update_feed, "load_config", return_value=fake_cfg):
+            # Missing --deltas-dir when appcast declares deltas must fail closed.
+            with self.assertRaisesRegex(github.Error, "--deltas-dir"):
+                release.finish_sparkle_signing(
+                    types.SimpleNamespace(directory=mac_dir, signing=mac_sign_out, deltas_dir=None, output=self.root / "bad-no-delta"), self.ctx,
+                )
+            release.finish_sparkle_signing(
+                types.SimpleNamespace(directory=mac_dir, signing=mac_sign_out, deltas_dir=deltas_dir, output=mac_upd_dir), self.ctx,
+            )
+            assembled = self.assemble(ctx=self.ctx, name="assembled-with-delta")
+
+        manifest = json.loads((assembled / "release-manifest.json").read_bytes())
+        asset_names = {item["name"] for item in manifest["assets"]}
+        self.assertIn(delta_name, asset_names)
+        self.assertIn(delta_name, (assembled / "SHA256SUMS").read_text())
+        self.assertIn(delta_name, (assembled / "RELEASE_NOTES.md").read_text())
+
+        # 1-bit tamper in copied .delta (even with updated receipt) must fail assemble EdDSA check!
+        for sub in self.inputs.iterdir():
+            if (sub / "extracted").is_dir():
+                shutil.rmtree(sub / "extracted")
+        copied_delta = mac_upd_dir / delta_name
+        tampered = bytearray(copied_delta.read_bytes())
+        tampered[0] ^= 0x01
+        copied_delta.write_bytes(bytes(tampered))
+        self.mutate_receipt(mac_upd_dir, lambda r: r["files"].update({delta_name: github.file_record(copied_delta)}))
+        with patch.object(release, "local_identity"), \
+                patch.object(release.update_feed, "load_config", return_value=fake_cfg), \
+                self.assertRaises(release.update_feed.FeedError):
+            self.assemble(ctx=self.ctx, name="assembled-tampered-delta")
 
     def test_release_workflow_downloads_use_explicit_artifact_names_not_pattern(self):
         """actions/download-artifact v8 drops the artifact subdirectory when pattern matches 1 item."""
@@ -2097,10 +2384,24 @@ class UpdateFeedWorkflowTests(Fixture):
         self.assertIn("uses: actions/attest-build-provenance@", publish_job)
         self.assertIn("subject-checksums: ${{ runner.temp }}/release-publication/SHA256SUMS", publish_job)
 
-        linux_sign_job = text.split("\n  sign-linux-updates:\n", 1)[1].split("\n  assemble:\n", 1)[0]
+        linux_sign_job = text.split("\n  sign-linux-updates:\n", 1)[1].split("\n  sign-apt:\n", 1)[0]
         self.assertIn("--x86-64 \"$X86_ARCHIVE\"", linux_sign_job)
         self.assertIn("--aarch64 \"$ARM_ARCHIVE\"", linux_sign_job)
         self.assertNotIn(".deb", linux_sign_job)
+
+        apt_sign_job = text.split("\n  sign-apt:\n", 1)[1].split("\n  assemble:\n", 1)[0]
+        self.assertIn("environment: gitturtle-apt-signing", apt_sign_job)
+        self.assertIn("vars.GITTURTLE_APT_SIGNING_CONTEXT", apt_sign_job)
+        self.assertIn("secrets.APT_GPG_PRIVATE_KEY", apt_sign_job)
+        self.assertIn("secrets.APT_GPG_KEY_PASSPHRASE", apt_sign_job)
+        self.assertNotIn("LINUX_MINISIGN_PRIVATE_KEY", apt_sign_job)
+        self.assertNotIn("SPARKLE_EDDSA_PRIVATE_KEY", apt_sign_job)
+        self.assertNotIn("GITTURTLE_SIGNING_P12_BASE64", apt_sign_job)
+
+        sparkle_job = text.split("\n  sign-sparkle:\n", 1)[1].split("\n  sign-linux-updates:\n", 1)[0]
+        delta_pos = sparkle_job.index("scripts/release/macos_deltas.py")
+        secret_pos = sparkle_job.index("secrets.SPARKLE_EDDSA_PRIVATE_KEY")
+        self.assertLess(delta_pos, secret_pos, "BinaryDelta pre-step must run strictly before Sparkle EdDSA key exposure")
 
         # GITTURTLE_*_CONTEXT must only be read from protected environment vars, never hardcoded/assigned in workflow env.
         context_assignments = re.findall(r"GITTURTLE_[A-Z_]*CONTEXT\s*:\s*(.+)", text)
