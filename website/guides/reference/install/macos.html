@@ -1,9 +1,10 @@
 <!-- title: Install on macOS -->
-<!-- description: Install GitTurtle 0.1.5 on Apple Silicon macOS via Homebrew Cask or the signed, notarized .dmg installer, verify checksums, or build from source. -->
+<!-- description: Install GitTurtle 0.1.5 on Apple Silicon macOS via Homebrew Cask or notarized .dmg, verify SHA-256 and SLSA provenance, or build from source. -->
+<!-- page_title: Install GitTurtle on macOS (Apple Silicon) | GitTurtle -->
 <h2 id="homebrew">Install with Homebrew</h2>
 <p>Install GitTurtle 0.1.5 (build 6) on Apple Silicon Macs running macOS 12 Monterey or later through the official <a href="https://github.com/FernandoX7/homebrew-tap">Homebrew tap</a> (<code>arm64</code> only; Intel Macs are not supported):</p>
-<pre><code>brew install --cask fernandox7/tap/gitturtle</code></pre>
-<p>The cask installs the same Developer ID–signed, dual-notarized, stapled <code>.dmg</code> verified by exact SHA-256 and declares <code>auto_updates true</code> so GitTurtle’s built-in signed Sparkle updater cooperates cleanly with routine <code>brew upgrade</code> runs. To remove the app while keeping preferences, run <code>brew uninstall --cask gitturtle</code> (add <code>--zap</code> to also move GitTurtle’s macOS support, preference, cache, and saved-state folders to Trash; user Git repositories are never touched).</p>
+<pre data-label="Homebrew Cask (Apple Silicon)"><code>brew install --cask fernandox7/tap/gitturtle</code></pre>
+<p>The cask installs the same Developer ID–signed, dual-notarized, stapled <code>.dmg</code> verified by exact SHA-256 and declares <code>auto_updates true</code> so GitTurtle’s built-in signed Sparkle updater cooperates cleanly with routine <code>brew upgrade</code> runs (see <a href="/docs/updates/">Updates and security</a>). To remove the app while keeping preferences, run <code>brew uninstall --cask gitturtle</code> (add <code>--zap</code> to also move GitTurtle’s macOS support, preference, cache, and saved-state folders to Trash; user Git repositories are never touched).</p>
 <h2 id="download">Download the installer directly</h2>
 <p>GitTurtle 0.1.5 (build 6) also ships as a direct download for Apple Silicon Macs running macOS 12 or later, signed with Developer ID and notarized by Apple (<code>CloakShell LLC</code>, Team ID <code>MPVXFK9R85</code>). Download the installer disk image, drag <strong>GitTurtle.app</strong> into <strong>Applications</strong>, and launch it normally.</p>
 <div class="guide-cards">
@@ -13,27 +14,27 @@
 </div>
 <h2 id="verify-download">Verify the download</h2>
 <p>Compare the SHA-256 of the downloaded file before opening it (expected <code>.dmg</code> digest: <code>5fff8a82ed029aa9d273d162f50bb3ab3d320a2dc929901a4f2d0a5ea81108c3</code>; <code>.zip</code> digest: <code>a50ffa23bdf33e0b4925afa9836eca2d6c2557f07d4aa3bb560012e361f8a136</code>), and optionally verify its Sigstore SLSA provenance with the GitHub CLI:</p>
-<pre><code>shasum -a 256 GitTurtle-0.1.5-aarch64-apple-darwin-3e5c0be49198-notarized.dmg
+<pre data-label="Verify .dmg SHA-256, SLSA provenance &amp; Gatekeeper"><code>shasum -a 256 GitTurtle-0.1.5-aarch64-apple-darwin-3e5c0be49198-notarized.dmg
 gh attestation verify GitTurtle-0.1.5-aarch64-apple-darwin-3e5c0be49198-notarized.dmg -R FernandoX7/GitTurtle
 spctl -a -vv -t exec /Applications/GitTurtle.app</code></pre>
-<p>In Projects, open a local Git repository or linked worktree — or drop a repository folder onto the Dock icon or open a <code>gitturtle://open</code> link. To stay current after installing, use <strong>GitTurtle → Check for Updates…</strong> (in-app updates use signed EdDSA feeds over HTTPS; automatic background checks remain opt-in).</p>
+<p>In Projects, open a local Git repository or linked worktree — or drop a repository folder onto the Dock icon or open a <code>gitturtle://open</code> link. To stay current after installing, use <strong>GitTurtle → Check for Updates…</strong> or configure opt-in background checks in <strong>Settings → Updates</strong>; see <a href="/docs/updates/">Updates and security</a> for Sparkle EdDSA feed verification, binary deltas, and optional install-on-quit behavior.</p>
 <h2 id="tools">Build from source: prepare your Mac</h2>
 <p>To build locally instead of using the release installer, use an Apple Silicon Mac, Python 3.11 or later, Git, <a href="https://rustup.rs/">Rust through rustup</a> and full Xcode 26 or later. Open Xcode once to finish setup. In Xcode’s settings, select its Command Line Tools and install the Metal Toolchain component.</p>
-<pre><code>uname -m
+<pre data-label="Verify Apple Silicon &amp; Xcode toolchain"><code>uname -m
 python3 --version
 xcodebuild -version
 xcrun metal --version</code></pre>
 <p>The first command should print <code>arm64</code>. The packager builds for Apple Silicon only.</p>
 <h2 id="clone">Clone the project</h2>
-<pre><code>git clone https://github.com/FernandoX7/GitTurtle.git
+<pre data-label="Clone repository &amp; check Rust 1.100.0 toolchain"><code>git clone https://github.com/FernandoX7/GitTurtle.git
 cd GitTurtle
 rustup show active-toolchain</code></pre>
 <p>Run these commands from your development folder. Inside the clone, rustup selects the project’s Rust 1.100.0 toolchain. Keep the checkout and its lockfile together.</p>
 <h2 id="build">Build and open a local development app</h2>
-<pre><code>./scripts/package-macos.sh
+<pre data-label="Package &amp; launch local macOS bundle"><code>./scripts/package-macos.sh
 open dist/GitTurtle.app</code></pre>
 <p>The packager compiles the release executable, adds the app icon and license files, then signs the bundle locally. Local source builds use an ad-hoc signature and have no notarization.</p>
 <h2 id="verify">Check a local build</h2>
-<pre><code>codesign --verify --deep --strict dist/GitTurtle.app
+<pre data-label="Verify local bundle signature &amp; build info"><code>codesign --verify --deep --strict dist/GitTurtle.app
 dist/GitTurtle.app/Contents/MacOS/gitturtle --build-info</code></pre>
 <p>If Metal cannot be found, finish installing the Metal Toolchain in the selected Xcode and check <code>xcrun metal --version</code> again. Continue to <a href="/docs/first-repository/">your first repository</a>, <a href="/support/">get help</a> or <a href="/install/">choose another platform</a>.</p>

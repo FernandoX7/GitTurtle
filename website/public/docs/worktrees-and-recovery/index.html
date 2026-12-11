@@ -4,13 +4,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Worktrees and recovery | GitTurtle</title>
-  <meta name="description" content="Work on two branches at once, resolve a conflict, or give an earlier commit a new branch name.">
+  <title>Worktrees, Submodules, Conflicts &amp; Recovery | GitTurtle</title>
+  <meta name="description" content="Run parallel worktrees, inspect submodules, resolve syntax-highlighted 3-way conflicts, pause interactive rebases, bisect, and recover from reflog.">
   <link rel="canonical" href="https://gitturtle.com/docs/worktrees-and-recovery/">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="GitTurtle">
-  <meta property="og:title" content="Worktrees and recovery | GitTurtle">
-  <meta property="og:description" content="Work on two branches at once, resolve a conflict, or give an earlier commit a new branch name.">
+  <meta property="og:title" content="Worktrees, Submodules, Conflicts &amp; Recovery | GitTurtle">
+  <meta property="og:description" content="Run parallel worktrees, inspect submodules, resolve syntax-highlighted 3-way conflicts, pause interactive rebases, bisect, and recover from reflog.">
   <meta property="og:url" content="https://gitturtle.com/docs/worktrees-and-recovery/">
   <meta property="og:image" content="https://gitturtle.com/assets/gitturtle-social.png">
   <meta property="og:image:type" content="image/png">
@@ -18,8 +18,8 @@
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="The GitTurtle turtle icon and “A calmer home for your Git” above the native History view and its branch graph.">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Worktrees and recovery | GitTurtle">
-  <meta name="twitter:description" content="Work on two branches at once, resolve a conflict, or give an earlier commit a new branch name.">
+  <meta name="twitter:title" content="Worktrees, Submodules, Conflicts &amp; Recovery | GitTurtle">
+  <meta name="twitter:description" content="Run parallel worktrees, inspect submodules, resolve syntax-highlighted 3-way conflicts, pause interactive rebases, bisect, and recover from reflog.">
   <meta name="twitter:image" content="https://gitturtle.com/assets/gitturtle-social.png">
   <meta name="twitter:image:alt" content="The GitTurtle turtle icon and “A calmer home for your Git” above the native History view and its branch graph.">
   <link rel="icon" type="image/png" href="/assets/app-icon.png">
@@ -27,6 +27,7 @@
   <link rel="stylesheet" href="/styles.css?v=6">
   <link rel="stylesheet" href="/guides.css">
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Home", "item": "https://gitturtle.com/"}, {"@type": "ListItem", "position": 2, "name": "Docs", "item": "https://gitturtle.com/docs/"}, {"@type": "ListItem", "position": 3, "name": "Worktrees and recovery", "item": "https://gitturtle.com/docs/worktrees-and-recovery/"}]}</script>
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "@id": "https://gitturtle.com/docs/worktrees-and-recovery/#article", "headline": "Worktrees and recovery", "description": "Run parallel worktrees, inspect submodules, resolve syntax-highlighted 3-way conflicts, pause interactive rebases, bisect, and recover from reflog.", "url": "https://gitturtle.com/docs/worktrees-and-recovery/", "inLanguage": "en", "mainEntityOfPage": {"@type": "WebPage", "@id": "https://gitturtle.com/docs/worktrees-and-recovery/"}, "isPartOf": {"@id": "https://gitturtle.com/#website"}, "about": {"@id": "https://gitturtle.com/#software"}, "author": {"@type": "Organization", "name": "GitTurtle"}}</script>
 </head>
 <body class="guide-page">
   <a class="skip-link" href="#main">Skip to content</a>
@@ -34,6 +35,7 @@
     <a class="brand" href="/" aria-label="GitTurtle home"><img src="/assets/app-icon.png" width="40" height="40" alt=""><span>GitTurtle</span></a>
     <nav aria-label="Main navigation">
       <a href="/#experience">Tour</a>
+      <a href="/docs/updates/">Updates</a>
       <a href="/docs/">Docs</a>
       <a href="https://github.com/FernandoX7/GitTurtle">GitHub <span aria-hidden="true">↗</span></a>
       <a class="nav-cta" href="/install/">Get GitTurtle <span aria-hidden="true">→</span></a>
@@ -42,25 +44,27 @@
   <main class="guide-layout wrap" id="main">
     <article class="guide-copy">
       <nav class="guide-crumbs" aria-label="Breadcrumb"><ol><li><a href="/">Home</a></li><li><a href="/docs/">Docs</a></li><li><a href="/docs/worktrees-and-recovery/" aria-current="page">Worktrees and recovery</a></li></ol></nav>
-      <header class="guide-intro"><h1>Worktrees and recovery</h1><p>Work on two branches at once, resolve a conflict, or give an earlier commit a new branch name.</p></header>
+      <header class="guide-intro"><h1>Worktrees and recovery</h1><p>Run parallel worktrees, inspect submodules, resolve syntax-highlighted 3-way conflicts, pause interactive rebases, bisect, and recover from reflog.</p></header>
       <h2 id="worktrees">Open two branches side by side</h2>
 <ol>
   <li>From the current-branch menu, open <strong>Worktrees…</strong> and choose <strong>Create</strong>.</li>
-  <li>Select an available local branch, or name a new branch and choose its starting branch, tag or commit. Pick an existing parent folder and enter a new folder name.</li>
-  <li>Review the resolved commit, branch and absolute destination. Confirm, then open the new worktree in GitTurtle or your editor. The original checkout stays open with its own draft and working files.</li>
+  <li>Select an available local branch, or name a new branch and choose its starting branch, tag, or commit. Pick an existing parent folder and enter a new folder name.</li>
+  <li>Review the resolved commit, branch, and absolute destination. Confirm, then open the new worktree in GitTurtle or your editor. The original checkout stays open with its own draft and working files.</li>
 </ol>
-<p>In <strong>Manage</strong>, select a worktree to read its branch, commit and status. When you are done, review its folder and local changes before choosing removal. Ordinary removal protects dirty worktrees. Force removal can permanently delete files inside a linked worktree, including ignored files. A worktree can only be removed from a different, eligible checkout.</p>
+<p>In <strong>Manage</strong>, select a worktree to read its branch, commit, and status. Ordinary removal protects dirty worktrees, while <strong>Force remove worktree…</strong> previews every file that will be deleted before running. A worktree can only be removed from a different, eligible checkout.</p>
+<p>For repositories using <strong>submodules</strong>, the sidebar lists each submodule’s state (such as Clean, Not initialized, New commit, Modified, or Conflict) with row actions to <strong>Open in tab</strong>, <strong>Initialize submodule…</strong>, or <strong>Update submodule…</strong> (plus recursive clone support). Adding, removing, or syncing submodules remains with Git’s own tools.</p>
 <h2 id="stash">Set work aside</h2>
-<p>Open <strong>Actions</strong> in Working Changes to save a named stash or browse earlier ones (existing stashes also appear in the sidebar <strong>Stashes</strong> section). Inspect the staged, unstaged and untracked portions before applying, popping, branching from, or dropping a stash.</p>
-<h2 id="conflict">Resolve a merge or rebase conflict</h2>
+<p>Open <strong>Actions</strong> in Working Changes to save a named stash (including <code>--include-untracked</code>, <code>--keep-index</code>, <code>--staged</code>, or path-scoped selections) or browse earlier ones in the sidebar <strong>Stashes</strong> section. Inspect the staged, unstaged, and untracked portions before applying, popping, branching from, or dropping a stash.</p>
+<h2 id="conflict">Resolve conflicts, rebase interactively, and bisect</h2>
 <ol>
-  <li>Open the conflicted file in Working Changes. Select <strong>Previous</strong> or <strong>Next</strong> to inspect an unresolved block. Read the labelled Current and Incoming sources. During rebase, Current is the updated base and Incoming is the commit being replayed.</li>
-  <li>Choose <strong>Accept current</strong>, <strong>Accept incoming</strong> or <strong>Accept both</strong> for that block, or edit the result. <strong>Save draft</strong> writes the working result while leaving the file conflicted in the index.</li>
-  <li>After resolving the blocks, choose <strong>Save and stage result</strong>. You can also edit externally, refresh and use <strong>Stage edited file</strong>. When all files are ready, review the staged paths before <strong>Continue</strong>.</li>
+  <li>Open a conflicted file in Working Changes. Select <strong>Previous</strong> or <strong>Next</strong> (or press <strong>Command-Option-Up/Down</strong> on macOS, <strong>Ctrl+Alt+Up/Down</strong> on Linux) to inspect an unresolved block in the syntax-highlighted 3-way conflict viewer. Source panels show labelled <strong>Current</strong> and <strong>Incoming</strong> regions, plus <strong>Base</strong> whenever Git’s <code>diff3</code> or <code>zdiff3</code> markers include a common ancestor. During rebase, Current is the updated base and Incoming is the commit being replayed.</li>
+  <li>Choose <strong>Accept current</strong>, <strong>Accept incoming</strong>, or <strong>Accept both</strong> for that block, or edit the result manually. <strong>Save draft</strong> writes the working result while leaving the file conflicted in the index; automatic recovery drafts also persist outside the repository.</li>
+  <li>After resolving the blocks, choose <strong>Save and stage result</strong>, or edit externally, refresh, and use <strong>Stage edited file</strong>. When all files are ready, review the staged paths before <strong>Continue</strong>.</li>
 </ol>
-<p><strong>Abort</strong> attempts to restore the pre-operation state and explains when it cannot do so safely. <strong>Keep files</strong> ends the operation while keeping the current files and index. For a planned rewrite, native interactive rebase covers linear sequences of up to 100 commits after a base (pick, reword, edit, squash, fixup and drop) with drag-to-reorder rows, Option/Alt+Up/Down keyboard parity and live squash/fixup guardrails. Starting a Git bisect from a commit menu reveals a contextual bisect banner only while the session is active, letting you mark good, bad, skip or reset. More complex histories require Git’s configured tools.</p>
+<p><strong>Abort</strong> attempts to restore the pre-operation state and explains when it cannot do so safely. <strong>Keep files</strong> ends the operation while keeping the current files and index.</p>
+<p>For a planned rewrite, <strong>Edit local commits…</strong> prepares linear sequences of up to 100 commits after an exclusive base with <strong>Pick</strong>, <strong>Reword</strong>, <strong>Edit</strong> (pausing at that commit so you can inspect or amend before <strong>Continue</strong>), <strong>Squash</strong>, <strong>Fixup</strong>, and <strong>Drop</strong>. Drag rows directly inside the sequence or press <strong>Option-Up/Down</strong> (macOS) / <strong>Alt+Up/Down</strong> (Linux) with live squash/fixup guardrails. Starting a Git bisect from a commit menu reveals a contextual bisect banner only while the session is active, letting you mark good, bad, skip, or reset. More complex histories require Git’s configured tools.</p>
 <h2 id="reflog">Recover a commit</h2>
-<p>Choose <strong>Local reflog &amp; recovery…</strong> from the current-branch menu. The initial list is this worktree’s HEAD log. To examine a shared branch log, enter the local branch name. Select an entry, inspect its commit and changed paths, then choose <strong>Review recovery branch…</strong> and give the new branch an unused name. Confirming creates a reference to that commit and preserves your present checkout, index and working files.</p>
+<p>Choose <strong>Local reflog &amp; recovery…</strong> from the current-branch menu. The initial list is this worktree’s <code>HEAD</code> log. To examine a shared branch log, enter the local branch name. Select an entry, inspect its commit and changed paths, then choose <strong>Review recovery branch…</strong> and give the new branch an unused name. Confirming creates a reference to that commit and preserves your present checkout, index, and working files.</p>
 <p>Reflog entries expire, and an entry can outlive its commit object. Recovery needs the commit to be available locally.</p>
     </article>
     <aside class="guide-aside"><nav aria-label="Documentation"><h2>Documentation</h2>
@@ -72,6 +76,8 @@
 <a href="/docs/github/">GitHub pull requests</a>
 <a href="/docs/previews-and-keyboard/">Previews and shortcuts</a>
 <a href="/docs/omarchy-and-themes/">Omarchy and themes</a>
+<a href="/docs/accessibility/">Accessibility</a>
+<a href="/docs/updates/">Updates and security</a>
     </nav></aside>
   </main>
   <footer class="site-footer wrap">

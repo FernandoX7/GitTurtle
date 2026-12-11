@@ -62,8 +62,24 @@
 .guide-crumbs li + li::before { content: ''; display: block; width: .4em; height: .4em; margin-inline: .4em .7em; border: solid #869c8c; border-width: 1px 1px 0 0; transform: rotate(45deg); }
 .guide-copy .guide-crumbs a { display: inline-block; padding-block: 3px; color: var(--muted); }
 .guide-copy .guide-crumbs a[aria-current="page"] { color: var(--ink); text-decoration: none; }
-.command-tools { display: flex; justify-content: flex-end; align-items: center; gap: 10px; margin: .85rem 0 0; padding: 6px 10px; border-radius: 8px 8px 0 0; background: var(--deep); color: #d0e8d5; font-size: .81rem; }
-.command-tools button { flex: none; cursor: pointer; color: inherit; background: transparent; border: 1px solid #779386; border-radius: 4px; padding: 4px 12px; font: inherit; }
-.command-tools button:hover { color: white; border-color: white; }
-.command-tools button:focus-visible { outline: 2px solid white; outline-offset: 2px; }
-.guide-copy .command-tools + pre { margin-top: 0; padding-top: 6px; border-radius: 0 0 8px 8px; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); white-space: nowrap; border: 0; }
+.guide-copy pre[data-label]:not(.has-command-tools)::before { content: attr(data-label); display: block; margin: -4px 0 10px; padding-bottom: 8px; border-bottom: 1px solid #224439; color: #d0e8d5; font-family: Manrope, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; font-size: .81rem; font-weight: 650; overflow-wrap: anywhere; }
+.command-tools { display: flex; justify-content: space-between; align-items: center; gap: 10px; min-height: 36px; margin: .85rem 0 0; padding: 6px 12px; border-radius: 8px 8px 0 0; background: var(--deep); border-bottom: 1px solid #224439; color: #d0e8d5; font-size: .81rem; }
+.command-label { min-width: 0; font-weight: 650; overflow-wrap: anywhere; }
+.command-copy { flex: none; min-width: 92px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; cursor: pointer; color: inherit; background: transparent; border: 1px solid #779386; border-radius: 999px; padding: 4px 10px; font: inherit; font-weight: 650; white-space: nowrap; transition: background-color .14s, color .14s, border-color .14s; }
+.command-copy svg { flex: none; fill: none; stroke: currentColor; stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round; }
+.command-copy:hover { color: white; border-color: white; }
+.command-copy:focus-visible { outline: 2px solid white; outline-offset: 2px; }
+.command-copy.is-copied, .command-copy.is-copied:hover { background: var(--mint); color: var(--ink); border-color: var(--mint); font-weight: 700; }
+.guide-copy .command-tools + pre { margin-top: 0; padding-top: 12px; border-radius: 0 0 8px 8px; }
+.guide-copy .guide-faq { margin: 1.25rem 0 1.75rem; border-top: 1px solid var(--line); }
+.guide-copy .guide-faq dt { margin: 0; padding: 1rem 0 .35rem; border-top: 1px solid var(--line); color: var(--ink); font-size: 1.05rem; font-weight: 700; line-height: 1.4; }
+.guide-copy .guide-faq dt:first-child { border-top: 0; }
+.guide-copy .guide-faq dd { margin: 0; padding: 0 0 1rem; color: var(--muted); line-height: 1.68; }
+.guide-copy .guide-faq dd code { color: var(--ink); }
+@media (prefers-reduced-motion: reduce) {
+  .command-copy { transition: none; }
+}
+@media (forced-colors: active) {
+  .command-copy, .command-copy.is-copied { border: 2px solid ButtonText; }
+}

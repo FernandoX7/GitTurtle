@@ -1,9 +1,19 @@
-"""Regression fixtures for nested static pages and the generated sitemap."""
+"""Regression fixtures for nested static pages, llms files, structured data, and the generated sitemap."""
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from urllib.robotparser import RobotFileParser
 
-from check import HOMEBREW_TAP_REPOSITORY, ORIGIN, REPOSITORY, allowed_github_url, check_site
+from check import (
+    CRAWLER_USER_AGENTS,
+    HOMEBREW_TAP_REPOSITORY,
+    MAX_LLMS_BYTES,
+    ORIGIN,
+    REPOSITORY,
+    allowed_github_url,
+    check_site,
+)
 
 
 class PageChecks(unittest.TestCase):
@@ -20,15 +30,51 @@ class PageChecks(unittest.TestCase):
         self.home = self.page("/", "Home", '<a href="/docs/">Guides</a>')
         self.guides = self.page("/docs/", "Guides", '<a href="install/#mac">Mac</a>')
         self.install = self.page("/docs/install/", "Install", f'<h1 id="mac">Mac</h1><a href="{REPOSITORY}">Source</a>')
+        self._write_llms(["/", "/docs/", "/docs/install/"])
         self.assertEqual(check_site(self.root, write_sitemap=True), [])
 
-    def page(self, route, title, body):
+    def _write_llms(self, routes):
+        links = "\n".join(f"- [Page]({ORIGIN}{route})" for route in routes)
+        (self.public / "llms.txt").write_text(f"# GitTurtle\n\n{links}\n", encoding="utf-8")
+        (self.public / "llms-full.txt").write_text(
+            f"# GitTurtle\n\nCanonical origin: {ORIGIN}/\n\n{links}\n",
+            encoding="utf-8",
+        )
+
+    def page(self, route, title, body, *, extra_scripts=""):
         path = self.public / route.strip("/") / "index.html"
         path.parent.mkdir(parents=True, exist_ok=True)
-        schema = ('<script type="application/ld+json">{"@context":"https://schema.org",'
-                  '"@type":"SoftwareApplication","name":"GitTurtle","url":"https://gitturtle.com/"}</script>')
-        path.write_text(f'<title>{title}</title><meta name="description" content="{title} information">'
-                        f'<link rel="canonical" href="{ORIGIN}{route}">{schema if route == "/" else ""}{body}')
+        schemas = []
+        if route == "/":
+            schemas.append({
+                "@context": "https://schema.org",
+                "@type": "SoftwareApplication",
+                "name": "GitTurtle",
+                "url": f"{ORIGIN}/",
+            })
+        elif route.startswith(("/docs/", "/install/")):
+            schemas.append({
+                "@context": "https://schema.org",
+                "@type": "TechArticle",
+                "@id": f"{ORIGIN}{route}#article",
+                "headline": title,
+                "description": f"{title} information",
+                "url": f"{ORIGIN}{route}",
+                "inLanguage": "en",
+                "mainEntityOfPage": {"@type": "WebPage", "@id": f"{ORIGIN}{route}"},
+                "isPartOf": {"@id": f"{ORIGIN}/#website"},
+                "about": {"@id": f"{ORIGIN}/#software"},
+                "author": {"@type": "Organization", "name": "GitTurtle"},
+            })
+        schema_html = "".join(
+            f'<script type="application/ld+json">{json.dumps(item)}</script>'
+            for item in schemas
+        )
+        path.write_text(
+            f'<title>{title}</title><meta name="description" content="{title} information">'
+            f'<link rel="canonical" href="{ORIGIN}{route}">{schema_html}{extra_scripts}{body}',
+            encoding="utf-8",
+        )
         return path
 
     def test_sitemap_tracks_added_and_removed_pages(self):
@@ -40,6 +86,7 @@ class PageChecks(unittest.TestCase):
         self.assertTrue(any("docs/index.html: missing target install/#mac" in issue for issue in errors))
         self.assertTrue(any("sitemap.xml" in issue for issue in errors))
         self.guides.write_text(self.guides.read_text().replace('href="install/#mac"', 'href="/"'))
+        self._write_llms(["/", "/docs/"])
         self.assertEqual(check_site(self.root, write_sitemap=True), [])
         self.assertNotIn("/docs/install/", sitemap.read_text())
 
@@ -66,6 +113,117 @@ class PageChecks(unittest.TestCase):
             f"robots.txt: blocks OAI-SearchBot from indexable page {ORIGIN}/docs/",
             f"robots.txt: blocks OAI-SearchBot from indexable page {ORIGIN}/docs/install/",
         ])
+
+    def test_robots_txt_checks_all_eleven_crawlers_and_live_config(self):
+        self.assertEqual(len(CRAWLER_USER_AGENTS), 11)
+        robots = self.public / "robots.txt"
+        base_robots = robots.read_text()
+        for bot in ("Claude-SearchBot", "PerplexityBot", "Applebot", "ChatGPT-User"):
+            with self.subTest(bot=bot):
+                robots.write_text(base_robots + f"\nUser-agent: {bot}\nDisallow: /docs/\n")
+                errors = check_site(self.root)
+                self.assertTrue(any(f"robots.txt: blocks {bot} from indexable page {ORIGIN}/docs/" in e for e in errors), errors)
+        robots.write_text(base_robots)
+
+        real_public = Path(__file__).resolve().parent / "public"
+        rp = RobotFileParser()
+        rp.parse((real_public / "robots.txt").read_text(encoding="utf-8").splitlines())
+        self.assertIn(f"{ORIGIN}/sitemap.xml", rp.site_maps() or [])
+        for agent in CRAWLER_USER_AGENTS:
+            self.assertTrue(rp.can_fetch(agent, f"{ORIGIN}/docs/updates/"), agent)
+
+        headers_text = (real_public / "_headers").read_text(encoding="utf-8")
+        self.assertIn("/llms.txt\n  Cache-Control: public, max-age=3600, must-revalidate", headers_text)
+        self.assertIn("/llms-full.txt\n  Cache-Control: public, max-age=3600, must-revalidate", headers_text)
+
+    def test_llms_files_validation(self):
+        llms = self.public / "llms.txt"
+        llms_full = self.public / "llms-full.txt"
+        orig_llms = llms.read_text(encoding="utf-8")
+        orig_full = llms_full.read_text(encoding="utf-8")
+
+        # Missing llms.txt & llms-full.txt rejected.
+        llms.unlink()
+        self.assertTrue(any("llms.txt: missing file" in e for e in check_site(self.root)))
+        llms.write_text(orig_llms, encoding="utf-8")
+
+        # Missing route in llms.txt rejected.
+        llms.write_text(f"# GitTurtle\n\n- [Home]({ORIGIN}/)\n- [Guides]({ORIGIN}/docs/)\n", encoding="utf-8")
+        self.assertTrue(any(f"llms.txt: missing indexable route {ORIGIN}/docs/install/" in e for e in check_site(self.root)))
+
+        # Broken canonical link in llms.txt rejected.
+        llms.write_text(orig_llms + f"- [Missing]({ORIGIN}/nope/)\n", encoding="utf-8")
+        self.assertTrue(any(f"llms.txt: broken canonical URL {ORIGIN}/nope/" in e for e in check_site(self.root)))
+        llms.write_text(orig_llms, encoding="utf-8")
+
+        # Code blocks with non-HTML URLs in llms-full.txt do not trigger broken-link errors.
+        llms_full.write_text(
+            orig_full + f"\n```sh\ncurl -fsSL {ORIGIN}/apt/gitturtle-archive-keyring.asc\n```\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(check_site(self.root), [])
+
+        # Oversized llms-full.txt (> 2 MiB) rejected.
+        llms_full.write_bytes(b"a" * (MAX_LLMS_BYTES + 1))
+        self.assertTrue(any("llms-full.txt: exceeds" in e for e in check_site(self.root)))
+        llms_full.write_text(orig_full, encoding="utf-8")
+
+    def test_tech_article_and_faq_jsonld_parity(self):
+        # Removing TechArticle from /docs/ fails validation.
+        saved_guides = self.guides.read_text(encoding="utf-8")
+        self.guides.write_text(
+            f'<title>Guides</title><meta name="description" content="Guides information">'
+            f'<link rel="canonical" href="{ORIGIN}/docs/"><a href="install/#mac">Mac</a>',
+            encoding="utf-8",
+        )
+        self.assertTrue(any("TechArticle JSON-LD" in e for e in check_site(self.root)))
+        self.guides.write_text(saved_guides, encoding="utf-8")
+
+        # Exact FAQPage <-> <dl class="guide-faq"> parity including inline <code> tags.
+        faq_html = (
+            '<h2 id="faq">FAQ</h2>'
+            '<dl class="guide-faq">'
+            '<dt>How do I run <code>install.py</code>?</dt>'
+            '<dd>Run <code>python3 install.py</code> from the archive.</dd>'
+            '</dl>'
+        )
+        faq_schema = json.dumps({
+            "@context": "https://schema.org",
+            "@type": "FAQPage",
+            "mainEntity": [{
+                "@type": "Question",
+                "name": "How do I run install.py?",
+                "acceptedAnswer": {"@type": "Answer", "text": "Run python3 install.py from the archive."},
+            }],
+        })
+        self.home.write_text(self.home.read_text() + '<a href="/docs/updates/">Updates</a>', encoding="utf-8")
+        updates = self.page(
+            "/docs/updates/",
+            "Updates",
+            faq_html,
+            extra_scripts=f'<script type="application/ld+json">{faq_schema}</script>',
+        )
+        self._write_llms(["/", "/docs/", "/docs/install/", "/docs/updates/"])
+        self.assertEqual(check_site(self.root, write_sitemap=True), [])
+
+        # Mismatched FAQPage text is rejected.
+        updates.write_text(
+            updates.read_text(encoding="utf-8").replace("from the archive.</dd>", "from a tarball.</dd>"),
+            encoding="utf-8",
+        )
+        self.assertTrue(any("FAQPage JSON-LD mainEntity does not match" in e for e in check_site(self.root)))
+
+        # Missing <dl class="guide-faq"> on /docs/updates/ is rejected.
+        self.page("/docs/updates/", "Updates", "<p>No FAQ here.</p>")
+        errs = check_site(self.root)
+        self.assertTrue(any('expected non-empty <dl class="guide-faq">' in e for e in errs), errs)
+
+    def test_html_to_markdown_suppresses_nested_bold_in_dt(self):
+        from build_guides import html_to_markdown
+
+        md = html_to_markdown('<dl><dt><strong>Bold term</strong></dt><dd>Answer.</dd></dl>')
+        self.assertIn('- **Bold term**', md)
+        self.assertNotIn('****', md)
 
     def test_sharing_image_is_first_party_and_exists(self):
         self.home.write_text(self.home.read_text() + '<meta property="og:image" content="/social.png">'
@@ -171,9 +329,6 @@ class PageChecks(unittest.TestCase):
 
     def test_updates_directory_strict_allowlist_and_signature_verification(self):
         import importlib.util
-        import json
-        import os
-        from unittest.mock import patch
 
         repo_root = Path(__file__).resolve().parents[1]
         helper_spec = importlib.util.spec_from_file_location(
@@ -197,6 +352,8 @@ class PageChecks(unittest.TestCase):
             '<script type="application/ld+json">{"@context":"https://schema.org",'
             '"@type":"SoftwareApplication","name":"GitTurtle","url":"https://gitturtle.com/"}</script>'
         )
+        (pub / "llms.txt").write_text(f"# GitTurtle\n\n- [Home]({ORIGIN}/)\n", encoding="utf-8")
+        (pub / "llms-full.txt").write_text(f"# GitTurtle\n\nCanonical: {ORIGIN}/\n", encoding="utf-8")
 
         mac_seed = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
         mac_priv, mac_pub = helpers._make_sparkle_keypair(mac_seed)
@@ -298,7 +455,6 @@ class PageChecks(unittest.TestCase):
 
     def test_apt_directory_strict_allowlist_redirects_headers_and_signature_verification(self):
         import importlib.util
-        import json
         import shutil
         import sys
 
@@ -335,6 +491,8 @@ class PageChecks(unittest.TestCase):
             '<script type="application/ld+json">{"@context":"https://schema.org",'
             '"@type":"SoftwareApplication","name":"GitTurtle","url":"https://gitturtle.com/"}</script>'
         )
+        (pub / "llms.txt").write_text(f"# GitTurtle\n\n- [Home]({ORIGIN}/)\n", encoding="utf-8")
+        (pub / "llms-full.txt").write_text(f"# GitTurtle\n\nCanonical: {ORIGIN}/\n", encoding="utf-8")
         # Pre-registered APT by-hash immutable rules pass cleanly before public/apt/ exists.
         self.assertEqual(check_site(site_root, write_sitemap=True), [])
 

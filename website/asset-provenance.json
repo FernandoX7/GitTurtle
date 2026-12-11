@@ -1,6 +1,6 @@
 {
-  "status": "Product pictures come from the repository README\u2019s native captures in docs/screenshots/readme/. Seven full-size 2960\u00d71946 PNGs are byte-for-byte copies of native Wayland captures from a clean release build of 0cd375246c4688ae7e76058c2f137f6eb117be30 on Omarchy 4.5, showing a disposable demo repository (and the offline GitHub review fixture). The three responsive tour WebPs and social sharing card are derivatives of those captures. The whole-monitor Omarchy desktop sheet retains its verified November 16 capture from 025eaf40bf3b1f565b4488bd4434e2e3b1c6c141. Each derivative records its source hash and method.",
-  "recorded_on": "2026-11-23",
+  "status": "Product pictures come from the repository README’s native captures in docs/screenshots/readme/. Eight full-size 2960×1946 PNGs (history, history-filters, compare, changes, image-compare, theme-editor, github-review, and markdown) are byte-for-byte copies of native Wayland captures from a clean release build of 0cd375246c4688ae7e76058c2f137f6eb117be30 on Omarchy 4.5, and three full-size 2960×1946 PNGs (3d-glb-compare, pdf-compare, and structured-data) are byte-for-byte copies of native XWayland captures from a clean release build of 01553cdb974692dd01b321f819f3dfbbf15360ad on Pop!_OS 26.04 LTS, showing disposable demo repositories and offline review fixtures. The three responsive tour WebPs and social sharing card are derivatives of the November 23 captures. The whole-monitor Omarchy desktop sheet retains its verified November 16 capture from 025eaf40bf3b1f565b4488bd4434e2e3b1c6c141. Each derivative records its source hash and method.",
+  "recorded_on": "2026-12-11",
   "assets": [
     {
       "site_path": "public/assets/history.png",
@@ -97,6 +97,42 @@
       "bytes": 388579,
       "binary_sha256_prefix": "a297bdcc",
       "evidence": "docs/validation/2026-11.md#november-23-the-readmes-and-websites-screenshots-are-refreshed-on-omarchy-45"
+    },
+    {
+      "site_path": "public/assets/markdown.png",
+      "source": "docs/screenshots/readme/markdown.png",
+      "identity": "Same build, machine, desktop and theme as history.png; Compare of docs/architecture.md in Rendered view showing CommonMark/GFM Markdown and theme-aware Mermaid flowchart; window grab, 2960x1946",
+      "sha256": "ae7850e23c016ffabe78f735b9ce8f4861b8cb920497b7c0ff4189a8e1708a66",
+      "bytes": 400150,
+      "binary_sha256_prefix": "a297bdcc",
+      "evidence": "docs/validation/2026-11.md#november-23-the-readmes-and-websites-screenshots-are-refreshed-on-omarchy-45"
+    },
+    {
+      "site_path": "public/assets/3d-glb-compare.png",
+      "source": "docs/screenshots/readme/3d-glb-compare.png",
+      "identity": "01553cdb974692dd01b321f819f3dfbbf15360ad, clean release, x86_64-unknown-linux-gnu, rustc 1.100.0; System76 Bonobo WS, Pop!_OS 26.04 LTS COSMIC Wayland via XWayland (GPUI_X11_SCALE_FACTOR=2); Tokyo Night; Compare of hardware/aurora-beacon.glb (Before 1,772 tris vs After 5,136 tris) with Linked cameras at Isometric; window grab, 2960x1946",
+      "sha256": "b535596b0e8752e15328bb2869f730c0b13d28b08cfbd75c87f5e8d6ac809e34",
+      "bytes": 318623,
+      "binary_sha256_prefix": "ac51aebd",
+      "evidence": "docs/validation/2026-12.md#december-11-native-3d-glb-pdf-search-and-structured-csv-screenshots-are-captured-01553cdb"
+    },
+    {
+      "site_path": "public/assets/pdf-compare.png",
+      "source": "docs/screenshots/readme/pdf-compare.png",
+      "identity": "Same build, machine, desktop and theme as 3d-glb-compare.png; Compare of docs/aurora-beacon-spec.pdf at Linked pages with After · Search PDF showing 14 matches on 4 pages; window grab, 2960x1946",
+      "sha256": "e91f44af683539d8a9356aa8380835a4b76612995d3658766664906b002dd840",
+      "bytes": 462660,
+      "binary_sha256_prefix": "ac51aebd",
+      "evidence": "docs/validation/2026-12.md#december-11-native-3d-glb-pdf-search-and-structured-csv-screenshots-are-captured-01553cdb"
+    },
+    {
+      "site_path": "public/assets/structured-data.png",
+      "source": "docs/screenshots/readme/structured-data.png",
+      "identity": "Same build, machine, desktop and theme as 3d-glb-compare.png; Compare of hardware/beacon-telemetry.csv in Table mode (After · CSV · 26 rows · 7 columns); window grab, 2960x1946",
+      "sha256": "d97e285c9b3adefbc4cf9acc6b31f9dd9d30cb03b52bf5391d30dff5c4276505",
+      "bytes": 346427,
+      "binary_sha256_prefix": "ac51aebd",
+      "evidence": "docs/validation/2026-12.md#december-11-native-3d-glb-pdf-search-and-structured-csv-screenshots-are-captured-01553cdb"
     },
     {
       "site_path": "public/assets/omarchy-desktop.png",

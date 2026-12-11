@@ -354,7 +354,8 @@
         "crates/app/AGENTS.md",
         "docs/architecture.md",
         "docs/user-guide.md",
-        "docs/command-palette.md"
+        "docs/command-palette.md",
+        "website/guides/docs/updates.html"
       ]
     },
     {
@@ -372,7 +373,8 @@
       "docs": [
         "docs/file-previews.md",
         "crates/preview/AGENTS.md",
-        "docs/design/comparison-and-previews.md"
+        "docs/design/comparison-and-previews.md",
+        "website/guides/docs/previews-and-keyboard.html"
       ]
     },
     {

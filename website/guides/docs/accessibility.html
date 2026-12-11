@@ -1,0 +1,40 @@
+<!-- title: Accessibility and keyboard navigation -->
+<!-- description: Native VoiceOver and Orca AccessKit semantics, keyboard-first workflows, scalable text, Reduce Motion, and desktop portal preferences in GitTurtle. -->
+<!-- page_title: Accessibility and Keyboard Navigation Guide | GitTurtle -->
+<h2 id="screen-readers">Native screen-reader semantics (VoiceOver and Orca)</h2>
+<p>GitTurtle exposes native accessibility trees via <strong>AccessKit</strong> for macOS VoiceOver (<code>accesskit_macos</code>) and Linux Orca/AT-SPI (<code>accesskit_unix</code>), backed by focused vendored adapter and toolkit patches:</p>
+<ul>
+  <li><strong>Explicit roles, labels, and values:</strong> Buttons, switches, checkboxes, tabs, text fields, static text notices, and disabled menu items carry explicit accessible names and values rather than relying on placeholder text or anonymous painted strings. Disabled controls report disabled state cleanly, and unavailable menu items explain why they are waiting.</li>
+  <li><strong>Off-screen clipping:</strong> Vendored clipping intersects visible bounds against scrolling containers (<code>NSRect::ZERO</code> on macOS, withheld <code>Showing</code> state on Linux AT-SPI, and clipped hit-testing) so off-screen rows do not overlap unrelated controls.</li>
+  <li><strong>Modal containment and dialog distinction:</strong> Opening a modal dialog hides the underlying page from assistive technology (and cleanly removes and restores AT-SPI D-Bus objects when dialogs open and close). Routine dialogs (such as Quick Open, Keyboard Shortcuts, and Reflog) use standard dialog semantics, while destructive confirmations and failures use alert-dialog semantics and assertive alerts.</li>
+  <li><strong>Text runs with near-zero idle cost:</strong> Single-line inputs, multi-line fields, and code editors expose bounded text-run chunks (up to 255 characters per run) for caret, selection, and word navigation, while keeping pooled idle hook overhead at <strong>0.083 µs</strong> median when no screen reader is active.</li>
+</ul>
+<p class="note"><strong>Verification status:</strong> Automated AccessKit and AT-SPI adapter tree tests verify roles, names, active descendants, clipping, modal isolation, and live-region announcements on every build. Full live macOS VoiceOver and Linux Orca speech-synthesis sessions remain separate manual passes recorded under <a href="/releases/#coverage">desktop coverage</a>.</p>
+<h2 id="keyboard">Keyboard-first workflow</h2>
+<p>Every major GitTurtle panel and list is reachable without a pointer. Lists that manage a selection (the repository navigator, project list pane, History commits, changed files, Working Changes files, Blame, Reflog, and Stashes) act as single <code>Tab</code> stops in visual order so you do not have to tab through hundreds of individual rows.</p>
+<div class="guide-table"><table><thead><tr><th scope="col">Action</th><th scope="col">macOS</th><th scope="col">Linux</th></tr></thead><tbody>
+<tr><th scope="row">Quick Open tracked file</th><td><code>Command-P</code></td><td><code>Ctrl+P</code></td></tr>
+<tr><th scope="row">Open Command Palette</th><td><code>Command-Shift-P</code></td><td><code>Ctrl+Shift+P</code></td></tr>
+<tr><th scope="row">Search Keyboard Shortcuts</th><td><code>Command-?</code></td><td><code>Ctrl+?</code></td></tr>
+<tr><th scope="row">Open top-left Menu</th><td>Native macOS menu bar</td><td><code>F10</code></td></tr>
+<tr><th scope="row">Open row context menu</th><td><code>Shift+F10</code></td><td><code>Shift+F10</code> or <code>Menu</code> key</td></tr>
+<tr><th scope="row">Navigate list or tree rows</th><td><code>Up</code> / <code>Down</code> / <code>Home</code> / <code>End</code></td><td><code>Up</code> / <code>Down</code> / <code>Home</code> / <code>End</code></td></tr>
+<tr><th scope="row">Toggle per-line staging in Working diff</th><td><code>Space</code> (then <code>Tab</code> to <strong>Stage N lines</strong>)</td><td><code>Space</code> (then <code>Tab</code> to <strong>Stage N lines</strong>)</td></tr>
+<tr><th scope="row">Close dialog or return from Compare</th><td><code>Escape</code></td><td><code>Escape</code></td></tr>
+</tbody></table></div>
+<p>In a Working Changes diff, move the caret or extend a selection with <code>Shift+Up</code> / <code>Shift+Down</code> and press <code>Space</code> to select or deselect changed lines, then press <code>Tab</code> to reach <strong>Stage N lines</strong> (or <strong>Unstage N lines</strong>) and <strong>Clear</strong>. See <a href="/docs/previews-and-keyboard/">Previews and shortcuts</a> for the full shortcut reference.</p>
+<h2 id="visual-comfort">Visual comfort and desktop preferences</h2>
+<p>Settings gives you independent typography, contrast, and motion controls alongside desktop portal integration:</p>
+<ul>
+  <li><strong>Independent text sizing and density:</strong> Set interface text size (<strong>11–18 pt</strong>) and code text size (<strong>10–24 pt</strong>) independently with one-click resets, and switch between <strong>Comfortable</strong> and <strong>Compact</strong> list density.</li>
+  <li><strong>OKLab/WCAG theme contrast checks:</strong> All 20 built-in themes and up to 32 custom themes adjust colors through OKLab/WCAG readability rules. The custom theme editor and picker show live readability warnings whenever a chosen color pair fails contrast checks.</li>
+  <li><strong>Reduce motion:</strong> Set <strong>Reduce motion</strong> to <strong>Follow the system</strong> (macOS) / <strong>Follow the desktop</strong> (Linux), <strong>On</strong>, or <strong>Off</strong>. Following the desktop honors macOS Display accessibility and Linux/Hyprland/GNOME animation settings, disables UI motion, and pauses GIF and 3D GLB playback while keeping manual frame stepping and scrubbing available.</li>
+  <li><strong>Increase contrast and desktop portals:</strong> Set <strong>Increase contrast</strong> to <strong>Follow the system</strong> / <strong>Follow the desktop</strong>, <strong>On</strong>, or <strong>Off</strong> to apply a higher-contrast palette across any active theme. On macOS, GitTurtle reads <code>NSWorkspace</code> display options and <code>NSColor.controlAccentColor</code>; on Linux, it integrates with Pop!_OS COSMIC and freedesktop XDG portals (<code>org.freedesktop.appearance</code> and <code>org.gnome.desktop.a11y.interface</code>) for dark mode, high contrast, accent color, text scaling, and font antialiasing. See <a href="/docs/omarchy-and-themes/">Omarchy and themes</a> for desktop appearance setup.</li>
+</ul>
+<h2 id="languages">Languages, text encoding, and input methods</h2>
+<ul>
+  <li><strong>28 syntax-highlighted languages:</strong> Tree-sitter grammars highlight 28 programming and configuration languages in diffs and source tabs, with font ligatures disabled in diffs so punctuation and operators remain distinct.</li>
+  <li><strong>UTF-8 and strict UTF-16:</strong> GitTurtle displays UTF-8 files natively and decodes UTF-16 LE/BE files with BOMs strictly, reporting invalid code units explicitly rather than substituting replacement characters.</li>
+  <li><strong>Input methods (IME):</strong> Text inputs support native macOS IME, Wayland <code>zwp_text_input_v3</code>, and X11 XIM preedit composition while keeping password fields isolated from composition leaks and Linux <code>PRIMARY</code> selection. Multi-character CJK IME manual verification remains tracked as an explicit desktop test pass.</li>
+  <li><strong>Application language:</strong> GitTurtle’s own menus, dialogs, and documentation are currently provided in <strong>English</strong>.</li>
+</ul>

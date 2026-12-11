@@ -1,0 +1,36 @@
+# GitTurtle
+
+> Native Rust/GPUI Git client for Apple Silicon macOS 12+ and Linux (x86-64 and AArch64). Version v0.1.5, MIT license, zero telemetry, 28 syntax languages, interactive 3D GLB/CAD & searchable PDF diffs, and opt-in cryptographically signed auto-updates.
+
+- **Website**: [GitTurtle](https://gitturtle.com/)
+- **Launch & responsiveness**: 115 ms median warm launch (Apple M2 Pro, Linux), 21 ms commit changed files, 5 ms text diff (Apple M4 Max, 653-commit test repo)
+- **Themes & UI**: 20 built-in themes + up to 32 custom themes, Omarchy live theme/font tracking, and COSMIC / freedesktop desktop accent and high-contrast support
+- **Accessibility**: Native AccessKit semantics for macOS VoiceOver and Linux Orca/AT-SPI with keyboard-first navigation
+- **Distribution & signed updates**: Homebrew Cask (`brew install --cask fernandox7/tap/gitturtle`), notarized macOS `.dmg`/`.zip` with Sparkle EdDSA, OpenPGP-signed APT repository (`https://gitturtle.com/apt/`), `.deb`, and minisign-verified `.tar.gz`
+
+## Documentation
+
+- [GitTurtle documentation](https://gitturtle.com/docs/): Guides for opening repositories, inspecting history, staging diffs, reviewing GitHub PRs, using shortcuts, themes, accessibility, and signed updates.
+- [Your first repository](https://gitturtle.com/docs/first-repository/): Open, clone, or create a repository, keep up to eight repositories or linked worktrees in tabs, inspect your first diff, and set Git identity.
+- [History and diffs](https://gitturtle.com/docs/history-and-diffs/): Read the commit graph, verify GPG/SSH signatures, compare revisions with custom diff algorithms, reset or detach HEAD, and trace file blame.
+- [Stage and commit](https://gitturtle.com/docs/staging/): Stage or discard whole files, hunks, and lines, apply commit templates, verify signing, export or apply .patch files, and stash selectively.
+- [Worktrees and recovery](https://gitturtle.com/docs/worktrees-and-recovery/): Run parallel worktrees, inspect submodules, resolve syntax-highlighted 3-way conflicts, pause interactive rebases, bisect, and recover from reflog.
+- [GitHub pull requests](https://gitturtle.com/docs/github/): Connect GitHub via Keychain or desktop keyring, filter pull requests, inspect checks and rendered Markdown, check out branches, and submit reviews.
+- [Previews and keyboard shortcuts](https://gitturtle.com/docs/previews-and-keyboard/): Inspect 28 syntax-highlighted languages, interactive 3D/CAD models, searchable PDFs, Markdown with Mermaid, CSV tables, images, and shortcuts.
+- [Omarchy and themes](https://gitturtle.com/docs/omarchy-and-themes/): Follow Omarchy, COSMIC, or XDG desktop appearance, accent color, contrast, and monospace fonts, or build up to 32 custom contrast-checked themes.
+- [Accessibility and keyboard navigation](https://gitturtle.com/docs/accessibility/): Native VoiceOver and Orca AccessKit semantics, keyboard-first workflows, scalable text, Reduce Motion, and desktop portal preferences in GitTurtle.
+- [Updates and security](https://gitturtle.com/docs/updates/): Opt-in signed updates for Apple Silicon macOS and Linux with Sparkle EdDSA, minisign Ed25519, safe write draining, and package-manager deference.
+
+## Installation
+
+- [Install GitTurtle](https://gitturtle.com/install/): Install GitTurtle 0.1.5 on Apple Silicon macOS (Homebrew, .dmg) or Linux (signed APT repo, .deb, .tar.gz with updates), or build from source.
+- [Install on macOS](https://gitturtle.com/install/macos/): Install GitTurtle 0.1.5 on Apple Silicon macOS via Homebrew Cask or notarized .dmg, verify SHA-256 and SLSA provenance, or build from source.
+- [Install on Arch and Omarchy](https://gitturtle.com/install/arch-omarchy/): Install GitTurtle 0.1.5 on x86-64 or AArch64 Arch Linux and Omarchy via signed .tar.gz archives with in-app updates, or build locally from source.
+- [Install on Ubuntu and Pop!_OS](https://gitturtle.com/install/ubuntu/): Install GitTurtle 0.1.5 on Ubuntu 24.04+, Pop!_OS, or Debian via the signed APT repository, standalone .deb packages, or signed .tar.gz archives.
+
+## Project information
+
+- [How fast is GitTurtle?](https://gitturtle.com/performance/): Measured release-build benchmarks on Apple Silicon macOS and Linux: 115 ms warm launch, 21 ms commit files, 5 ms diff, and monorepo pipelines.
+- [Releases and platform status](https://gitturtle.com/releases/): Published GitTurtle 0.1.5 macOS and Linux release channels, SHA-256 checksums, signed update feeds, and exercised desktop platform coverage.
+- [Help and troubleshooting](https://gitturtle.com/support/): Troubleshoot Linux setup and updater state recovery, verify release signatures, copy safe diagnostics, or report a security issue privately.
+- [License and credits](https://gitturtle.com/legal/): Read GitTurtle’s MIT license and find bundled third-party, Sparkle.framework, artwork, theme, and font notices across macOS and Linux builds.

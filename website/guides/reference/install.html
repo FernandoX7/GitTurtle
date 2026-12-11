@@ -1,11 +1,39 @@
 <!-- title: Install GitTurtle -->
-<!-- description: Install GitTurtle 0.1.5 on Apple Silicon macOS (Homebrew or notarized .dmg) and Linux (signed APT repository, direct .deb packages, or minisign-signed .tar.gz archives with in-app updates), or build from source. -->
+<!-- description: Install GitTurtle 0.1.5 on Apple Silicon macOS (Homebrew, .dmg) or Linux (signed APT repo, .deb, .tar.gz with updates), or build from source. -->
+<!-- page_title: Install GitTurtle v0.1.5 — macOS & Linux | GitTurtle -->
+<h2 id="quick-install">Quick install</h2>
+<p>Copy the recommended command for your operating system. See <a href="/docs/updates/">Updates and security</a> for cryptographic verification and update rules.</p>
+<pre data-label="macOS · Homebrew Cask (Recommended)"><code>brew install --cask fernandox7/tap/gitturtle</code></pre>
+<pre data-label="Ubuntu, Pop!_OS &amp; Debian · Signed APT Repository"><code>sudo install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://gitturtle.com/apt/gitturtle-archive-keyring.asc \
+  | sudo tee /etc/apt/keyrings/gitturtle-archive-keyring.asc >/dev/null
+sudo chmod 0644 /etc/apt/keyrings/gitturtle-archive-keyring.asc
+echo "b2a18996a7eb675bf7ed037dd1505031df9e83c331a2777ddb4244e71f2c6ed5  /etc/apt/keyrings/gitturtle-archive-keyring.asc" | sha256sum -c -
+gpg --show-keys --with-fingerprint /etc/apt/keyrings/gitturtle-archive-keyring.asc
+sudo tee /etc/apt/sources.list.d/gitturtle.sources >/dev/null &lt;&lt;'EOF'
+Types: deb
+URIs: https://gitturtle.com/apt
+Suites: stable
+Components: main
+Signed-By: /etc/apt/keyrings/gitturtle-archive-keyring.asc
+EOF
+sudo apt update
+sudo apt install gitturtle</code></pre>
 <h2 id="platform">Choose your platform</h2>
 <div class="guide-cards">
   <a class="guide-card" href="/install/macos/"><strong>macOS</strong><span>Install v0.1.5 on Apple Silicon via Homebrew Cask or the notarized .dmg installer, or build locally.</span></a>
   <a class="guide-card" href="/install/ubuntu/"><strong>Ubuntu, Pop!_OS &amp; Debian</strong><span>Install v0.1.5 from the signed APT repository (amd64 / arm64), standalone .deb, or signed .tar.gz.</span></a>
   <a class="guide-card" href="/install/arch-omarchy/"><strong>Arch Linux and Omarchy</strong><span>Install v0.1.5 from the signed x86-64 or AArch64 .tar.gz with in-app updates, or build locally from source.</span></a>
 </div>
+<h2 id="updates-matrix">Update &amp; verification matrix</h2>
+<p>Every official package is cryptographically verified and cooperates with your platform’s software manager. Read <a href="/docs/updates/">Updates and security</a> for full transport and signature guarantees.</p>
+<div class="guide-table"><table><caption>Official v0.1.5 channels, verification, and update behavior</caption><thead><tr><th scope="col">Channel</th><th scope="col">Verification</th><th scope="col">In-app update behavior</th></tr></thead><tbody>
+<tr><th scope="row">macOS Homebrew Cask</th><td>Developer ID, dual notarization, <code>.dmg</code> SHA-256</td><td>Sparkle EdDSA updates (<code>auto_updates true</code>) or <code>brew upgrade</code></td></tr>
+<tr><th scope="row">macOS Direct <code>.dmg</code> / <code>.zip</code></th><td><code>SHA256SUMS</code>, Sigstore SLSA provenance, <code>spctl</code></td><td>Opt-in Sparkle <code>2.10.1</code> EdDSA appcast &amp; deltas (<code>v0.1.6+</code>)</td></tr>
+<tr><th scope="row">Linux APT Repository</th><td>OpenPGP <code>InRelease</code> &amp; keyring SHA-256</td><td>Notify-only; upgrade with <code>sudo apt update &amp;&amp; sudo apt upgrade</code></td></tr>
+<tr><th scope="row">Linux Standalone <code>.deb</code></th><td><code>SHA256SUMS</code>, CycloneDX 1.5 SBOM, SLSA provenance</td><td>Notify-only; install a newer <code>.deb</code> or add the APT repository</td></tr>
+<tr><th scope="row">Linux User-local <code>.tar.gz</code></th><td>Prehashed Ed25519 <code>.minisig</code>, <code>SHA256SUMS</code>, SLSA</td><td>Opt-in minisign-verified atomic swap &amp; <code>install.py --rollback</code></td></tr>
+</tbody></table></div>
 <h2 id="source">Official downloads and building from source</h2>
 <p>GitTurtle <strong>v0.1.5</strong> (build 6, commit <code>3e5c0be49198</code>) ships on <a href="https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.5">GitHub Releases</a> for both Apple Silicon macOS and Linux (x86-64 and AArch64) with verified <code>SHA256SUMS</code>, a CycloneDX 1.5 SBOM, and Sigstore SLSA build provenance:</p>
 <ul>
@@ -14,3 +42,16 @@
   <li><strong>Arch Linux, Omarchy &amp; other Linux desktops (x86-64 and AArch64):</strong> minisign-signed <code>.tar.gz</code> user-local archives with built-in signed in-app auto-updates. Dedicated AUR and Flathub listings are prepared in-repo and follow next.</li>
 </ul>
 <p>For release details and desktop coverage, see <a href="/releases/">release and platform status</a>. Already running GitTurtle? <a href="/docs/first-repository/">Open your first repository</a>.</p>
+<h2 id="faq">Frequently asked questions</h2>
+<dl class="guide-faq">
+  <dt>Does GitTurtle support Intel Macs or Windows?</dt>
+  <dd>No. GitTurtle 0.1.5 supports Apple Silicon Macs running macOS 12 Monterey or later and 64-bit Linux (x86-64 and AArch64 with glibc 2.39 or later).</dd>
+  <dt>Which Linux installation method includes automatic in-app updates?</dt>
+  <dd>User-local <code>.tar.gz</code> installations under <code>~/.local/bin/gitturtle</code> support opt-in minisign-verified in-app updates. APT, <code>.deb</code>, AUR, Flatpak, Snap, and Nix installations remain notify-only and display your package manager’s upgrade command.</dd>
+  <dt>Does GitTurtle check for updates on first launch or collect telemetry?</dt>
+  <dd>No. First launch makes zero background network requests. GitTurtle prompts once on second launch, caps automatic checks at once every 24 hours, and sends no hardware, OS, repository, or user identifiers.</dd>
+  <dt>How do I verify an installer or APT keyring before installing?</dt>
+  <dd>Compare the release asset’s SHA-256 against <code>SHA256SUMS</code>, run <code>gh attestation verify</code> for Sigstore SLSA provenance, and on Debian or Ubuntu verify that the APT keyring matches SHA-256 <code>b2a18996a7eb675bf7ed037dd1505031df9e83c331a2777ddb4244e71f2c6ed5</code> and fingerprint <code>8F5DB561E91B75E63D6A1A092433FBEB2C72681E</code>.</dd>
+  <dt>Are user preferences or Git repositories modified when uninstalling or rolling back?</dt>
+  <dd>No. Uninstalling a package or running <code>install.py --rollback</code> never touches your Git repositories, and user preferences and saved drafts remain intact unless you explicitly run <code>brew uninstall --zap</code> on macOS.</dd>
+</dl>

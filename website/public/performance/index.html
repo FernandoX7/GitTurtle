@@ -4,13 +4,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>How fast is GitTurtle?</title>
-  <meta name="description" content="Time to the first window, a selected commit’s changed files, a prepared diff, and monorepo backend pipelines measured in release builds on real hardware.">
+  <title>Performance Benchmarks &amp; Release Timings | GitTurtle</title>
+  <meta name="description" content="Measured release-build benchmarks on Apple Silicon macOS and Linux: 115 ms warm launch, 21 ms commit files, 5 ms diff, and monorepo pipelines.">
   <link rel="canonical" href="https://gitturtle.com/performance/">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="GitTurtle">
-  <meta property="og:title" content="How fast is GitTurtle?">
-  <meta property="og:description" content="Time to the first window, a selected commit’s changed files, a prepared diff, and monorepo backend pipelines measured in release builds on real hardware.">
+  <meta property="og:title" content="Performance Benchmarks &amp; Release Timings | GitTurtle">
+  <meta property="og:description" content="Measured release-build benchmarks on Apple Silicon macOS and Linux: 115 ms warm launch, 21 ms commit files, 5 ms diff, and monorepo pipelines.">
   <meta property="og:url" content="https://gitturtle.com/performance/">
   <meta property="og:image" content="https://gitturtle.com/assets/gitturtle-social.png">
   <meta property="og:image:type" content="image/png">
@@ -18,8 +18,8 @@
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="The GitTurtle turtle icon and “A calmer home for your Git” above the native History view and its branch graph.">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="How fast is GitTurtle?">
-  <meta name="twitter:description" content="Time to the first window, a selected commit’s changed files, a prepared diff, and monorepo backend pipelines measured in release builds on real hardware.">
+  <meta name="twitter:title" content="Performance Benchmarks &amp; Release Timings | GitTurtle">
+  <meta name="twitter:description" content="Measured release-build benchmarks on Apple Silicon macOS and Linux: 115 ms warm launch, 21 ms commit files, 5 ms diff, and monorepo pipelines.">
   <meta name="twitter:image" content="https://gitturtle.com/assets/gitturtle-social.png">
   <meta name="twitter:image:alt" content="The GitTurtle turtle icon and “A calmer home for your Git” above the native History view and its branch graph.">
   <link rel="icon" type="image/png" href="/assets/app-icon.png">
@@ -34,6 +34,7 @@
     <a class="brand" href="/" aria-label="GitTurtle home"><img src="/assets/app-icon.png" width="40" height="40" alt=""><span>GitTurtle</span></a>
     <nav aria-label="Main navigation">
       <a href="/#experience">Tour</a>
+      <a href="/docs/updates/">Updates</a>
       <a href="/docs/">Docs</a>
       <a href="https://github.com/FernandoX7/GitTurtle">GitHub <span aria-hidden="true">↗</span></a>
       <a class="nav-cta" href="/install/">Get GitTurtle <span aria-hidden="true">→</span></a>
@@ -42,7 +43,7 @@
   <main class="guide-layout wrap" id="main">
     <article class="guide-copy">
       <nav class="guide-crumbs" aria-label="Breadcrumb"><ol><li><a href="/">Home</a></li><li><a href="/performance/" aria-current="page">Performance</a></li></ol></nav>
-      <header class="guide-intro"><h1>How fast is GitTurtle?</h1><p>Time to the first window, a selected commit’s changed files, a prepared diff, and monorepo backend pipelines measured in release builds on real hardware.</p></header>
+      <header class="guide-intro"><h1>How fast is GitTurtle?</h1><p>Measured release-build benchmarks on Apple Silicon macOS and Linux: 115 ms warm launch, 21 ms commit files, 5 ms diff, and monorepo pipelines.</p></header>
       <h2 id="launch">115 ms to the first window</h2>
 <p>On an Apple M2 Pro running Omarchy Linux and Hyprland on Wayland, the median of nine warm launches was <strong>115 ms</strong>. The timer started when the executable ran and stopped when the compositor mapped its window. The fastest launch took 103 ms and the slowest took 135 ms.</p>
 <p>The October 27, 2026 Linux interface-font check alternated two release builds against the same demo repository. Each launch started with fresh app settings and a warm system cache. A cold launch, or time to load every part of a repository, measures a different operation.</p>

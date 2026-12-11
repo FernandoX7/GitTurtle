@@ -1,16 +1,17 @@
 <!-- title: Install on Ubuntu and Pop!_OS -->
-<!-- description: Install GitTurtle 0.1.5 on Ubuntu 24.04+, Pop!_OS, or Debian via the signed APT repository (apt update && apt upgrade), direct .deb packages (amd64 / arm64), or signed .tar.gz archives. -->
+<!-- description: Install GitTurtle 0.1.5 on Ubuntu 24.04+, Pop!_OS, or Debian via the signed APT repository, standalone .deb packages, or signed .tar.gz archives. -->
+<!-- page_title: Install GitTurtle on Ubuntu, Pop!_OS & Debian | GitTurtle -->
 <h2 id="apt">Install from the signed APT repository (recommended)</h2>
 <p>GitTurtle ships an OpenPGP-signed static Debian/Ubuntu APT repository (<code>amd64</code> and <code>arm64</code>, <code>glibc 2.39+</code>, tested on Ubuntu 24.04 LTS and Pop!_OS 26.04 LTS COSMIC Wayland) using modern <code>deb822</code> sources and a scoped signing key so future releases arrive through normal <code>sudo apt update &amp;&amp; sudo apt upgrade</code>.</p>
 <p>First install the armored OpenPGP public key into <code>/etc/apt/keyrings/gitturtle-archive-keyring.asc</code> and verify its SHA-256 (<code>b2a18996a7eb675bf7ed037dd1505031df9e83c331a2777ddb4244e71f2c6ed5</code>) and Ed25519 primary fingerprint (<code>8F5DB561E91B75E63D6A1A092433FBEB2C72681E</code>; 2-year signing subkey <code>6485105630EFEE72625C463AACD60ECD4358AA77</code>):</p>
-<pre><code>sudo install -d -m 0755 /etc/apt/keyrings
+<pre data-label="Install &amp; verify APT OpenPGP keyring"><code>sudo install -d -m 0755 /etc/apt/keyrings
 curl -fsSL https://gitturtle.com/apt/gitturtle-archive-keyring.asc \
   | sudo tee /etc/apt/keyrings/gitturtle-archive-keyring.asc >/dev/null
 sudo chmod 0644 /etc/apt/keyrings/gitturtle-archive-keyring.asc
 echo "b2a18996a7eb675bf7ed037dd1505031df9e83c331a2777ddb4244e71f2c6ed5  /etc/apt/keyrings/gitturtle-archive-keyring.asc" | sha256sum -c -
 gpg --show-keys --with-fingerprint /etc/apt/keyrings/gitturtle-archive-keyring.asc</code></pre>
 <p>Add the <code>deb822</code> repository source file and install GitTurtle:</p>
-<pre><code>sudo tee /etc/apt/sources.list.d/gitturtle.sources >/dev/null &lt;&lt;'EOF'
+<pre data-label="Add deb822 APT source &amp; install GitTurtle"><code>sudo tee /etc/apt/sources.list.d/gitturtle.sources >/dev/null &lt;&lt;'EOF'
 Types: deb
 URIs: https://gitturtle.com/apt
 Suites: stable
@@ -19,7 +20,7 @@ Signed-By: /etc/apt/keyrings/gitturtle-archive-keyring.asc
 EOF
 sudo apt update
 sudo apt install gitturtle</code></pre>
-<p>When a newer GitTurtle release ships, upgrade with <code>sudo apt update &amp;&amp; sudo apt upgrade</code>. GitTurtle detects <code>/etc/apt/sources.list.d/gitturtle.sources</code> automatically, keeps system-managed installs notify-only (never self-modifying <code>/usr/bin/gitturtle</code>), and shows the exact upgrade command in <strong>Settings → Updates</strong>.</p>
+<p>When a newer GitTurtle release ships, upgrade with <code>sudo apt update &amp;&amp; sudo apt upgrade</code>. GitTurtle detects <code>/etc/apt/sources.list.d/gitturtle.sources</code> automatically, keeps system-managed installs notify-only (never self-modifying <code>/usr/bin/gitturtle</code>), and shows the exact upgrade command in <strong>Settings → Updates</strong>; see <a href="/docs/updates/">Updates and security</a> for how package-manager deference works.</p>
 <h2 id="deb">Or install a standalone .deb package</h2>
 <p>Prefer a one-off download without configuring an APT source? GitTurtle 0.1.5 (build 6) ships as direct Debian/Ubuntu <code>.deb</code> packages for <strong>x86-64 (<code>amd64</code>)</strong> and <strong>AArch64 (<code>arm64</code>)</strong> built on Ubuntu 24.04 LTS (<code>glibc 2.39+</code>):</p>
 <div class="guide-cards">
@@ -28,7 +29,7 @@ sudo apt install gitturtle</code></pre>
   <a class="guide-card" href="https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.5"><strong>Release notes &amp; SHA256SUMS</strong><span>Checksums, CycloneDX SBOM &amp; SLSA provenance</span></a>
 </div>
 <p>Verify the SHA-256 checksum (expected <code>amd64</code>: <code>89ea254aadfa8fc9a9a63cea6b2db43d0188ec6ca5aa2a221595b5bacbaafccf</code>; <code>arm64</code>: <code>1c5fcd2c7f21f365f89122a69215a6c2c1902f6011db6b8c2317ae040499ad1e</code>), optionally verify Sigstore SLSA provenance, and install with <code>apt</code>:</p>
-<pre><code>sha256sum GitTurtle-0.1.5-3e5c0be49198-linux-amd64.deb
+<pre data-label="Verify &amp; install standalone .deb (amd64)"><code>sha256sum GitTurtle-0.1.5-3e5c0be49198-linux-amd64.deb
 gh attestation verify GitTurtle-0.1.5-3e5c0be49198-linux-amd64.deb -R FernandoX7/GitTurtle
 sudo apt install ./GitTurtle-0.1.5-3e5c0be49198-linux-amd64.deb</code></pre>
 <p>Remove later with <code>sudo apt purge gitturtle</code> (your user preferences under <code>~/.config/gitturtle</code> and Git repositories are untouched). Install <code>libdav1d7</code> from Ubuntu’s Universe repository only if you want AV1 image previews; GitTurtle loads <code>libdav1d.so.7</code> dynamically inside its confined preview helper and launches without it. Flathub distribution is prepared in-repo and follows in a separate release step.</p>
@@ -39,14 +40,14 @@ sudo apt install ./GitTurtle-0.1.5-3e5c0be49198-linux-amd64.deb</code></pre>
   <a class="guide-card" href="https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.5/GitTurtle-0.1.5-3e5c0be49198-linux-aarch64-release.tar.gz"><strong>Download .tar.gz (AArch64)</strong><span>User-local bundle with signed in-app updates</span></a>
 </div>
 <p>Verify the SHA-256 (expected <code>x86_64</code>: <code>b9f8fe799a293dbacc2059830c25bf447b8d95cd3ad3ba98498684bf1d3f6ba0</code>; <code>aarch64</code>: <code>ce584a60d56daf9818ef9698a87daff84fa76dd667bda52c77b822d127d4b928</code>), extract, and run <code>install.py</code> as your regular user:</p>
-<pre><code>sha256sum GitTurtle-0.1.5-3e5c0be49198-linux-x86_64-release.tar.gz
+<pre data-label="Verify &amp; install user-local .tar.gz (x86-64)"><code>sha256sum GitTurtle-0.1.5-3e5c0be49198-linux-x86_64-release.tar.gz
 gh attestation verify GitTurtle-0.1.5-3e5c0be49198-linux-x86_64-release.tar.gz -R FernandoX7/GitTurtle
 tar -xzf GitTurtle-0.1.5-3e5c0be49198-linux-x86_64-release.tar.gz
 python3 GitTurtle-0.1.5-3e5c0be49198-linux-x86_64-release/install.py</code></pre>
-<p>To check for updates after installing, open <strong>Settings → Updates</strong> or run <strong>Check for Updates…</strong> from the command palette (automatic checks remain opt-in and verify prehashed Ed25519 minisign signatures over HTTPS).</p>
+<p>To check for updates after installing, open <strong>Settings → Updates</strong> or run <strong>Check for Updates…</strong> from the command palette (automatic checks remain opt-in and verify prehashed Ed25519 minisign signatures over HTTPS, with automatic rollback via <code>install.py --rollback</code>; see <a href="/docs/updates/">Updates and security</a>).</p>
 <h2 id="runtime">Prepare runtime packages (for .tar.gz or source builds)</h2>
 <p>The <code>.deb</code> package declares these runtime dependencies automatically. If you install the <code>.tar.gz</code> bundle or build from source on a minimal Ubuntu 24.04 GNOME desktop, make sure these packages and your GPU driver are installed (use the matching portal backend on other desktops):</p>
-<pre><code>sudo apt-get update
+<pre data-label="Ubuntu / Pop!_OS runtime packages"><code>sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
   git openssh-client ca-certificates curl python3 desktop-file-utils xdg-utils \
   libxcb1 libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libwayland-cursor0 \
@@ -54,19 +55,19 @@ sudo apt-get install -y --no-install-recommends \
   libvulkan1 mesa-vulkan-drivers libegl1 libgl1 libgl1-mesa-dri \
   xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk</code></pre>
 <h2 id="tools">Build from source: install build dependencies</h2>
-<pre><code>sudo apt-get install -y --no-install-recommends \
+<pre data-label="Source build dependencies"><code>sudo apt-get install -y --no-install-recommends \
   build-essential clang cmake pkg-config curl \
   libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev \
   libssl-dev libzstd-dev libvulkan-dev python3-pil</code></pre>
 <p>Install <a href="https://rustup.rs/">Rust through rustup</a> if needed. The checkout selects Rust 1.100.0.</p>
 <h2 id="build">Clone, package and install from source</h2>
-<pre><code>git clone https://github.com/FernandoX7/GitTurtle.git
+<pre data-label="Clone, package &amp; install locally"><code>git clone https://github.com/FernandoX7/GitTurtle.git
 cd GitTurtle
 rustup show active-toolchain
 ./scripts/package-linux.sh
 python3 dist/gitturtle-linux-$(uname -m)/install.py</code></pre>
 <p>Run the installer as your regular user. It verifies the bundle and installs the executable under <code>~/.local/bin</code> with a desktop launcher.</p>
 <h2 id="launch">Launch and verify</h2>
-<pre><code>gitturtle --build-info
+<pre data-label="Launch &amp; verify installation"><code>gitturtle --build-info
 gtk-launch com.gitturtle.GitTurtle</code></pre>
 <p>For user-local <code>.tar.gz</code> or source installs where <code>~/.local/bin</code> is not yet on <code>PATH</code>, run <code>"$HOME/.local/bin/gitturtle" --build-info</code>. You can also launch <strong>GitTurtle</strong> from the applications menu. If the folder picker does not open, follow <a href="/support/#linux">Linux troubleshooting</a>. See <a href="/releases/#coverage">desktop coverage</a> or <a href="/install/">installation for other platforms</a>.</p>

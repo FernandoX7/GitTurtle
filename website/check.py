@@ -20,6 +20,23 @@ ORIGIN = "https://gitturtle.com"
 REPOSITORY = "https://github.com/FernandoX7/GitTurtle"
 HOMEBREW_TAP_REPOSITORY = "https://github.com/FernandoX7/homebrew-tap"
 GITHUB_DOMAINS = ("github.com", "githubusercontent.com", "github.io", "github.dev", "githubassets.com", "git.io")
+CRAWLER_USER_AGENTS = (
+    "*",
+    "Googlebot",
+    "bingbot",
+    "DuckDuckBot",
+    "DuckAssistBot",
+    "Slurp",
+    "OAI-SearchBot",
+    "Claude-SearchBot",
+    "PerplexityBot",
+    "Applebot",
+    "ChatGPT-User",
+)
+MAX_LLMS_BYTES = 2 * 1024 * 1024
+FENCED_CODE_RE = re.compile(r"(?ms)^(`{3,}).*?^\1\s*$")
+INLINE_CODE_RE = re.compile(r"`+[^`\n]*?`+")
+MD_LINK_RE = re.compile(r"(?<!\!)\[[^\]]+\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 RELEASE_PATH_RE = re.compile(
     r"^/FernandoX7/GitTurtle/releases"
     r"(?:/latest"
@@ -336,6 +353,66 @@ def check_public_files(public):
     return errors
 
 
+class FaqExtractor(HTMLParser):
+    """Extract normalized (question, answer) pairs from `<dl class="guide-faq">`."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.faq_depth = 0
+        self.active = None
+        self.chunks = []
+        self.pending_question = None
+        self.items = []
+
+    def _flush(self):
+        if self.active is None:
+            return
+        text = " ".join("".join(self.chunks).split())
+        if self.active == "dt":
+            self.pending_question = text or None
+        elif self.active == "dd":
+            if self.pending_question and text:
+                self.items.append((self.pending_question, text))
+            self.pending_question = None
+        self.active = None
+        self.chunks = []
+
+    def handle_starttag(self, tag, attrs):
+        tag = tag.lower()
+        attr_map = dict(attrs)
+        if tag == "dl":
+            if self.faq_depth > 0:
+                self.faq_depth += 1
+            elif "guide-faq" in (attr_map.get("class") or "").split():
+                self.faq_depth = 1
+            return
+        if self.faq_depth == 1 and tag in ("dt", "dd"):
+            self._flush()
+            self.active = tag
+            self.chunks = []
+
+    def handle_endtag(self, tag):
+        tag = tag.lower()
+        if self.faq_depth == 1 and tag == self.active:
+            self._flush()
+        if tag == "dl" and self.faq_depth > 0:
+            if self.faq_depth == 1:
+                self._flush()
+                self.pending_question = None
+            self.faq_depth -= 1
+
+    def handle_data(self, data):
+        if self.active is not None:
+            self.chunks.append(data)
+
+
+def extract_faq_items(html_text):
+    parser = FaqExtractor()
+    parser.feed(html_text)
+    parser.close()
+    return parser.items
+
+
 class References(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -347,6 +424,7 @@ class References(HTMLParser):
         self.descriptions = []
         self.canonicals = []
         self.statements = []
+        self.faq_items = []
         self.noindex = False
         self.capture = None
         self.parts = []
@@ -433,16 +511,139 @@ def page_url(public, source):
     return f"{ORIGIN}/{quote(path)}"
 
 
+def _statement_types(statement):
+    types = statement.get("@type", [])
+    return types if isinstance(types, list) else [types]
+
+
 def matches_application(statement):
     if not isinstance(statement, dict):
         return False
-    types = statement.get("@type", [])
-    types = types if isinstance(types, list) else [types]
+    types = _statement_types(statement)
     if ("SoftwareApplication" in types and statement.get("name") == "GitTurtle"
             and statement.get("url") == ORIGIN + "/"):
         return True
     graph = statement.get("@graph", [])
     return isinstance(graph, list) and any(matches_application(node) for node in graph)
+
+
+def matches_tech_article(statement, expected_url):
+    if not isinstance(statement, dict):
+        return False
+    types = _statement_types(statement)
+    is_part_of = statement.get("isPartOf")
+    about = statement.get("about")
+    if (
+        "TechArticle" in types
+        and statement.get("url") == expected_url
+        and statement.get("@id") == f"{expected_url}#article"
+        and isinstance(statement.get("headline"), str)
+        and bool(statement.get("headline").strip())
+        and isinstance(statement.get("description"), str)
+        and bool(statement.get("description").strip())
+        and isinstance(is_part_of, dict)
+        and is_part_of.get("@id") == f"{ORIGIN}/#website"
+        and isinstance(about, dict)
+        and about.get("@id") == f"{ORIGIN}/#software"
+    ):
+        return True
+    graph = statement.get("@graph", [])
+    return isinstance(graph, list) and any(matches_tech_article(node, expected_url) for node in graph)
+
+
+def find_faq_pages(statements):
+    found = []
+    for statement in statements:
+        if not isinstance(statement, dict):
+            continue
+        if "FAQPage" in _statement_types(statement):
+            found.append(statement)
+        graph = statement.get("@graph", [])
+        if isinstance(graph, list):
+            found.extend(find_faq_pages(graph))
+    return found
+
+
+def extract_jsonld_faq_items(statement):
+    entities = statement.get("mainEntity")
+    if not isinstance(entities, list):
+        return None
+    pairs = []
+    for entry in entities:
+        if not isinstance(entry, dict) or "Question" not in _statement_types(entry):
+            return None
+        name = entry.get("name")
+        answer = entry.get("acceptedAnswer")
+        if (
+            not isinstance(name, str)
+            or not isinstance(answer, dict)
+            or "Answer" not in _statement_types(answer)
+            or not isinstance(answer.get("text"), str)
+        ):
+            return None
+        q = " ".join(name.split())
+        a = " ".join(answer["text"].split())
+        if not q or not a:
+            return None
+        pairs.append((q, a))
+    return pairs
+
+
+def check_llms_files(public, searchable_urls, documents):
+    errors = []
+    llms_links = set()
+    for name in ("llms.txt", "llms-full.txt"):
+        path = public / name
+        if not os.path.lexists(path):
+            errors.append(f"{name}: missing file")
+            continue
+        if path.is_symlink() or not path.is_file():
+            errors.append(f"{name}: must be a regular non-symlink file")
+            continue
+        raw = path.read_bytes()
+        if not raw:
+            errors.append(f"{name}: file must not be empty")
+            continue
+        if len(raw) > MAX_LLMS_BYTES:
+            errors.append(f"{name}: exceeds {MAX_LLMS_BYTES} byte limit ({len(raw)} bytes)")
+            continue
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError as error:
+            errors.append(f"{name}: invalid UTF-8: {error}")
+            continue
+        if ORIGIN + "/" not in text:
+            errors.append(f"{name}: must reference canonical {ORIGIN}/ URLs")
+
+        prose = INLINE_CODE_RE.sub("", FENCED_CODE_RE.sub("", text))
+        for target in MD_LINK_RE.findall(prose):
+            if name == "llms.txt":
+                llms_links.add(target)
+            if target.startswith(f"http://{urlsplit(ORIGIN).hostname}"):
+                errors.append(f"{name}: non-HTTPS origin URL: {target}")
+                continue
+            parsed = urlsplit(target)
+            if not parsed.scheme and not parsed.netloc and not target.startswith("mailto:"):
+                errors.append(f"{name}: local link must use canonical {ORIGIN} URL: {target}")
+                continue
+            if parsed.hostname == urlsplit(ORIGIN).hostname:
+                try:
+                    resolved = local_target(public, path, target)
+                except ValueError as error:
+                    errors.append(f"{name}: {error}")
+                    continue
+                if resolved is None or not resolved.is_file():
+                    errors.append(f"{name}: broken canonical URL {target}")
+                    continue
+                fragment = unquote(parsed.fragment)
+                if fragment and resolved in documents and fragment not in documents[resolved].ids:
+                    errors.append(f"{name}: missing anchor {target}")
+
+    if not any(err.startswith("llms.txt:") for err in errors):
+        for url in searchable_urls:
+            if url not in llms_links:
+                errors.append(f"llms.txt: missing indexable route {url}")
+    return errors
 
 
 def check_pages(public, documents, write_sitemap):
@@ -457,6 +658,7 @@ def check_pages(public, documents, write_sitemap):
     edges = {}
     for source, doc in documents.items():
         label = source.relative_to(public)
+        rel_posix = label.as_posix()
         if source in searchable:
             if doc.canonicals != [page_url(public, source)]:
                 errors.append(f"{label}: expected one canonical URL {page_url(public, source)}")
@@ -468,6 +670,21 @@ def check_pages(public, documents, write_sitemap):
                 if value in seen[key]:
                     errors.append(f"{label}: same {key} as {seen[key][value]}")
                 seen[key][value] = label
+            if rel_posix.startswith(("docs/", "install/")):
+                expected_url = page_url(public, source)
+                if not any(matches_tech_article(item, expected_url) for item in doc.statements):
+                    errors.append(f"{label}: expected TechArticle JSON-LD for {expected_url}")
+            requires_faq = source in (public / "docs/updates/index.html", public / "install/index.html")
+            faq_pages = find_faq_pages(doc.statements)
+            if requires_faq and not doc.faq_items:
+                errors.append(f'{label}: expected non-empty <dl class="guide-faq"> FAQ section')
+            if doc.faq_items or faq_pages or requires_faq:
+                if len(faq_pages) != 1:
+                    errors.append(f'{label}: expected one FAQPage JSON-LD matching <dl class="guide-faq">')
+                else:
+                    jsonld_pairs = extract_jsonld_faq_items(faq_pages[0])
+                    if not jsonld_pairs or jsonld_pairs != doc.faq_items:
+                        errors.append(f'{label}: FAQPage JSON-LD mainEntity does not match <dl class="guide-faq">')
         edges[source] = set()
         for ref in doc.links:
             host = _normalized_host(ref)
@@ -492,12 +709,13 @@ def check_pages(public, documents, write_sitemap):
         errors.append("index.html: expected SoftwareApplication JSON-LD for GitTurtle at its canonical URL")
 
     urls = sorted(page_url(public, source) for source in searchable)
+    errors.extend(check_llms_files(public, urls, documents))
     robots = RobotFileParser()
     robots.parse((public / "robots.txt").read_text().splitlines())
     if ORIGIN + "/sitemap.xml" not in (robots.site_maps() or []):
         errors.append("robots.txt: missing canonical sitemap")
     for url in urls:
-        for agent in ("*", "Googlebot", "bingbot", "DuckDuckBot", "DuckAssistBot", "Slurp", "OAI-SearchBot"):
+        for agent in CRAWLER_USER_AGENTS:
             if not robots.can_fetch(agent, url):
                 errors.append(f"robots.txt: blocks {agent} from indexable page {url}")
 
@@ -588,10 +806,12 @@ def check_site(root=ROOT, write_sitemap=False):
             # Signed Sparkle release-notes fragments are validated strictly by check_updates_dir
             # (embedded CSP meta tag + EdDSA signature) and excluded from the website sitemap.
             continue
+        html_text = source.read_text()
         doc = References()
-        doc.feed(source.read_text())
-        documents[source] = doc
+        doc.feed(html_text)
         doc.close()
+        doc.faq_items = extract_faq_items(html_text)
+        documents[source] = doc
         errors.extend(f"{source.relative_to(public)}: {message}" for message in doc.errors)
     for required in ("index.html", "404.html"):
         if public / required not in documents:

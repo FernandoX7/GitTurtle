@@ -1,5 +1,6 @@
 <!-- title: How fast is GitTurtle? -->
-<!-- description: Time to the first window, a selected commit’s changed files, a prepared diff, and monorepo backend pipelines measured in release builds on real hardware. -->
+<!-- description: Measured release-build benchmarks on Apple Silicon macOS and Linux: 115 ms warm launch, 21 ms commit files, 5 ms diff, and monorepo pipelines. -->
+<!-- page_title: Performance Benchmarks & Release Timings | GitTurtle -->
 <h2 id="launch">115 ms to the first window</h2>
 <p>On an Apple M2 Pro running Omarchy Linux and Hyprland on Wayland, the median of nine warm launches was <strong>115 ms</strong>. The timer started when the executable ran and stopped when the compositor mapped its window. The fastest launch took 103 ms and the slowest took 135 ms.</p>
 <p>The October 27, 2026 Linux interface-font check alternated two release builds against the same demo repository. Each launch started with fresh app settings and a warm system cache. A cold launch, or time to load every part of a repository, measures a different operation.</p>

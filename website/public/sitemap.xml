@@ -2,12 +2,14 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url><loc>https://gitturtle.com/</loc></url>
   <url><loc>https://gitturtle.com/docs/</loc></url>
+  <url><loc>https://gitturtle.com/docs/accessibility/</loc></url>
   <url><loc>https://gitturtle.com/docs/first-repository/</loc></url>
   <url><loc>https://gitturtle.com/docs/github/</loc></url>
   <url><loc>https://gitturtle.com/docs/history-and-diffs/</loc></url>
   <url><loc>https://gitturtle.com/docs/omarchy-and-themes/</loc></url>
   <url><loc>https://gitturtle.com/docs/previews-and-keyboard/</loc></url>
   <url><loc>https://gitturtle.com/docs/staging/</loc></url>
+  <url><loc>https://gitturtle.com/docs/updates/</loc></url>
   <url><loc>https://gitturtle.com/docs/worktrees-and-recovery/</loc></url>
   <url><loc>https://gitturtle.com/install/</loc></url>
   <url><loc>https://gitturtle.com/install/arch-omarchy/</loc></url>

@@ -1,15 +1,37 @@
 <!-- title: Help and troubleshooting -->
-<!-- description: Recover from common setup issues, identify your build and get a useful report to the maintainer. -->
+<!-- description: Troubleshoot Linux setup and updater state recovery, verify release signatures, copy safe diagnostics, or report a security issue privately. -->
+<!-- page_title: Support, Updater Recovery & Diagnostics | GitTurtle -->
 <h2 id="start">Start with the task</h2>
 <ul><li><a href="/install/">Install GitTurtle</a> on macOS, Arch, Omarchy or Ubuntu and verify the build.</li>
+<li><a href="/docs/updates/">Review updates and security</a> for signed auto-updates, write draining, and package-manager deference.</li>
 <li><a href="/docs/first-repository/">Open a repository</a> and follow a commit into a file comparison.</li>
 <li><a href="/docs/worktrees-and-recovery/">Review worktrees and recovery options</a> if something unexpected happened in Git.</li>
 <li><a href="/releases/#coverage">Check platform coverage</a> for your operating system and architecture.</li></ul>
+<h2 id="updates">Updates &amp; recovery</h2>
+<dl>
+  <dt><strong>Corrupt <code>updater-state.json</code> pauses automatic updates.</strong></dt>
+  <dd>GitTurtle stores monotonic anti-rollback state in <code>updater-state.json</code> separately from <code>settings.json</code>. If the file becomes malformed, GitTurtle preserves the file intact on disk, refuses to silently reset <code>highest_seen_build</code> to <code>0</code>, and pauses automatic background checks and self-updates fail-closed. Open <strong>Settings → Updates</strong> to inspect the displayed <code>File: &lt;path&gt;</code>, repair the JSON manually, or choose <strong>Reset Updater State</strong> to reinitialize it explicitly.</dd>
+  <dt><strong>Linux shows an update command instead of an Install &amp; Restart button.</strong></dt>
+  <dd>Package-managed installs (Ubuntu, Pop!_OS, and Debian APT or <code>.deb</code> packages, Arch <code>pacman</code>/AUR, Flatpak, Snap, Nix, and read-only system paths) remain <strong>notify-only</strong> so GitTurtle never modifies system files or invokes <code>sudo</code>, <code>pkexec</code>, or <code>doas</code>. Run the displayed upgrade command (such as <code>sudo apt update &amp;&amp; sudo apt upgrade</code>). Only user-local <code>.tar.gz</code> installs at <code>~/.local/bin/gitturtle</code> perform minisign-verified in-app self-updates.</dd>
+  <dt><strong>APT reports a signature or keyring error on Ubuntu, Pop!_OS, or Debian.</strong></dt>
+  <dd>Verify that <code>/etc/apt/sources.list.d/gitturtle.sources</code> references <code>/etc/apt/keyrings/gitturtle-archive-keyring.asc</code>, then confirm the keyring’s SHA-256 (<code>b2a18996a7eb675bf7ed037dd1505031df9e83c331a2777ddb4244e71f2c6ed5</code>) and OpenPGP primary fingerprint (<code>8F5DB561E91B75E63D6A1A092433FBEB2C72681E</code>, signing subkey <code>6485105630EFEE72625C463AACD60ECD4358AA77</code>):</dd>
+</dl>
+<pre data-label="Verify APT keyring checksum &amp; OpenPGP fingerprint"><code>echo "b2a18996a7eb675bf7ed037dd1505031df9e83c331a2777ddb4244e71f2c6ed5  /etc/apt/keyrings/gitturtle-archive-keyring.asc" | sha256sum -c -
+gpg --show-keys --with-fingerprint /etc/apt/keyrings/gitturtle-archive-keyring.asc</code></pre>
+<dl>
+  <dt><strong>macOS Sparkle or Homebrew Cask update behavior looks unexpected.</strong></dt>
+  <dd>The official Homebrew Cask declares <code>auto_updates true</code> so Sparkle’s EdDSA in-app updates cooperate cleanly with <code>brew upgrade</code>. If you launched <strong>GitTurtle.app</strong> directly from a mounted <code>.dmg</code> or another read-only/translocated volume, drag it into <code>/Applications</code> before updating.</dd>
+  <dt><strong>Both system <code>gitturtle</code> and <code>~/.local/bin/gitturtle</code> are installed on Linux.</strong></dt>
+  <dd>Check which executable resolves first on your <code>PATH</code> and inspect its compiled identity so you know whether you are launching the APT/<code>.deb</code> package (<code>/usr/bin/gitturtle</code>) or the user-local binary (<code>~/.local/bin/gitturtle</code>):</dd>
+</dl>
+<pre data-label="Identify active gitturtle binary on Linux"><code>command -v gitturtle
+gitturtle --build-info
+"$HOME/.local/bin/gitturtle" --build-info</code></pre>
 <h2 id="linux">Linux setup problems</h2>
 <dl><dt><strong>The executable reports a missing library.</strong></dt><dd>Install the runtime packages in the <a href="/install/ubuntu/">Ubuntu</a> or <a href="/install/arch-omarchy/">Arch and Omarchy</a> guide, including a working Vulkan driver for your GPU as well as the Vulkan loader. AV1 image previews optionally load <code>libdav1d.so.7</code> at runtime and are not required to start GitTurtle.</dd>
 <dt><strong>The folder picker fails.</strong></dt><dd>The picker needs the session D-Bus service <code>xdg-desktop-portal</code> and a FileChooser backend for your desktop. Install the matching backend and log out and back in if the old service is still running. You can open a repository directly with <code>~/.local/bin/gitturtle /absolute/path/to/repository</code>.</dd>
-<dt><strong>An update needs to be rolled back.</strong></dt><dd>Let active Git work finish and quit the app. If the installer saved a previous installation, the command below restores it and preserves preferences and drafts.</dd></dl>
-<pre><code>python3 "${XDG_DATA_HOME:-$HOME/.local/share}/gitturtle/install.py" --rollback</code></pre>
+<dt><strong>A user-local update needs to be rolled back.</strong></dt><dd>Let active Git work finish and quit the app. If the installer saved a previous user-local installation under <code>~/.local/bin/gitturtle</code>, the command below restores it and preserves preferences and drafts.</dd></dl>
+<pre data-label="Roll back a user-local Linux install"><code>python3 "${XDG_DATA_HOME:-$HOME/.local/share}/gitturtle/install.py" --rollback</code></pre>
 <h2 id="diagnostics">Report a bug or request a feature</h2>
 <p>Open <strong>About GitTurtle</strong> from the app menu or command palette and select <strong>Copy bug diagnostics</strong>. It records build, display and appearance information. Add your OS version, what you were trying to do, the expected result, what happened, and a short series of steps someone can repeat. A small disposable repository works well for examples.</p>
 <p>Open the <a href="https://github.com/FernandoX7/GitTurtle">GitTurtle repository</a> and choose <strong>Issues</strong>. Search existing reports, then select <strong>New issue</strong> and the bug or feature-request form. For a usage question, explain which guide and step you tried. Remove credentials, private repository paths and private source from anything you share.</p>

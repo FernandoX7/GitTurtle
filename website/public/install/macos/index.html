@@ -4,13 +4,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Install on macOS | GitTurtle</title>
-  <meta name="description" content="Install GitTurtle 0.1.5 on Apple Silicon macOS via Homebrew Cask or the signed, notarized .dmg installer, verify checksums, or build from source.">
+  <title>Install GitTurtle on macOS (Apple Silicon) | GitTurtle</title>
+  <meta name="description" content="Install GitTurtle 0.1.5 on Apple Silicon macOS via Homebrew Cask or notarized .dmg, verify SHA-256 and SLSA provenance, or build from source.">
   <link rel="canonical" href="https://gitturtle.com/install/macos/">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="GitTurtle">
-  <meta property="og:title" content="Install on macOS | GitTurtle">
-  <meta property="og:description" content="Install GitTurtle 0.1.5 on Apple Silicon macOS via Homebrew Cask or the signed, notarized .dmg installer, verify checksums, or build from source.">
+  <meta property="og:title" content="Install GitTurtle on macOS (Apple Silicon) | GitTurtle">
+  <meta property="og:description" content="Install GitTurtle 0.1.5 on Apple Silicon macOS via Homebrew Cask or notarized .dmg, verify SHA-256 and SLSA provenance, or build from source.">
   <meta property="og:url" content="https://gitturtle.com/install/macos/">
   <meta property="og:image" content="https://gitturtle.com/assets/gitturtle-social.png">
   <meta property="og:image:type" content="image/png">
@@ -18,8 +18,8 @@
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="The GitTurtle turtle icon and “A calmer home for your Git” above the native History view and its branch graph.">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Install on macOS | GitTurtle">
-  <meta name="twitter:description" content="Install GitTurtle 0.1.5 on Apple Silicon macOS via Homebrew Cask or the signed, notarized .dmg installer, verify checksums, or build from source.">
+  <meta name="twitter:title" content="Install GitTurtle on macOS (Apple Silicon) | GitTurtle">
+  <meta name="twitter:description" content="Install GitTurtle 0.1.5 on Apple Silicon macOS via Homebrew Cask or notarized .dmg, verify SHA-256 and SLSA provenance, or build from source.">
   <meta name="twitter:image" content="https://gitturtle.com/assets/gitturtle-social.png">
   <meta name="twitter:image:alt" content="The GitTurtle turtle icon and “A calmer home for your Git” above the native History view and its branch graph.">
   <link rel="icon" type="image/png" href="/assets/app-icon.png">
@@ -27,6 +27,7 @@
   <link rel="stylesheet" href="/styles.css?v=6">
   <link rel="stylesheet" href="/guides.css">
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Home", "item": "https://gitturtle.com/"}, {"@type": "ListItem", "position": 2, "name": "Installation", "item": "https://gitturtle.com/install/"}, {"@type": "ListItem", "position": 3, "name": "macOS", "item": "https://gitturtle.com/install/macos/"}]}</script>
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "@id": "https://gitturtle.com/install/macos/#article", "headline": "Install on macOS", "description": "Install GitTurtle 0.1.5 on Apple Silicon macOS via Homebrew Cask or notarized .dmg, verify SHA-256 and SLSA provenance, or build from source.", "url": "https://gitturtle.com/install/macos/", "inLanguage": "en", "mainEntityOfPage": {"@type": "WebPage", "@id": "https://gitturtle.com/install/macos/"}, "isPartOf": {"@id": "https://gitturtle.com/#website"}, "about": {"@id": "https://gitturtle.com/#software"}, "author": {"@type": "Organization", "name": "GitTurtle"}}</script>
   <script defer src="/guide.js"></script>
 </head>
 <body class="guide-page">
@@ -35,6 +36,7 @@
     <a class="brand" href="/" aria-label="GitTurtle home"><img src="/assets/app-icon.png" width="40" height="40" alt=""><span>GitTurtle</span></a>
     <nav aria-label="Main navigation">
       <a href="/#experience">Tour</a>
+      <a href="/docs/updates/">Updates</a>
       <a href="/docs/">Docs</a>
       <a href="https://github.com/FernandoX7/GitTurtle">GitHub <span aria-hidden="true">↗</span></a>
       <a class="nav-cta" href="/install/">Get GitTurtle <span aria-hidden="true">→</span></a>
@@ -43,11 +45,11 @@
   <main class="guide-layout wrap" id="main">
     <article class="guide-copy">
       <nav class="guide-crumbs" aria-label="Breadcrumb"><ol><li><a href="/">Home</a></li><li><a href="/install/">Installation</a></li><li><a href="/install/macos/" aria-current="page">macOS</a></li></ol></nav>
-      <header class="guide-intro"><h1>Install on macOS</h1><p>Install GitTurtle 0.1.5 on Apple Silicon macOS via Homebrew Cask or the signed, notarized .dmg installer, verify checksums, or build from source.</p></header>
+      <header class="guide-intro"><h1>Install on macOS</h1><p>Install GitTurtle 0.1.5 on Apple Silicon macOS via Homebrew Cask or notarized .dmg, verify SHA-256 and SLSA provenance, or build from source.</p></header>
       <h2 id="homebrew">Install with Homebrew</h2>
 <p>Install GitTurtle 0.1.5 (build 6) on Apple Silicon Macs running macOS 12 Monterey or later through the official <a href="https://github.com/FernandoX7/homebrew-tap">Homebrew tap</a> (<code>arm64</code> only; Intel Macs are not supported):</p>
-<pre><code>brew install --cask fernandox7/tap/gitturtle</code></pre>
-<p>The cask installs the same Developer ID–signed, dual-notarized, stapled <code>.dmg</code> verified by exact SHA-256 and declares <code>auto_updates true</code> so GitTurtle’s built-in signed Sparkle updater cooperates cleanly with routine <code>brew upgrade</code> runs. To remove the app while keeping preferences, run <code>brew uninstall --cask gitturtle</code> (add <code>--zap</code> to also move GitTurtle’s macOS support, preference, cache, and saved-state folders to Trash; user Git repositories are never touched).</p>
+<pre data-label="Homebrew Cask (Apple Silicon)"><code>brew install --cask fernandox7/tap/gitturtle</code></pre>
+<p>The cask installs the same Developer ID–signed, dual-notarized, stapled <code>.dmg</code> verified by exact SHA-256 and declares <code>auto_updates true</code> so GitTurtle’s built-in signed Sparkle updater cooperates cleanly with routine <code>brew upgrade</code> runs (see <a href="/docs/updates/">Updates and security</a>). To remove the app while keeping preferences, run <code>brew uninstall --cask gitturtle</code> (add <code>--zap</code> to also move GitTurtle’s macOS support, preference, cache, and saved-state folders to Trash; user Git repositories are never touched).</p>
 <h2 id="download">Download the installer directly</h2>
 <p>GitTurtle 0.1.5 (build 6) also ships as a direct download for Apple Silicon Macs running macOS 12 or later, signed with Developer ID and notarized by Apple (<code>CloakShell LLC</code>, Team ID <code>MPVXFK9R85</code>). Download the installer disk image, drag <strong>GitTurtle.app</strong> into <strong>Applications</strong>, and launch it normally.</p>
 <div class="guide-cards">
@@ -57,28 +59,28 @@
 </div>
 <h2 id="verify-download">Verify the download</h2>
 <p>Compare the SHA-256 of the downloaded file before opening it (expected <code>.dmg</code> digest: <code>5fff8a82ed029aa9d273d162f50bb3ab3d320a2dc929901a4f2d0a5ea81108c3</code>; <code>.zip</code> digest: <code>a50ffa23bdf33e0b4925afa9836eca2d6c2557f07d4aa3bb560012e361f8a136</code>), and optionally verify its Sigstore SLSA provenance with the GitHub CLI:</p>
-<pre><code>shasum -a 256 GitTurtle-0.1.5-aarch64-apple-darwin-3e5c0be49198-notarized.dmg
+<pre data-label="Verify .dmg SHA-256, SLSA provenance &amp; Gatekeeper"><code>shasum -a 256 GitTurtle-0.1.5-aarch64-apple-darwin-3e5c0be49198-notarized.dmg
 gh attestation verify GitTurtle-0.1.5-aarch64-apple-darwin-3e5c0be49198-notarized.dmg -R FernandoX7/GitTurtle
 spctl -a -vv -t exec /Applications/GitTurtle.app</code></pre>
-<p>In Projects, open a local Git repository or linked worktree — or drop a repository folder onto the Dock icon or open a <code>gitturtle://open</code> link. To stay current after installing, use <strong>GitTurtle → Check for Updates…</strong> (in-app updates use signed EdDSA feeds over HTTPS; automatic background checks remain opt-in).</p>
+<p>In Projects, open a local Git repository or linked worktree — or drop a repository folder onto the Dock icon or open a <code>gitturtle://open</code> link. To stay current after installing, use <strong>GitTurtle → Check for Updates…</strong> or configure opt-in background checks in <strong>Settings → Updates</strong>; see <a href="/docs/updates/">Updates and security</a> for Sparkle EdDSA feed verification, binary deltas, and optional install-on-quit behavior.</p>
 <h2 id="tools">Build from source: prepare your Mac</h2>
 <p>To build locally instead of using the release installer, use an Apple Silicon Mac, Python 3.11 or later, Git, <a href="https://rustup.rs/">Rust through rustup</a> and full Xcode 26 or later. Open Xcode once to finish setup. In Xcode’s settings, select its Command Line Tools and install the Metal Toolchain component.</p>
-<pre><code>uname -m
+<pre data-label="Verify Apple Silicon &amp; Xcode toolchain"><code>uname -m
 python3 --version
 xcodebuild -version
 xcrun metal --version</code></pre>
 <p>The first command should print <code>arm64</code>. The packager builds for Apple Silicon only.</p>
 <h2 id="clone">Clone the project</h2>
-<pre><code>git clone https://github.com/FernandoX7/GitTurtle.git
+<pre data-label="Clone repository &amp; check Rust 1.100.0 toolchain"><code>git clone https://github.com/FernandoX7/GitTurtle.git
 cd GitTurtle
 rustup show active-toolchain</code></pre>
 <p>Run these commands from your development folder. Inside the clone, rustup selects the project’s Rust 1.100.0 toolchain. Keep the checkout and its lockfile together.</p>
 <h2 id="build">Build and open a local development app</h2>
-<pre><code>./scripts/package-macos.sh
+<pre data-label="Package &amp; launch local macOS bundle"><code>./scripts/package-macos.sh
 open dist/GitTurtle.app</code></pre>
 <p>The packager compiles the release executable, adds the app icon and license files, then signs the bundle locally. Local source builds use an ad-hoc signature and have no notarization.</p>
 <h2 id="verify">Check a local build</h2>
-<pre><code>codesign --verify --deep --strict dist/GitTurtle.app
+<pre data-label="Verify local bundle signature &amp; build info"><code>codesign --verify --deep --strict dist/GitTurtle.app
 dist/GitTurtle.app/Contents/MacOS/gitturtle --build-info</code></pre>
 <p>If Metal cannot be found, finish installing the Metal Toolchain in the selected Xcode and check <code>xcrun metal --version</code> again. Continue to <a href="/docs/first-repository/">your first repository</a>, <a href="/support/">get help</a> or <a href="/install/">choose another platform</a>.</p>
     </article>
@@ -86,7 +88,7 @@ dist/GitTurtle.app/Contents/MacOS/gitturtle --build-info</code></pre>
       <a href="/install/">Installation overview</a>
 <a href="/install/macos/" aria-current="page">macOS</a>
 <a href="/install/arch-omarchy/">Arch and Omarchy</a>
-<a href="/install/ubuntu/">Ubuntu</a>
+<a href="/install/ubuntu/">Ubuntu &amp; Pop!_OS</a>
     </nav></aside>
   </main>
   <footer class="site-footer wrap">

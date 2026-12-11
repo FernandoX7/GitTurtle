@@ -1,0 +1,1306 @@
+# GitTurtle — Complete Documentation
+
+Canonical website: https://gitturtle.com/ (current release v0.1.5, MIT license).
+
+---
+
+## Homepage (https://gitturtle.com/)
+
+## A calmer home for your Git.
+
+A fast, native Git client for macOS and Linux.
+
+[Download for Mac ↓](https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.5/GitTurtle-0.1.5-aarch64-apple-darwin-3e5c0be49198-notarized.dmg) [Linux downloads & checksums →](https://gitturtle.com/install/)
+
+v0.1.5 · Apple Silicon macOS 12+ (.dmg) & Linux (.deb / signed .tar.gz) · [Release notes & SHA-256](https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.5) · [Take the tour](https://gitturtle.com/#experience)
+
+### Product tour
+
+![History in the Aurora repository, with branches, a commit graph, and the seven files changed by the selected commit.](https://gitturtle.com/assets/history.png)
+
+#### Follow a branch through time.
+
+Inspect branches, tags and stashes, toggle deep history filters when you need them, and open a file’s diff only when you ask.
+
+[Explore history →](https://gitturtle.com/docs/history-and-diffs/)
+
+![A split diff of src/App.tsx showing the old and new code beside the selected commit’s changed files.](https://gitturtle.com/assets/compare.png)
+
+#### See both sides of a change.
+
+Switch between unified and split diffs with intra-line highlights, configurable diff algorithms and syntax coloring across 28 languages.
+
+[Read the diff guide →](https://gitturtle.com/docs/history-and-diffs/#compare)
+
+![The Changes view with per-line checkboxes, Stage hunk and Discard hunk controls, separate staged and unstaged files, and a commit draft.](https://gitturtle.com/assets/changes.png)
+
+#### Stage just the lines you mean to commit.
+
+Stage or discard whole files, individual hunks or single lines, with explicit pull and merge strategies and saved drafts per worktree.
+
+[Build a commit →](https://gitturtle.com/docs/staging/)
+
+[**Worktrees, rebase & bisect →**Manage linked worktrees, stashes, interactive rebase, conflicts and bisect.](https://gitturtle.com/docs/worktrees-and-recovery/) [**Rich file previews →**Compare images, PDFs, Markdown, tables, formatted configs and 3D models.](https://gitturtle.com/docs/previews-and-keyboard/) [**Pull request review →**Inspect files, resolve threads, collect review drafts and merge PRs explicitly.](https://gitturtle.com/docs/github/)
+
+Performance
+
+### More worktrees. Less waiting.
+
+GitTurtle started with Fernando’s own projects: 60 GB across many worktrees. Waiting for repositories to load and commits to open kept breaking his flow. He built GitTurtle to make those everyday moments feel quick again.
+
+[See the measurements →](https://gitturtle.com/performance/)
+
+#### Window on screen
+
+115 ms
+
+Median of nine warm launches on an Apple M2 Pro running Linux.
+
+#### Changed files ready
+
+21 ms
+
+Median from selecting a commit to its file list, on an Apple M4 Max.
+
+#### Text diff ready
+
+5 ms
+
+Median from opening a history file to its text diff on the same M4 Max.
+
+Recorded in release builds. File-list and diff timings use a 653-commit test repository and exclude input delivery and display presentation; [current-build release records](https://gitturtle.com/performance/#pre10-refresh) cover the latest backend and headless UI pipelines.
+
+First-class Omarchy support
+
+### Your desktop. Your colors.
+
+Change your Omarchy 3.x or 4.x theme and GitTurtle follows in the open window. It picks up your monospace font, supports Wayland single-instance handoff and middle-click selection, works tiled or floating, and opens your preferred editor or terminal.
+
+[Explore Omarchy support →](https://gitturtle.com/docs/omarchy-and-themes/)
+
+On any desktop, choose from [20 built-in themes](https://gitturtle.com/docs/omarchy-and-themes/) or make your own.
+
+![GitTurtle tiled beside a terminal on Omarchy in Tokyo Night, Catppuccin Latte and Gruvbox.](https://gitturtle.com/assets/omarchy-desktop.png)
+
+GitTurtle on Omarchy 4.5 with Tokyo Night, Catppuccin Latte, and Gruvbox.
+
+Get GitTurtle
+
+### Download or build for your desktop.
+
+GitTurtle is open source under the MIT license. Download the signed v0.1.5 release for Apple Silicon macOS or Linux (.deb and signed .tar.gz with in-app updates), or build from source.
+
+[All installation guides →](https://gitturtle.com/install/)
+
+[macOSApple Silicon · v0.1.5 Homebrew & notarized .dmg→](https://gitturtle.com/install/macos/)
+
+[Arch & Omarchyx86-64 and AArch64 · v0.1.5 signed .tar.gz→](https://gitturtle.com/install/arch-omarchy/)
+
+[Ubuntu & Pop!_OSx86-64 and AArch64 · v0.1.5 APT repo, .deb & .tar.gz→](https://gitturtle.com/install/ubuntu/)
+
+---
+
+## GitTurtle documentation
+
+URL: https://gitturtle.com/docs/
+
+Guides for opening repositories, inspecting history, staging diffs, reviewing GitHub PRs, using shortcuts, themes, accessibility, and signed updates.
+
+[Start with your first repository →](https://gitturtle.com/docs/first-repository/)[Install GitTurtle](https://gitturtle.com/install/)
+
+### Working with Git
+
+[**History and diffs** — Find a commit, compare revisions, or trace a single line.](https://gitturtle.com/docs/history-and-diffs/) [**Stage and commit** — Choose the files, hunks or lines for your next commit.](https://gitturtle.com/docs/staging/) [**Worktrees and recovery** — Keep branches open in parallel, resolve conflicts, or recover a commit.](https://gitturtle.com/docs/worktrees-and-recovery/) [**GitHub pull requests** — Create a pull request, review a change, and send comments.](https://gitturtle.com/docs/github/)
+
+### Workspace, accessibility and updates
+
+[**Previews and shortcuts** — Find files, compare images, PDFs and 3D models, and navigate with the keyboard.](https://gitturtle.com/docs/previews-and-keyboard/) [**Omarchy and themes** — Follow your desktop’s colors and font, or design and share your own palette.](https://gitturtle.com/docs/omarchy-and-themes/) [**Accessibility and keyboard navigation** — Use VoiceOver, Orca, single-stop lists, scalable text, Reduce Motion, and high contrast.](https://gitturtle.com/docs/accessibility/) [**Updates and security** — Configure opt-in signed updates for macOS and Linux, write draining, and verification.](https://gitturtle.com/docs/updates/)
+
+For platform requirements, timings or help with a problem, see [Installation](https://gitturtle.com/install/), [Performance](https://gitturtle.com/performance/) or [Support](https://gitturtle.com/support/).
+
+---
+
+## Your first repository
+
+URL: https://gitturtle.com/docs/first-repository/
+
+Open, clone, or create a repository, keep up to eight repositories or linked worktrees in tabs, inspect your first diff, and set Git identity.
+
+### Open, clone or create a project
+
+Launch GitTurtle and open **Projects**. Choose an existing Git repository folder on your computer, including a linked worktree. GitTurtle remembers it in recent projects. If the app opens a previous session, use the project hub or the **+** in the tab strip to open another repository.
+
+- **Clone** takes a repository URL or local source, a parent folder, and a name for the destination. Start the clone when these are correct.
+
+- **Create** takes a parent folder, a project name, and an initial branch. Use a new or empty destination folder. A newly created repository has no history until its first commit.
+
+- Passing a path to `gitturtle /path/to/repository` hands off to the running instance to open or focus that repository in a tab. On macOS, you can also drop a repository folder onto the Dock icon or open `gitturtle://open` links. See the [platform guides](https://gitturtle.com/install/) for starting a local build.
+
+### Inspect your first change
+
+1. In **History**, select a commit. Its author, message, parents, and changed files appear in the inspector.
+
+2. Open a changed file to enter **Compare**. Use **Back to history** to return to the same commit and scroll position.
+
+3. Open **Working Changes** to see what differs between your checkout, the index, and the last commit. If both lists are empty, edit a file in your editor and return to GitTurtle. [Stage and commit the change](https://gitturtle.com/docs/staging/) when you are ready.
+
+### Set your Git identity
+
+Open **Settings** for the displayed repository. Enter the Git name and email you want this project to use, then choose **Save repository identity**. If your repository already has the intended identity, you can keep it.
+
+### Keep your projects together
+
+Turn on **Show the project list** in Settings to keep projects in a left-hand pane. Use **+** in its header to make a group, and use the row menu to move or rename entries. Project names and groups live in GitTurtle’s settings and leave folder paths intact.
+
+Open up to eight repositories or linked worktrees in tabs. **Workspaces** lets you pin a repository or save related tabs together. Each linked worktree keeps its own commit draft.
+
+[Explore history and diffs →](https://gitturtle.com/docs/history-and-diffs/)
+
+---
+
+## History and diffs
+
+URL: https://gitturtle.com/docs/history-and-diffs/
+
+Read the commit graph, verify GPG/SSH signatures, compare revisions with custom diff algorithms, reset or detach HEAD, and trace file blame.
+
+### Read the graph
+
+Choose a branch in the History navigator to scope the graph. This changes the history you see and leaves your checked-out branch in place. Select a commit to read its message, author, parent information, and offline GPG or SSH signature verification badge (checked strictly against your local GPG keyring or global/system SSH `allowedSignersFile`, never untrusted repository overrides). The inspector lists changed files. Open a file with a click or Enter to see its comparison.
+
+![Native History view with the project list, sidebar tags and stashes, branch graph in the center, and a selected commit’s seven changed files on the right.](https://gitturtle.com/assets/history.png)
+
+History on Omarchy in Tokyo Night. Select the screenshot for the full-size window.
+
+Use **Older** to continue through history and **Previous** to revisit an earlier window. Jump straight back to `HEAD` with **Command-Shift-H** (macOS) or **Ctrl+Shift+H** (Linux), or jump to any branch, tag, or commit hash with **Command-G** / **Ctrl+G**. A search matches commit messages, authors, and hashes beyond the rows on screen, and the toggled filter bar narrows further by changed code (`-S`/`-G`), author, path, date range, regex, first-parent, or non-merge commits. Use **Continue** if a search stopped at its limit, or **Restart** to include the latest local tips. Browsing uses objects available locally.
+
+Right-click a commit (or press **Shift-F10** / Menu key) for commit actions including cherry-pick, revert, tag, bisect, interactive rebase, copying its SHA or patch, **Reset branch here…** (choosing **Soft**, **Mixed**, or **Hard**), or **Checkout detached…** to inspect a commit on a detached `HEAD`.
+
+![History view with the collapsible search filter bar expanded to filter by changed code, author, path, date range, regex, first-parent and non-merge commits.](https://gitturtle.com/assets/history-filters.png)
+
+History filters stay tucked away until toggled beside the search field.
+
+### Compare revisions
+
+1. Open a changed file in a commit, **Shift+Click** (or press **Shift+Up** / **Shift+Down**) across two History rows to compare that commit range directly in the inspector (with Swap, Clear, and Escape controls), right-click a commit for **Compare with HEAD**, **Compare with working tree**, or **Compare selected**, or choose **Compare revisions…** (**Command-Shift-C** / **Ctrl+Shift+C**) to enter your own Before and After targets. Local branches, tags, and commit hashes are accepted.
+
+2. Choose **Endpoints** for a direct comparison. **Changes since branching** compares After to the common base. For a merge commit, choose the parent you want to review.
+
+3. Read the unified or split diff with intra-line word diff highlighting and an optional whitespace filter. Adjust diff algorithm matching (**Patience**, **Myers**, or **Histogram**) and tab width (`2`, `4`, or `8` spaces) in **Settings**, and toggle soft-wrapping via **Settings → Wrap lines in diffs** or **Toggle diff word wrap** in the Command Palette. Use **Before** or **After** to inspect a whole side. Change navigation skips to the next or previous hunk. **Back to history** restores the graph and your selection.
+
+![Split comparison of a TypeScript file with removed lines on the left and additions on the right.](https://gitturtle.com/assets/compare.png)
+
+Split view aligns the original and changed source beside the same commit inspector.
+
+### Trace a file or a line
+
+Open **File history** from a changed file and select an earlier revision. GitTurtle follows renames along the first parent of a merge. Open **Blame** in a text comparison to see which revision last changed each line. Select a committed line and choose **History of line** or **Compare commit**. Blame on a working file labels edits since HEAD as **Uncommitted**.
+
+Line history covers up to 100 changes. A shallow repository can have incomplete history. For images, rendered documents, 3D models, and other file types, see [Previews and shortcuts](https://gitturtle.com/docs/previews-and-keyboard/).
+
+---
+
+## Stage and commit
+
+URL: https://gitturtle.com/docs/staging/
+
+Stage or discard whole files, hunks, and lines, apply commit templates, verify signing, export or apply .patch files, and stash selectively.
+
+### Choose what to stage
+
+Open **Working Changes**. The unstaged list shows changes in your working files. The staged list shows what the next commit will contain. A file appears in both when you edit it again after staging it.
+
+1. Select an unstaged file to inspect its unified or split diff. To stage the whole file, use the file’s stage action. Command-click on macOS or Ctrl-click on Linux toggles individual files. Shift-click extends the range.
+
+2. To include one group of related lines, choose **Stage hunk**. For finer control, check the changed lines you want, then choose **Stage N lines**. With the keyboard, move the caret or select lines with Shift and the arrows, press Space, then Tab to the action. Both unified and split diffs also let you discard individual hunks (**Discard hunk**) or selected lines (**Discard selected lines**) after explicit confirmation.
+
+3. Select the file in the staged list to inspect the result. Use **Unstage** to return a file, hunk, or eligible lines to the unstaged side. The working file keeps its edits.
+
+![Working Changes showing selectable lines, a Stage hunk control, staged files and a commit message.](https://gitturtle.com/assets/changes.png)
+
+The working-file diff and staged list let you check exactly what will enter the commit.
+
+Partial staging and partial discard need the original text patch. If you hid whitespace or expanded review context, choose **Reset review** to restore it. Binary files, renames, filtered files, and mode changes use whole-file staging. Filtering the file list disables all-files actions.
+
+### Commit, templates, and patches
+
+Enter a commit title and an optional description, or use the composer’s **Apply commit.template** and **Recent commit messages…** picker to seed the message. A commit signing badge shows whether **Commit signing is enabled in Git config** for the current repository. Use **Actions → Insert Signed-off-by** if your project requires a DCO trailer, check the staged file count, and choose **Commit** (or press Command-Return on macOS / Ctrl+Enter on Linux). Use **Actions → Commit & Push** (or the Command Palette) when you want to commit and immediately push to the selected target.
+
+Unstaged edits stay in the working tree, and a failed commit retains your draft for this worktree. If Git reports an identity, signing, or hook failure, resolve that message and review the staged files before trying again. To share or replay diffs as patch files, use **Export comparison as .patch…** from a comparison or **Apply .patch file…** from **Actions** or the Command Palette.
+
+### Send your branch to a remote
+
+Use the current-branch menu to switch, create, or merge a branch with explicit merge strategy options (default, fast-forward only, no fast-forward, or squash). **Targets** shows the selected remote and destination branch. **Fetch** updates remote-tracking refs, **Pull** lets you choose fast-forward only, merge, rebase, or rebase with autostash, and **Push** publishes your current local branch to the chosen destination. Its first successful push sets the upstream. Each operation starts from your explicit action.
+
+### Ignore, discard, or stash changes
+
+To ignore an untracked item, open its row menu and choose **Ignore…**. Check the proposed rule and destination. A shared `.gitignore` edit stays unstaged. A local exclude applies to your checkout. To remove whole-file edits, **Discard changes…** reviews the affected path and whether staged, unstaged, or both sets of changes would disappear. Git cannot recover discarded uncommitted content.
+
+To pause work in a named stash, open **Actions** in Working Changes (or select files first for a **path-scoped stash**). The stash dialog supports **Include untracked files** (`--include-untracked`), **Keep staged changes (`--keep-index`)**, and **Stash staged changes only (`--staged`)** when whole-tree options are used.
+
+[Manage worktrees, conflicts, and reflog recovery →](https://gitturtle.com/docs/worktrees-and-recovery/)
+
+---
+
+## Worktrees and recovery
+
+URL: https://gitturtle.com/docs/worktrees-and-recovery/
+
+Run parallel worktrees, inspect submodules, resolve syntax-highlighted 3-way conflicts, pause interactive rebases, bisect, and recover from reflog.
+
+### Open two branches side by side
+
+1. From the current-branch menu, open **Worktrees…** and choose **Create**.
+
+2. Select an available local branch, or name a new branch and choose its starting branch, tag, or commit. Pick an existing parent folder and enter a new folder name.
+
+3. Review the resolved commit, branch, and absolute destination. Confirm, then open the new worktree in GitTurtle or your editor. The original checkout stays open with its own draft and working files.
+
+In **Manage**, select a worktree to read its branch, commit, and status. Ordinary removal protects dirty worktrees, while **Force remove worktree…** previews every file that will be deleted before running. A worktree can only be removed from a different, eligible checkout.
+
+For repositories using **submodules**, the sidebar lists each submodule’s state (such as Clean, Not initialized, New commit, Modified, or Conflict) with row actions to **Open in tab**, **Initialize submodule…**, or **Update submodule…** (plus recursive clone support). Adding, removing, or syncing submodules remains with Git’s own tools.
+
+### Set work aside
+
+Open **Actions** in Working Changes to save a named stash (including `--include-untracked`, `--keep-index`, `--staged`, or path-scoped selections) or browse earlier ones in the sidebar **Stashes** section. Inspect the staged, unstaged, and untracked portions before applying, popping, branching from, or dropping a stash.
+
+### Resolve conflicts, rebase interactively, and bisect
+
+1. Open a conflicted file in Working Changes. Select **Previous** or **Next** (or press **Command-Option-Up/Down** on macOS, **Ctrl+Alt+Up/Down** on Linux) to inspect an unresolved block in the syntax-highlighted 3-way conflict viewer. Source panels show labelled **Current** and **Incoming** regions, plus **Base** whenever Git’s `diff3` or `zdiff3` markers include a common ancestor. During rebase, Current is the updated base and Incoming is the commit being replayed.
+
+2. Choose **Accept current**, **Accept incoming**, or **Accept both** for that block, or edit the result manually. **Save draft** writes the working result while leaving the file conflicted in the index; automatic recovery drafts also persist outside the repository.
+
+3. After resolving the blocks, choose **Save and stage result**, or edit externally, refresh, and use **Stage edited file**. When all files are ready, review the staged paths before **Continue**.
+
+**Abort** attempts to restore the pre-operation state and explains when it cannot do so safely. **Keep files** ends the operation while keeping the current files and index.
+
+For a planned rewrite, **Edit local commits…** prepares linear sequences of up to 100 commits after an exclusive base with **Pick**, **Reword**, **Edit** (pausing at that commit so you can inspect or amend before **Continue**), **Squash**, **Fixup**, and **Drop**. Drag rows directly inside the sequence or press **Option-Up/Down** (macOS) / **Alt+Up/Down** (Linux) with live squash/fixup guardrails. Starting a Git bisect from a commit menu reveals a contextual bisect banner only while the session is active, letting you mark good, bad, skip, or reset. More complex histories require Git’s configured tools.
+
+### Recover a commit
+
+Choose **Local reflog & recovery…** from the current-branch menu. The initial list is this worktree’s `HEAD` log. To examine a shared branch log, enter the local branch name. Select an entry, inspect its commit and changed paths, then choose **Review recovery branch…** and give the new branch an unused name. Confirming creates a reference to that commit and preserves your present checkout, index, and working files.
+
+Reflog entries expire, and an entry can outlive its commit object. Recovery needs the commit to be available locally.
+
+---
+
+## GitHub pull requests
+
+URL: https://gitturtle.com/docs/github/
+
+Connect GitHub via Keychain or desktop keyring, filter pull requests, inspect checks and rendered Markdown, check out branches, and submit reviews.
+
+### Connect GitHub.com
+
+Open **Pull requests** in the repository header. Opening the panel reads your local remotes and saved drafts without touching the network. To connect, use **Copy sign-in command** and run the command in a terminal with GitHub CLI installed.
+
+**Sign in with GitHub CLI**
+
+```
+gh auth login --hostname github.com --web --skip-ssh-key
+```
+
+Complete the browser sign-in, then choose **Connect GitHub CLI account** in GitTurtle. The authorization is stored in macOS Keychain or your Linux desktop keyring (never written to plaintext config files). On Omarchy 4.5, a live check covered connecting the account, opening a pull request, disconnecting, and reconnecting through the desktop keyring.
+
+### Filter and inspect a pull request
+
+Check the GitHub owner and repository, then choose **Refresh PRs**. Expand the collapsible **Filters** bar to filter pull requests by state (**Open**, **Closed**, or **All**), sort order (**Updated** or **Created**), drafts-only, or text, label, and author search.
+
+Select a pull request to load its overview (with a **Rendered / Source** toggle for CommonMark/GFM and Mermaid descriptions), head and base commits, structured check runs (summarized as passed, failed, and pending counts with strictly validated `https://` **Details** links), changed files, and conversation threads. In **Overview**, **Checkout PR branch** fetches `refs/pull/<N>/head` from the matching remote, verifies that the fetched commit matches the captured head SHA, and checks out a new local branch; **Open in browser** opens the canonical GitHub PR page. **Files** shows up to 100 changed files per page, and review threads can be inspected, replied to, resolved, or unresolved directly.
+
+![Native GitHub pull request review panel displaying changed files, inline unified diff for src/review/session.rs, and Comment on selection controls.](https://gitturtle.com/assets/github-review.png)
+
+Inspect changed files, switch between patch, source and threads, and collect line comments locally before sending. Shown with the offline review fixture.
+
+### Collect reviews and manage PR state
+
+1. In **Files**, click a changed line or use Shift with the arrow keys for a supported same-side range. Choose **Comment on selection** or press Enter.
+
+2. Write your feedback and choose **Add to review**. Repeat on other files. Collected comments stay local in durable drafts and retain their original positions.
+
+3. In **Review**, check your comments and choose **Comment**, **Approve**, or **Request changes** (a change request requires a summary). Review the destination account, repository, pull request, and commit identities before **Send to GitHub**.
+
+Explicit outbound-confirmed actions in the pull request panel also cover **Merge…** (merge commit, squash, or rebase pinned to the captured head SHA), **Mark ready / Convert to draft**, **Close / Reopen**, **Edit labels…**, and **Request reviewers…**. If the head moves or a send times out with an uncertain result, check the pull request before submitting again; GitTurtle retains your original draft.
+
+### Create a pull request
+
+[Push the head branch](https://gitturtle.com/docs/staging/#remotes) first. In the new pull request form, select the published head and destination base, enter a title and description (or load local base PR templates), and choose Draft or Ready. **Review outbound action…** resolves both branches. Read the confirmation and choose **Send to GitHub**. A successful create shows the pull request number. If GitHub reports an existing pull request for the head, open the matching one or refresh the list.
+
+Creation supports a fork head written as `owner:branch` when the fork and destination share the repository name. GitHub decides whether the connected account can submit a given action.
+
+---
+
+## Previews and keyboard shortcuts
+
+URL: https://gitturtle.com/docs/previews-and-keyboard/
+
+Inspect 28 syntax-highlighted languages, interactive 3D/CAD models, searchable PDFs, Markdown with Mermaid, CSV tables, images, and shortcuts.
+
+### Find a command or file
+
+| Action | macOS | Linux |
+| --- | --- | --- |
+| Find a tracked file | Command-P | Ctrl+P |
+| Search commands | Command-Shift-P | Ctrl+Shift+P |
+| Show keyboard shortcuts | Command-? | Ctrl+? |
+
+In **Quick Open File…**, choose the current worktree or a revision, type part of the path, and press Return on a match. A revision search pins the resolved commit. Escape leaves the current view in place. The **Command Palette** searches actions by name and explains when an action is unavailable. Linux also has a **Menu** at the top left, accessible with F10. For full keyboard navigation, AccessKit screen-reader semantics, and display comfort settings, see [Accessibility and keyboard navigation](https://gitturtle.com/docs/accessibility/).
+
+### Custom commands and desktop handoffs
+
+In **Settings → Custom commands**, configure user-defined no-shell commands and launch them from the Command Palette (**Run custom command…**) or a commit row’s menu. Commands execute directly without shell interpolation and support `{repo}`, `{branch}`, `{commit}`, and `{path}` arguments.
+
+Explicit handoffs open the current repository or selected file without triggering Git writes or network calls:
+
+- **External editor.** Configure an editor name or executable in **Settings → Projects**. Opening a file from a diff or conflict view passes `file:line` coordinates when the configured editor supports line jumps; on Linux with no editor configured, GitTurtle falls back to Omarchy’s editor.
+
+- **External terminal.** On macOS, choose from `Terminal`, `Ghostty`, `iTerm`, `Warp`, `WezTerm`, `Kitty`, `Alacritty`, or a custom name. On Linux, GitTurtle uses `xdg-terminal-exec`, falling back to `$TERMINAL` and `x-terminal-emulator`.
+
+- **System preview and gestures.** On macOS, Quick Look previews isolated read-only copies of captured bytes, and trackpad pinch-to-zoom and back-swipe gestures work in Compare, PDF, and 3D views. On Linux, **Open in default app** hands passive byte-verified copies to your desktop via the OpenURI portal or `xdg-open`.
+
+### 28 syntax-highlighted languages
+
+Unified and split text comparisons use Tree-sitter grammars across **28 languages**: Rust, TypeScript, TSX, JavaScript/JSX, JSON/JSONC, CSS, Markdown, YAML, TOML, HTML, Python, Go, Shell/Bash, C, C++, Java, Ruby, PHP, Kotlin, Scala, SQL, Lua, Zig, Elixir, Make, Svelte, Astro, and Diff. Font ligatures stay disabled in diffs and code editors so operators and punctuation remain literal. Configure tab width (`2`, `4`, or `8` spaces) and soft-wrapping in **Settings**.
+
+### Compare two images
+
+Open an image from a commit’s changed-file list. **Side by side** preserves the original dimension relationship. **Overlay** varies the After image’s opacity. **Wipe** puts Before on the left and After on the right of a draggable divider. Pan or zoom to inspect the same area on both sides.
+
+![GitTurtle comparing the red and violet versions of an image side by side.](https://gitturtle.com/assets/image-compare.png)
+
+Image comparison shows both revisions at a shared scale. Open the capture for full size.
+
+A 100% zoom label refers to the decoded comparison preview, whose longest edge is bounded at 1,600 pixels. Look at the source dimensions when you need the original size. GIF supports bounded playback and frame stepping while respecting Reduce Motion, and static SVG renders with explicit refusal of external resources and filters.
+
+On macOS, AVIF, HEIF/HEIC, and **JPEG 2000** (`JP2`/`J2K`) use installed ImageIO codecs. On Linux (`x86_64` and `aarch64`), **AVIF** (via dynamically loaded `libdav1d.so.7`), **JPEG 2000** (`JP2` and raw `J2K` codestreams), PDF pages, and 3D `ufbx`/`meshopt` decoding run inside GitTurtle’s seccomp-confined helper process (at most two concurrent helper slots with a 10-second deadline and immediate cancellation when you switch files or tabs).
+
+### Documents, Mermaid, tables, and PDFs
+
+#### Markdown and theme-aware Mermaid
+
+Markdown files (`.md`, `.markdown`, `.mdown`) provide a virtualized **Rendered** CommonMark/GFM view with headings, lists, task items, block quotes, tables, captured-revision local images, and up to four inline Mermaid diagrams synchronized to your active light or dark theme (standalone `.mmd`/`.mermaid` files also expose a **Diagrams** tab). HTML remains literal, and **Source**, **Diff**, and **Split** keep the exact captured text for review and staging.
+
+![GitTurtle Compare displaying a newly added Markdown document in Rendered mode with a theme-aware Mermaid flowchart and table.](https://gitturtle.com/assets/markdown.png)
+
+Rendered Markdown displays CommonMark/GFM prose, tables, and theme-aware Mermaid diagrams while keeping Source and Diff exact.
+
+#### CSV/TSV tables and formatted JSON, TOML, and YAML
+
+Structured text files offer bounded inspection views right beside their exact source tabs: **Table** mode renders `.csv` and `.tsv` files up to 10,000 rows and 128 columns (4 KiB per cell, 4 MiB retained memory), and **Formatted** mode pretty-prints `.json`, `.toml`, `.yaml`, and `.yml` files up to 64 nesting levels and 4 MiB output.
+
+![GitTurtle Compare showing a 26-row by 7-column CSV telemetry file in Table mode with aligned columns.](https://gitturtle.com/assets/structured-data.png)
+
+CSV/TSV Table view presents structured rows cleanly alongside Diff, Split, Before, and After tabs.
+
+#### PDF compare and multi-page search
+
+Compare PDFs page by page with linked or independent Before/After page controls, Fit and 25–400% zoom, and on-demand page rendering (up to 4 cached pages / 16 MiB per side). Open **Read page text** to inspect selectable extracted text (up to 256 KiB per page), or choose **Search document…** to scan up to 256 pages (up to 200 matches within a 10-second bound) and jump directly to matching pages. macOS renders with CoreGraphics and extracts text with PDFKit; Linux (`x86_64` and `aarch64`) runs `hayro` inside the seccomp-confined helper process.
+
+![GitTurtle comparing two PDF revisions side by side with linked pages and the Search document dialog listing 14 matches across 4 pages.](https://gitturtle.com/assets/pdf-compare.png)
+
+Side-by-side PDF comparison with linked pagination and bounded multi-page document search.
+
+### Interactive 3D models and CAD
+
+Inspect **GLB 2.0**, **STL**, **OBJ**, **FBX**, **3MF**, and supported **STEP/STP** revisions directly in Compare with retained geometry and CPU orthographic rasterization (720 px settled frames, 360 px while dragging):
+
+- **Linked and independent cameras.** Drag to orbit, Shift-drag to pan, scroll or pinch to zoom, toggle all-edge wireframe (**Edges**), jump to **Fit**, **Reset**, or seven orthographic presets (**Isometric**, **Front**, **Back**, **Left**, **Right**, **Top**, **Bottom**), and keep Before/After cameras **Linked** or unlink them to inspect each revision separately.
+
+- **GLB 2.0 appearance and animation.** Supports embedded triangle meshes, `EXT_meshopt_compression`, nested transforms, base-color and vertex colors, embedded PNG/JPEG textures, skins, morph targets, per-side clip selection, Play/Pause, scrubbing, and sample stepping.
+
+- **3MF and CAD STEP/STP subset.** Decodes 3MF core build items and nested component instances with unit normalization to millimeters. STEP/STP supports faceted B-rep planar faces, analytic `CSG_SOLID` spheres, cylinders, tori, and blocks, and mapped placements within finite parse and triangle limits (up to 100,000 triangles).
+
+- **Confined Linux helpers.** On Linux (`x86_64` and `aarch64`), `ufbx` (`.obj`/`.fbx`) and batched GLB `meshopt` decoding run inside GitTurtle’s seccomp-confined helper process without filesystem or network access.
+
+![GitTurtle comparing two GLB 2.0 3D models side by side with linked isometric cameras, wireframe Edges control, and XYZ axes indicators.](https://gitturtle.com/assets/3d-glb-compare.png)
+
+Interactive Before/After GLB 2.0 comparison with linked isometric cameras, unit normalization, and base-color shading.
+
+### Preview an LFS file
+
+GitTurtle uses verified local Git LFS objects when available. If only a pointer is present, inspect the object ID and size. You can review a download for that single object if you have Git LFS installed and a configured source. Browsing alone does not fetch it. The download is capped at 32 MiB and verified against its SHA-256 identity.
+
+---
+
+## Omarchy and themes
+
+URL: https://gitturtle.com/docs/omarchy-and-themes/
+
+Follow Omarchy, COSMIC, or XDG desktop appearance, accent color, contrast, and monospace fonts, or build up to 32 custom contrast-checked themes.
+
+### Follow your Omarchy desktop
+
+On a first launch with no saved preferences, GitTurtle selects the **Omarchy** theme and your desktop’s monospace font. Open **Settings** and find the Omarchy card under **Desktop** to see the theme it follows. Choose that card to return to desktop colors after using a built-in theme.
+
+![GitTurtle tiled beside a terminal on Omarchy in Tokyo Night, Catppuccin Latte and Gruvbox.](https://gitturtle.com/assets/omarchy-desktop.png)
+
+The same History view beside a terminal in three Omarchy themes.
+
+Change themes through Omarchy 3.x or 4.x and the open app picks up the colors live, even when the current-theme symlink is replaced. This works with stock and custom themes. GitTurtle adjusts colors where necessary for legible text, graph lanes, and diffs. If the current theme file becomes unavailable, Settings explains whether the previous colors or Midnight are in use.
+
+- **Font.** Leave **Code font family** on **Default** (following your desktop’s monospace configuration, including live `omarchy font set` changes) or pick any installed monospace font from the cross-platform selector. Interface and code text sizes have separate controls.
+
+- **Shortcuts and selection.** Omarchy’s Super+C, Super+V, Super+X, and Super+A work in text, and Super+C also copies a selected commit hash or file path from its list. On Linux, selecting non-masked text updates the `PRIMARY` selection for middle-click paste.
+
+- **Desktop tools.** With no preferred editor set in Settings, **Menu → Open repository in editor** uses the Omarchy editor (including `$XDG_DATA_HOME/omarchy/bin`). The terminal action opens the default terminal in the repository.
+
+- **Hyprland.** Use the app tiled down to narrow 460×480 splits or floating, with reduced motion following Hyprland’s animation setting when no portal preference overrides it. Close its window with the compositor binding or quit GitTurtle with Ctrl+Q.
+
+[Build and install on Arch or Omarchy →](https://gitturtle.com/install/arch-omarchy/)
+
+### Desktop portals, accent color, and custom themes
+
+Select a theme card in Settings to apply any of GitTurtle’s 20 built-in palettes, including Midnight, Tokyo Night, Catppuccin Mocha, Nord, and Porcelain. When using themes other than Omarchy, GitTurtle integrates natively with desktop appearance preferences:
+
+- **System appearance and accent color.** Enable **Follow system appearance** to track light and dark mode, and enable **Use macOS accent color** (or **Use desktop accent color** on Linux) to follow macOS `NSColor.controlAccentColor` or freedesktop XDG portal appearance settings on Pop!_OS COSMIC and compatible Linux desktops.
+
+- **Contrast and motion.** Set **Increase contrast** (**Follow desktop**, **On**, or **Off**) to honor macOS and XDG portal high-contrast signals, and configure **Reduce motion** alongside independent font sizes. See [Accessibility and keyboard navigation](https://gitturtle.com/docs/accessibility/) for full visual comfort details.
+
+Under **Your themes**, choose **New theme…**. Adjust the 21 color roles and inspect the live preview and OKLab/WCAG readability warnings. Name and save the theme, then select it in the picker. **Export…** saves a JSON file you can share, and **Import…** adds a theme in Settings. You can save up to 32 custom themes.
+
+![Custom theme editor with role colors, an application preview, and readability feedback.](https://gitturtle.com/assets/theme-editor.png)
+
+Adjust individual color roles and check their effect before saving a theme.
+
+### Adjust the workspace
+
+Choose comfortable or compact density, select any installed monospace family in **Code font family**, and set interface (11–18 pt) and code (10–24 pt) text sizes independently. Use Settings to choose which history columns appear. Drag a header divider to resize a column, or the edge of the project list to make more room for the commit graph.
+
+---
+
+## Accessibility and keyboard navigation
+
+URL: https://gitturtle.com/docs/accessibility/
+
+Native VoiceOver and Orca AccessKit semantics, keyboard-first workflows, scalable text, Reduce Motion, and desktop portal preferences in GitTurtle.
+
+### Native screen-reader semantics (VoiceOver and Orca)
+
+GitTurtle exposes native accessibility trees via **AccessKit** for macOS VoiceOver (`accesskit_macos`) and Linux Orca/AT-SPI (`accesskit_unix`), backed by focused vendored adapter and toolkit patches:
+
+- **Explicit roles, labels, and values:** Buttons, switches, checkboxes, tabs, text fields, static text notices, and disabled menu items carry explicit accessible names and values rather than relying on placeholder text or anonymous painted strings. Disabled controls report disabled state cleanly, and unavailable menu items explain why they are waiting.
+
+- **Off-screen clipping:** Vendored clipping intersects visible bounds against scrolling containers (`NSRect::ZERO` on macOS, withheld `Showing` state on Linux AT-SPI, and clipped hit-testing) so off-screen rows do not overlap unrelated controls.
+
+- **Modal containment and dialog distinction:** Opening a modal dialog hides the underlying page from assistive technology (and cleanly removes and restores AT-SPI D-Bus objects when dialogs open and close). Routine dialogs (such as Quick Open, Keyboard Shortcuts, and Reflog) use standard dialog semantics, while destructive confirmations and failures use alert-dialog semantics and assertive alerts.
+
+- **Text runs with near-zero idle cost:** Single-line inputs, multi-line fields, and code editors expose bounded text-run chunks (up to 255 characters per run) for caret, selection, and word navigation, while keeping pooled idle hook overhead at **0.083 µs** median when no screen reader is active.
+
+**Verification status:** Automated AccessKit and AT-SPI adapter tree tests verify roles, names, active descendants, clipping, modal isolation, and live-region announcements on every build. Full live macOS VoiceOver and Linux Orca speech-synthesis sessions remain separate manual passes recorded under [desktop coverage](https://gitturtle.com/releases/#coverage).
+
+### Keyboard-first workflow
+
+Every major GitTurtle panel and list is reachable without a pointer. Lists that manage a selection (the repository navigator, project list pane, History commits, changed files, Working Changes files, Blame, Reflog, and Stashes) act as single `Tab` stops in visual order so you do not have to tab through hundreds of individual rows.
+
+| Action | macOS | Linux |
+| --- | --- | --- |
+| Quick Open tracked file | `Command-P` | `Ctrl+P` |
+| Open Command Palette | `Command-Shift-P` | `Ctrl+Shift+P` |
+| Search Keyboard Shortcuts | `Command-?` | `Ctrl+?` |
+| Open top-left Menu | Native macOS menu bar | `F10` |
+| Open row context menu | `Shift+F10` | `Shift+F10` or `Menu` key |
+| Navigate list or tree rows | `Up` / `Down` / `Home` / `End` | `Up` / `Down` / `Home` / `End` |
+| Toggle per-line staging in Working diff | `Space` (then `Tab` to **Stage N lines**) | `Space` (then `Tab` to **Stage N lines**) |
+| Close dialog or return from Compare | `Escape` | `Escape` |
+
+In a Working Changes diff, move the caret or extend a selection with `Shift+Up` / `Shift+Down` and press `Space` to select or deselect changed lines, then press `Tab` to reach **Stage N lines** (or **Unstage N lines**) and **Clear**. See [Previews and shortcuts](https://gitturtle.com/docs/previews-and-keyboard/) for the full shortcut reference.
+
+### Visual comfort and desktop preferences
+
+Settings gives you independent typography, contrast, and motion controls alongside desktop portal integration:
+
+- **Independent text sizing and density:** Set interface text size (**11–18 pt**) and code text size (**10–24 pt**) independently with one-click resets, and switch between **Comfortable** and **Compact** list density.
+
+- **OKLab/WCAG theme contrast checks:** All 20 built-in themes and up to 32 custom themes adjust colors through OKLab/WCAG readability rules. The custom theme editor and picker show live readability warnings whenever a chosen color pair fails contrast checks.
+
+- **Reduce motion:** Set **Reduce motion** to **Follow the system** (macOS) / **Follow the desktop** (Linux), **On**, or **Off**. Following the desktop honors macOS Display accessibility and Linux/Hyprland/GNOME animation settings, disables UI motion, and pauses GIF and 3D GLB playback while keeping manual frame stepping and scrubbing available.
+
+- **Increase contrast and desktop portals:** Set **Increase contrast** to **Follow the system** / **Follow the desktop**, **On**, or **Off** to apply a higher-contrast palette across any active theme. On macOS, GitTurtle reads `NSWorkspace` display options and `NSColor.controlAccentColor`; on Linux, it integrates with Pop!_OS COSMIC and freedesktop XDG portals (`org.freedesktop.appearance` and `org.gnome.desktop.a11y.interface`) for dark mode, high contrast, accent color, text scaling, and font antialiasing. See [Omarchy and themes](https://gitturtle.com/docs/omarchy-and-themes/) for desktop appearance setup.
+
+### Languages, text encoding, and input methods
+
+- **28 syntax-highlighted languages:** Tree-sitter grammars highlight 28 programming and configuration languages in diffs and source tabs, with font ligatures disabled in diffs so punctuation and operators remain distinct.
+
+- **UTF-8 and strict UTF-16:** GitTurtle displays UTF-8 files natively and decodes UTF-16 LE/BE files with BOMs strictly, reporting invalid code units explicitly rather than substituting replacement characters.
+
+- **Input methods (IME):** Text inputs support native macOS IME, Wayland `zwp_text_input_v3`, and X11 XIM preedit composition while keeping password fields isolated from composition leaks and Linux `PRIMARY` selection. Multi-character CJK IME manual verification remains tracked as an explicit desktop test pass.
+
+- **Application language:** GitTurtle’s own menus, dialogs, and documentation are currently provided in **English**.
+
+---
+
+## Updates and security
+
+URL: https://gitturtle.com/docs/updates/
+
+Opt-in signed updates for Apple Silicon macOS and Linux with Sparkle EdDSA, minisign Ed25519, safe write draining, and package-manager deference.
+
+### Opt-in consent and zero telemetry
+
+GitTurtle makes **zero background network requests on first launch**. Automatic update checks stay off until you explicitly opt in on the second-launch prompt or in **Settings → Updates**.
+
+- **24-hour check cap:** Once enabled, GitTurtle checks its static `stable` release feed at most once every 24 hours (`86,400` seconds). Window focus changes, opening repositories, and filesystem watcher events never trigger an update check.
+
+- **Zero telemetry or profiling:** Feeds are fetched with a static `GitTurtle/<version>` `User-Agent` and empty query parameters. Hardware model, CPU, RAM, OS serial, locale, repository paths, and user identifiers are never collected or sent (`SUEnableSystemProfiling = false` and `sendsSystemProfile = NO` on macOS).
+
+- **Manual checks anytime:** Run **GitTurtle → Check for Updates…** (macOS), **Menu → Check for Updates…** (Linux), **Check for Updates…** from the Command Palette, or **Check Now** in **Settings → Updates**.
+
+- **Default-notify behavior:** Available updates show version details and release notes and wait for your click on **Install & Restart**. Optional background download and install on quit defaults to **off**.
+
+### macOS Apple Silicon updates (Sparkle 2.10.1)
+
+Packaged `GitTurtle.app` bundles for Apple Silicon Macs (macOS 12 Monterey or later) embed **Sparkle 2.10.1** thinned to `arm64` with `XPCServices/` stripped. Every update check and installation stays strictly verified under Apple’s App Transport Security (TLS 1.2+):
+
+- **Signed feed and notes:** Sparkle verifies EdDSA signatures on `appcast.xml` (`SURequireSignedFeed`) and on external HTML release notes before rendering them inside a CSP-locked WebView (`default-src 'none'; style-src 'unsafe-inline'`, with `SUEnableJavaScript = false`).
+
+- **Pre-extraction verification and deltas:** Update payloads verify EdDSA signatures before extraction (`SUVerifyUpdateBeforeExtraction`). Automated binary `.delta` patches are wired for `v0.1.6+`, with the full Developer ID–signed, dual-notarized `.zip` kept as the fallback enclosure.
+
+- **Optional install on quit:** Silent background download and install on quit defaults to off (`SUAutomaticallyUpdate = false`) and can be toggled in **Settings → Updates** once automatic checks are enabled.
+
+- **Homebrew Cask cooperation:** Installing from the official [Homebrew tap](https://github.com/FernandoX7/homebrew-tap) declares `auto_updates true`, so routine `brew upgrade` runs cooperate cleanly with Sparkle-managed updates.
+
+**Install GitTurtle via Homebrew Cask (macOS)**
+
+```
+brew install --cask fernandox7/tap/gitturtle
+```
+
+### Linux self-updates and package-manager deference
+
+On Linux (`x86_64` and `aarch64`), GitTurtle uses a pure-Rust updater (`crates/updater`, built with `#![forbid(unsafe_code)]`) that inspects how the running executable was installed before offering any update action.
+
+#### Cryptographic and transport guarantees
+
+- **Prehashed Ed25519 minisign:** Manifests (`https://gitturtle.com/updates/linux.json` and `linux.json.minisig`) and release archives require prehashed BLAKE2b Ed25519 signatures (`allow_legacy = false`, rejecting legacy `Ed` signatures), exact canonical trusted-comment byte equality, and a matching `keynum` across manifest and archive.
+
+- **Hardened HTTPS-only transport:** Network requests invoke fixed-argument `curl` (with `-q` first, cleared environment variables, TLS 1.2+, at most 3 redirect hops, and strict byte caps) against per-request-kind host allowlists: `gitturtle.com` for manifests and signatures, and `github.com` / `objects.githubusercontent.com` / `release-assets.githubusercontent.com` for release payloads.
+
+- **User-local atomic swap:** Writable installs under `~/.local/bin/gitturtle` validate ancestor directories with `O_NOFOLLOW`, acquire an exclusive `flock`, probe the staged binary’s ELF header and `--build-info` identity, swap the binary and `$XDG_DATA_HOME/gitturtle` metadata atomically on the same filesystem, and roll back automatically if any step fails.
+
+#### Package-manager deference (notify only)
+
+GitTurtle never invokes `sudo`, `pkexec`, or `doas` and never modifies files owned by a system package manager or read-only store. Instead, **Settings → Updates** and the update notice display the exact upgrade command or guidance for your install method:
+
+| Install source | Detection signal | Update behavior |
+| --- | --- | --- |
+| User-local bundle (`~/.local/bin/gitturtle`) | Matches `~/.local/bin/gitturtle` with safe permissions and ownership | One-click **Install & Restart** (or optional install on quit) with atomic swap and rollback |
+| Signed APT repository | `dpkg-query` ownership plus `/etc/apt/sources.list.d/gitturtle.sources` (or configured APT source) | Notify only with copyable `sudo apt update && sudo apt upgrade` |
+| Standalone `.deb` (`dpkg`) | `dpkg-query` ownership without GitTurtle’s APT source configured | Notify only with APT repository or GitHub Releases guidance |
+| Arch Linux / Omarchy (`pacman` / AUR) | `/usr/bin/pacman -Qoq` reports an owning package | Notify only with AUR helper guidance (`paru -Syu` / `yay -Syu`) |
+| Flatpak | `/.flatpak-info`, `FLATPAK_ID`, or executable under `/app/` | Notify only with `flatpak update com.gitturtle.GitTurtle` |
+| Snap & Nix | `SNAP` / `/snap/` or executable under `/nix/store/` | Notify only via Snap or your Nix flake / channel |
+| System / read-only or dev paths | `/usr/*`, `/opt/*`, read-only mounts, or custom/dev checkouts | Notify only; never self-modifies arbitrary or privileged paths |
+
+### Safe write draining, anti-rollback, and recovery
+
+Before restarting or quitting to install an update, GitTurtle protects your repository and unsaved work through a coordinated shutdown sequence:
+
+- **Process-wide shutdown gate:** Active Git and GitHub writes finish cleanly while new writes are blocked behind a cancelable status banner, unsaved commit drafts, PR review drafts, and tab sessions flush non-destructively, and Linux confined preview helpers (PDF, AVIF/JPEG 2000, and 3D models) stop before files are swapped.
+
+- **Monotonic anti-rollback protection:** Both platforms enforce strictly increasing build numbers and semantic versions. The monotonic `highest_seen_build` floor is stored in a dedicated `updater-state.json` file and advances **only after the new binary starts up cleanly**, so a canceled restart or failed swap never locks out the running build.
+
+- **Fail-closed recovery on corrupt state:** If `updater-state.json` is unreadable or malformed, GitTurtle preserves the file intact on disk and pauses automatic checks and self-updates until you inspect and repair it or click **Reset Updater State** in **Settings → Updates**.
+
+**Roll back a user-local Linux installation manually**
+
+```
+python3 "${XDG_DATA_HOME:-$HOME/.local/share}/gitturtle/install.py" --rollback
+```
+
+### Verify downloads, signatures, and keys
+
+Every [GitHub Release](https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.5) ships with `SHA256SUMS`, a CycloneDX 1.5 SBOM, and Sigstore SLSA v1 build provenance attestations. You can verify installers and system keyrings locally before running them:
+
+**Verify macOS download, SLSA provenance, and Gatekeeper**
+
+```
+shasum -a 256 -c SHA256SUMS --ignore-missing
+gh attestation verify GitTurtle-0.1.5-aarch64-apple-darwin-3e5c0be49198-notarized.dmg -R FernandoX7/GitTurtle
+spctl -a -vv -t exec /Applications/GitTurtle.app
+```
+
+**Verify Linux archive checksum and SLSA provenance**
+
+```
+sha256sum -c SHA256SUMS --ignore-missing
+gh attestation verify GitTurtle-0.1.5-3e5c0be49198-linux-x86_64-release.tar.gz -R FernandoX7/GitTurtle
+```
+
+For Debian, Ubuntu, and Pop!_OS APT installations, verify that `/etc/apt/keyrings/gitturtle-archive-keyring.asc` matches SHA-256 `b2a18996a7eb675bf7ed037dd1505031df9e83c331a2777ddb4244e71f2c6ed5`, primary Ed25519 fingerprint `8F5DB561E91B75E63D6A1A092433FBEB2C72681E`, and 2-year signing subkey `6485105630EFEE72625C463AACD60ECD4358AA77`:
+
+**Verify APT OpenPGP keyring checksum and fingerprint**
+
+```
+echo "b2a18996a7eb675bf7ed037dd1505031df9e83c331a2777ddb4244e71f2c6ed5  /etc/apt/keyrings/gitturtle-archive-keyring.asc" | sha256sum -c -
+gpg --show-keys --with-fingerprint /etc/apt/keyrings/gitturtle-archive-keyring.asc
+```
+
+See the [installation overview](https://gitturtle.com/install/), [release status](https://gitturtle.com/releases/), or [troubleshooting guide](https://gitturtle.com/support/) if you need platform-specific recovery help.
+
+### Frequently asked questions
+
+- **Does GitTurtle check for updates or send telemetry on first launch?**
+
+  No. GitTurtle makes zero background network requests on first launch. Automatic checks stay disabled until you accept the non-blocking second-launch prompt or enable them in Settings → Updates, and no hardware, OS, repository, or user telemetry is ever collected.
+
+- **Why does Settings → Updates say my Linux package is notify-only?**
+
+  Installs managed by APT, dpkg, pacman/AUR, Flatpak, Snap, or Nix—as well as binaries in read-only or system directories—are never self-modified by GitTurtle. GitTurtle notifies you of new versions and gives you the exact package-manager command to upgrade safely.
+
+- **How do macOS delta updates and Homebrew Cask work together?**
+
+  GitTurtle’s macOS appcast supports EdDSA-signed Sparkle binary deltas wired for v0.1.6+ alongside the full notarized .zip fallback, with optional default-OFF install on quit. The official Homebrew Cask declares auto_updates true so brew upgrade does not overwrite Sparkle-managed updates.
+
+- **What happens if updater-state.json becomes corrupt?**
+
+  GitTurtle fails closed: it preserves the existing updater-state.json file intact on disk and pauses automatic checks and self-updates so anti-rollback protection cannot reset silently. You can inspect the file or clear the block using Reset Updater State in Settings → Updates.
+
+- **Can I roll back a user-local Linux update?**
+
+  Yes. Before replacing ~/.local/bin/gitturtle, GitTurtle saves a checksum-verified backup under $XDG_DATA_HOME/gitturtle/install-backups. Quit GitTurtle and run install.py --rollback to restore the previous build without touching your settings or commit drafts.
+
+---
+
+## Install GitTurtle
+
+URL: https://gitturtle.com/install/
+
+Install GitTurtle 0.1.5 on Apple Silicon macOS (Homebrew, .dmg) or Linux (signed APT repo, .deb, .tar.gz with updates), or build from source.
+
+### Quick install
+
+Copy the recommended command for your operating system. See [Updates and security](https://gitturtle.com/docs/updates/) for cryptographic verification and update rules.
+
+**macOS · Homebrew Cask (Recommended)**
+
+```
+brew install --cask fernandox7/tap/gitturtle
+```
+
+**Ubuntu, Pop!_OS & Debian · Signed APT Repository**
+
+```
+sudo install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://gitturtle.com/apt/gitturtle-archive-keyring.asc \
+  | sudo tee /etc/apt/keyrings/gitturtle-archive-keyring.asc >/dev/null
+sudo chmod 0644 /etc/apt/keyrings/gitturtle-archive-keyring.asc
+echo "b2a18996a7eb675bf7ed037dd1505031df9e83c331a2777ddb4244e71f2c6ed5  /etc/apt/keyrings/gitturtle-archive-keyring.asc" | sha256sum -c -
+gpg --show-keys --with-fingerprint /etc/apt/keyrings/gitturtle-archive-keyring.asc
+sudo tee /etc/apt/sources.list.d/gitturtle.sources >/dev/null <<'EOF'
+Types: deb
+URIs: https://gitturtle.com/apt
+Suites: stable
+Components: main
+Signed-By: /etc/apt/keyrings/gitturtle-archive-keyring.asc
+EOF
+sudo apt update
+sudo apt install gitturtle
+```
+
+### Choose your platform
+
+[**macOS** — Install v0.1.5 on Apple Silicon via Homebrew Cask or the notarized .dmg installer, or build locally.](https://gitturtle.com/install/macos/) [**Ubuntu, Pop!_OS & Debian** — Install v0.1.5 from the signed APT repository (amd64 / arm64), standalone .deb, or signed .tar.gz.](https://gitturtle.com/install/ubuntu/) [**Arch Linux and Omarchy** — Install v0.1.5 from the signed x86-64 or AArch64 .tar.gz with in-app updates, or build locally from source.](https://gitturtle.com/install/arch-omarchy/)
+
+### Update & verification matrix
+
+Every official package is cryptographically verified and cooperates with your platform’s software manager. Read [Updates and security](https://gitturtle.com/docs/updates/) for full transport and signature guarantees.
+
+| Channel | Verification | In-app update behavior |
+| --- | --- | --- |
+| macOS Homebrew Cask | Developer ID, dual notarization, `.dmg` SHA-256 | Sparkle EdDSA updates (`auto_updates true`) or `brew upgrade` |
+| macOS Direct `.dmg` / `.zip` | `SHA256SUMS`, Sigstore SLSA provenance, `spctl` | Opt-in Sparkle `2.10.1` EdDSA appcast & deltas (`v0.1.6+`) |
+| Linux APT Repository | OpenPGP `InRelease` & keyring SHA-256 | Notify-only; upgrade with `sudo apt update && sudo apt upgrade` |
+| Linux Standalone `.deb` | `SHA256SUMS`, CycloneDX 1.5 SBOM, SLSA provenance | Notify-only; install a newer `.deb` or add the APT repository |
+| Linux User-local `.tar.gz` | Prehashed Ed25519 `.minisig`, `SHA256SUMS`, SLSA | Opt-in minisign-verified atomic swap & `install.py --rollback` |
+
+Official v0.1.5 channels, verification, and update behavior
+
+### Official downloads and building from source
+
+GitTurtle **v0.1.5** (build 6, commit `3e5c0be49198`) ships on [GitHub Releases](https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.5) for both Apple Silicon macOS and Linux (x86-64 and AArch64) with verified `SHA256SUMS`, a CycloneDX 1.5 SBOM, and Sigstore SLSA build provenance:
+
+- **Apple Silicon macOS 12+:** official [Homebrew tap](https://github.com/FernandoX7/homebrew-tap) (`brew install --cask fernandox7/tap/gitturtle`) or direct Developer ID–signed, dual-notarized `.dmg` / `.zip` with signed Sparkle in-app updates.
+
+- **Ubuntu, Pop!_OS & Debian (x86-64 and AArch64):** OpenPGP-signed APT repository (`https://gitturtle.com/apt/` for `sudo apt update && sudo apt upgrade`), standalone `.deb` packages, or minisign-signed `.tar.gz` user-local archives with built-in signed in-app auto-updates.
+
+- **Arch Linux, Omarchy & other Linux desktops (x86-64 and AArch64):** minisign-signed `.tar.gz` user-local archives with built-in signed in-app auto-updates. Dedicated AUR and Flathub listings are prepared in-repo and follow next.
+
+For release details and desktop coverage, see [release and platform status](https://gitturtle.com/releases/). Already running GitTurtle? [Open your first repository](https://gitturtle.com/docs/first-repository/).
+
+### Frequently asked questions
+
+- **Does GitTurtle support Intel Macs or Windows?**
+
+  No. GitTurtle 0.1.5 supports Apple Silicon Macs running macOS 12 Monterey or later and 64-bit Linux (x86-64 and AArch64 with glibc 2.39 or later).
+
+- **Which Linux installation method includes automatic in-app updates?**
+
+  User-local `.tar.gz` installations under `~/.local/bin/gitturtle` support opt-in minisign-verified in-app updates. APT, `.deb`, AUR, Flatpak, Snap, and Nix installations remain notify-only and display your package manager’s upgrade command.
+
+- **Does GitTurtle check for updates on first launch or collect telemetry?**
+
+  No. First launch makes zero background network requests. GitTurtle prompts once on second launch, caps automatic checks at once every 24 hours, and sends no hardware, OS, repository, or user identifiers.
+
+- **How do I verify an installer or APT keyring before installing?**
+
+  Compare the release asset’s SHA-256 against `SHA256SUMS`, run `gh attestation verify` for Sigstore SLSA provenance, and on Debian or Ubuntu verify that the APT keyring matches SHA-256 `b2a18996a7eb675bf7ed037dd1505031df9e83c331a2777ddb4244e71f2c6ed5` and fingerprint `8F5DB561E91B75E63D6A1A092433FBEB2C72681E`.
+
+- **Are user preferences or Git repositories modified when uninstalling or rolling back?**
+
+  No. Uninstalling a package or running `install.py --rollback` never touches your Git repositories, and user preferences and saved drafts remain intact unless you explicitly run `brew uninstall --zap` on macOS.
+
+---
+
+## Install on macOS
+
+URL: https://gitturtle.com/install/macos/
+
+Install GitTurtle 0.1.5 on Apple Silicon macOS via Homebrew Cask or notarized .dmg, verify SHA-256 and SLSA provenance, or build from source.
+
+### Install with Homebrew
+
+Install GitTurtle 0.1.5 (build 6) on Apple Silicon Macs running macOS 12 Monterey or later through the official [Homebrew tap](https://github.com/FernandoX7/homebrew-tap) (`arm64` only; Intel Macs are not supported):
+
+**Homebrew Cask (Apple Silicon)**
+
+```
+brew install --cask fernandox7/tap/gitturtle
+```
+
+The cask installs the same Developer ID–signed, dual-notarized, stapled `.dmg` verified by exact SHA-256 and declares `auto_updates true` so GitTurtle’s built-in signed Sparkle updater cooperates cleanly with routine `brew upgrade` runs (see [Updates and security](https://gitturtle.com/docs/updates/)). To remove the app while keeping preferences, run `brew uninstall --cask gitturtle` (add `--zap` to also move GitTurtle’s macOS support, preference, cache, and saved-state folders to Trash; user Git repositories are never touched).
+
+### Download the installer directly
+
+GitTurtle 0.1.5 (build 6) also ships as a direct download for Apple Silicon Macs running macOS 12 or later, signed with Developer ID and notarized by Apple (`CloakShell LLC`, Team ID `MPVXFK9R85`). Download the installer disk image, drag **GitTurtle.app** into **Applications**, and launch it normally.
+
+[**Download .dmg installer** — Apple Silicon macOS 12+ · signed & notarized](https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.5/GitTurtle-0.1.5-aarch64-apple-darwin-3e5c0be49198-notarized.dmg) [**Download .zip archive** — Direct app bundle with build metadata](https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.5/GitTurtle-0.1.5-aarch64-apple-darwin-3e5c0be49198-notarized.zip) [**Release notes & SHA256SUMS** — Checksums, CycloneDX SBOM & SLSA provenance](https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.5)
+
+### Verify the download
+
+Compare the SHA-256 of the downloaded file before opening it (expected `.dmg` digest: `5fff8a82ed029aa9d273d162f50bb3ab3d320a2dc929901a4f2d0a5ea81108c3`; `.zip` digest: `a50ffa23bdf33e0b4925afa9836eca2d6c2557f07d4aa3bb560012e361f8a136`), and optionally verify its Sigstore SLSA provenance with the GitHub CLI:
+
+**Verify .dmg SHA-256, SLSA provenance & Gatekeeper**
+
+```
+shasum -a 256 GitTurtle-0.1.5-aarch64-apple-darwin-3e5c0be49198-notarized.dmg
+gh attestation verify GitTurtle-0.1.5-aarch64-apple-darwin-3e5c0be49198-notarized.dmg -R FernandoX7/GitTurtle
+spctl -a -vv -t exec /Applications/GitTurtle.app
+```
+
+In Projects, open a local Git repository or linked worktree — or drop a repository folder onto the Dock icon or open a `gitturtle://open` link. To stay current after installing, use **GitTurtle → Check for Updates…** or configure opt-in background checks in **Settings → Updates**; see [Updates and security](https://gitturtle.com/docs/updates/) for Sparkle EdDSA feed verification, binary deltas, and optional install-on-quit behavior.
+
+### Build from source: prepare your Mac
+
+To build locally instead of using the release installer, use an Apple Silicon Mac, Python 3.11 or later, Git, [Rust through rustup](https://rustup.rs/) and full Xcode 26 or later. Open Xcode once to finish setup. In Xcode’s settings, select its Command Line Tools and install the Metal Toolchain component.
+
+**Verify Apple Silicon & Xcode toolchain**
+
+```
+uname -m
+python3 --version
+xcodebuild -version
+xcrun metal --version
+```
+
+The first command should print `arm64`. The packager builds for Apple Silicon only.
+
+### Clone the project
+
+**Clone repository & check Rust 1.100.0 toolchain**
+
+```
+git clone https://github.com/FernandoX7/GitTurtle.git
+cd GitTurtle
+rustup show active-toolchain
+```
+
+Run these commands from your development folder. Inside the clone, rustup selects the project’s Rust 1.100.0 toolchain. Keep the checkout and its lockfile together.
+
+### Build and open a local development app
+
+**Package & launch local macOS bundle**
+
+```
+./scripts/package-macos.sh
+open dist/GitTurtle.app
+```
+
+The packager compiles the release executable, adds the app icon and license files, then signs the bundle locally. Local source builds use an ad-hoc signature and have no notarization.
+
+### Check a local build
+
+**Verify local bundle signature & build info**
+
+```
+codesign --verify --deep --strict dist/GitTurtle.app
+dist/GitTurtle.app/Contents/MacOS/gitturtle --build-info
+```
+
+If Metal cannot be found, finish installing the Metal Toolchain in the selected Xcode and check `xcrun metal --version` again. Continue to [your first repository](https://gitturtle.com/docs/first-repository/), [get help](https://gitturtle.com/support/) or [choose another platform](https://gitturtle.com/install/).
+
+---
+
+## Install on Arch and Omarchy
+
+URL: https://gitturtle.com/install/arch-omarchy/
+
+Install GitTurtle 0.1.5 on x86-64 or AArch64 Arch Linux and Omarchy via signed .tar.gz archives with in-app updates, or build locally from source.
+
+### Download the signed release archive
+
+GitTurtle 0.1.5 (build 6) ships as minisign-signed `.tar.gz` user-local release archives for both **x86-64** and **AArch64** (including Omarchy on Apple Silicon), with built-in signed in-app auto-updates. An AUR `gitturtle-bin` package and Flathub listing are prepared in-repo and follow separately.
+
+[**Download .tar.gz (x86-64)** — Signed user-local bundle · in-app updates](https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.5/GitTurtle-0.1.5-3e5c0be49198-linux-x86_64-release.tar.gz) [**Download .tar.gz (AArch64)** — Signed user-local bundle · in-app updates](https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.5/GitTurtle-0.1.5-3e5c0be49198-linux-aarch64-release.tar.gz) [**Release notes & SHA256SUMS** — Checksums, .minisig, SBOM & SLSA provenance](https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.5)
+
+Verify the SHA-256 (expected `x86_64`: `b9f8fe799a293dbacc2059830c25bf447b8d95cd3ad3ba98498684bf1d3f6ba0`; `aarch64`: `ce584a60d56daf9818ef9698a87daff84fa76dd667bda52c77b822d127d4b928`), optionally verify Sigstore SLSA provenance, extract, and run `install.py` as your regular user:
+
+**Verify, install & check user-local .tar.gz**
+
+```
+ARCH="$(uname -m)"
+sha256sum "GitTurtle-0.1.5-3e5c0be49198-linux-${ARCH}-release.tar.gz"
+gh attestation verify "GitTurtle-0.1.5-3e5c0be49198-linux-${ARCH}-release.tar.gz" -R FernandoX7/GitTurtle
+tar -xzf "GitTurtle-0.1.5-3e5c0be49198-linux-${ARCH}-release.tar.gz"
+python3 "GitTurtle-0.1.5-3e5c0be49198-linux-${ARCH}-release/install.py"
+"$HOME/.local/bin/gitturtle" --build-info
+```
+
+User-local installs under `~/.local/bin/gitturtle` support signed in-app updates via **Settings → Updates** or **Check for Updates…** in the command palette (automatic checks remain opt-in and verify prehashed Ed25519 minisign signatures over HTTPS). Package-managed installs via `pacman`/AUR (`paru -Syu` / `yay -Syu`) or Flatpak automatically defer to your package manager and stay notify-only; see [Updates and security](https://gitturtle.com/docs/updates/).
+
+### Build from source: install build tools
+
+On Omarchy, the desktop already supplies the graphics, font and windowing libraries. To build locally instead of using the release archive, add the tools used by GitTurtle’s build and packager:
+
+**Omarchy build prerequisites**
+
+```
+sudo pacman -S --needed rustup python-pillow cmake
+```
+
+On another Arch installation, also install the following packages, the Vulkan driver for your GPU and a FileChooser portal backend for your desktop. For example, GNOME uses `xdg-desktop-portal-gnome`. Add `dav1d` if you want AV1 image previews.
+
+**Arch Linux build & runtime dependencies**
+
+```
+sudo pacman -S --needed git base-devel clang pkgconf curl desktop-file-utils \
+  fontconfig wayland libxkbcommon-x11 libx11 libxcb openssl zstd \
+  vulkan-icd-loader xdg-desktop-portal
+```
+
+### Clone and build
+
+**Clone & package from source**
+
+```
+git clone https://github.com/FernandoX7/GitTurtle.git
+cd GitTurtle
+rustup show active-toolchain
+./scripts/package-linux.sh
+```
+
+The checkout selects Rust 1.100.0. The packager builds the optimized app for the architecture of this machine. AV1 image decoding loads `libdav1d.so.7` dynamically inside a confined helper when `dav1d` is installed, so it is not required to launch GitTurtle.
+
+### Install and launch a local build
+
+**Install & verify local build**
+
+```
+python3 dist/gitturtle-linux-$(uname -m)/install.py
+"$HOME/.local/bin/gitturtle" --build-info
+```
+
+Run the installer as your regular user. It checks the bundle and installs the app, icons and launcher. Open **GitTurtle** in the applications menu, then open a local repository. Passing a repository path to `~/.local/bin/gitturtle` while GitTurtle is running opens or focuses it in a tab.
+
+### On your Omarchy desktop
+
+The first launch follows your Omarchy theme and monospace font across Omarchy 3.x and 4.x layouts. Tile down to narrow Hyprland splits (460×480 minimum) or float the native Wayland window. Press Ctrl + Q to quit. [Explore Omarchy integration](https://gitturtle.com/docs/omarchy-and-themes/) or check [tested platforms](https://gitturtle.com/releases/#coverage).
+
+For a missing library or file picker, see [Linux troubleshooting](https://gitturtle.com/support/#linux). Other systems have their own [installation guides](https://gitturtle.com/install/).
+
+---
+
+## Install on Ubuntu and Pop!_OS
+
+URL: https://gitturtle.com/install/ubuntu/
+
+Install GitTurtle 0.1.5 on Ubuntu 24.04+, Pop!_OS, or Debian via the signed APT repository, standalone .deb packages, or signed .tar.gz archives.
+
+### Install from the signed APT repository (recommended)
+
+GitTurtle ships an OpenPGP-signed static Debian/Ubuntu APT repository (`amd64` and `arm64`, `glibc 2.39+`, tested on Ubuntu 24.04 LTS and Pop!_OS 26.04 LTS COSMIC Wayland) using modern `deb822` sources and a scoped signing key so future releases arrive through normal `sudo apt update && sudo apt upgrade`.
+
+First install the armored OpenPGP public key into `/etc/apt/keyrings/gitturtle-archive-keyring.asc` and verify its SHA-256 (`b2a18996a7eb675bf7ed037dd1505031df9e83c331a2777ddb4244e71f2c6ed5`) and Ed25519 primary fingerprint (`8F5DB561E91B75E63D6A1A092433FBEB2C72681E`; 2-year signing subkey `6485105630EFEE72625C463AACD60ECD4358AA77`):
+
+**Install & verify APT OpenPGP keyring**
+
+```
+sudo install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://gitturtle.com/apt/gitturtle-archive-keyring.asc \
+  | sudo tee /etc/apt/keyrings/gitturtle-archive-keyring.asc >/dev/null
+sudo chmod 0644 /etc/apt/keyrings/gitturtle-archive-keyring.asc
+echo "b2a18996a7eb675bf7ed037dd1505031df9e83c331a2777ddb4244e71f2c6ed5  /etc/apt/keyrings/gitturtle-archive-keyring.asc" | sha256sum -c -
+gpg --show-keys --with-fingerprint /etc/apt/keyrings/gitturtle-archive-keyring.asc
+```
+
+Add the `deb822` repository source file and install GitTurtle:
+
+**Add deb822 APT source & install GitTurtle**
+
+```
+sudo tee /etc/apt/sources.list.d/gitturtle.sources >/dev/null <<'EOF'
+Types: deb
+URIs: https://gitturtle.com/apt
+Suites: stable
+Components: main
+Signed-By: /etc/apt/keyrings/gitturtle-archive-keyring.asc
+EOF
+sudo apt update
+sudo apt install gitturtle
+```
+
+When a newer GitTurtle release ships, upgrade with `sudo apt update && sudo apt upgrade`. GitTurtle detects `/etc/apt/sources.list.d/gitturtle.sources` automatically, keeps system-managed installs notify-only (never self-modifying `/usr/bin/gitturtle`), and shows the exact upgrade command in **Settings → Updates**; see [Updates and security](https://gitturtle.com/docs/updates/) for how package-manager deference works.
+
+### Or install a standalone .deb package
+
+Prefer a one-off download without configuring an APT source? GitTurtle 0.1.5 (build 6) ships as direct Debian/Ubuntu `.deb` packages for **x86-64 (`amd64`)** and **AArch64 (`arm64`)** built on Ubuntu 24.04 LTS (`glibc 2.39+`):
+
+[**Download .deb (amd64)** — x86-64 · Ubuntu 24.04+ / Pop!_OS / Debian](https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.5/GitTurtle-0.1.5-3e5c0be49198-linux-amd64.deb) [**Download .deb (arm64)** — AArch64 · Ubuntu 24.04+ / Debian](https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.5/GitTurtle-0.1.5-3e5c0be49198-linux-arm64.deb) [**Release notes & SHA256SUMS** — Checksums, CycloneDX SBOM & SLSA provenance](https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.5)
+
+Verify the SHA-256 checksum (expected `amd64`: `89ea254aadfa8fc9a9a63cea6b2db43d0188ec6ca5aa2a221595b5bacbaafccf`; `arm64`: `1c5fcd2c7f21f365f89122a69215a6c2c1902f6011db6b8c2317ae040499ad1e`), optionally verify Sigstore SLSA provenance, and install with `apt`:
+
+**Verify & install standalone .deb (amd64)**
+
+```
+sha256sum GitTurtle-0.1.5-3e5c0be49198-linux-amd64.deb
+gh attestation verify GitTurtle-0.1.5-3e5c0be49198-linux-amd64.deb -R FernandoX7/GitTurtle
+sudo apt install ./GitTurtle-0.1.5-3e5c0be49198-linux-amd64.deb
+```
+
+Remove later with `sudo apt purge gitturtle` (your user preferences under `~/.config/gitturtle` and Git repositories are untouched). Install `libdav1d7` from Ubuntu’s Universe repository only if you want AV1 image previews; GitTurtle loads `libdav1d.so.7` dynamically inside its confined preview helper and launches without it. Flathub distribution is prepared in-repo and follows in a separate release step.
+
+### Install the signed .tar.gz archive (with in-app auto-updates)
+
+Prefer a user-local installation under `~/.local/bin/gitturtle` with built-in **minisign-verified in-app auto-updates** (zero `sudo` required)? Download the signed release archive for your architecture:
+
+[**Download .tar.gz (x86-64)** — User-local bundle with signed in-app updates](https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.5/GitTurtle-0.1.5-3e5c0be49198-linux-x86_64-release.tar.gz) [**Download .tar.gz (AArch64)** — User-local bundle with signed in-app updates](https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.5/GitTurtle-0.1.5-3e5c0be49198-linux-aarch64-release.tar.gz)
+
+Verify the SHA-256 (expected `x86_64`: `b9f8fe799a293dbacc2059830c25bf447b8d95cd3ad3ba98498684bf1d3f6ba0`; `aarch64`: `ce584a60d56daf9818ef9698a87daff84fa76dd667bda52c77b822d127d4b928`), extract, and run `install.py` as your regular user:
+
+**Verify & install user-local .tar.gz (x86-64)**
+
+```
+sha256sum GitTurtle-0.1.5-3e5c0be49198-linux-x86_64-release.tar.gz
+gh attestation verify GitTurtle-0.1.5-3e5c0be49198-linux-x86_64-release.tar.gz -R FernandoX7/GitTurtle
+tar -xzf GitTurtle-0.1.5-3e5c0be49198-linux-x86_64-release.tar.gz
+python3 GitTurtle-0.1.5-3e5c0be49198-linux-x86_64-release/install.py
+```
+
+To check for updates after installing, open **Settings → Updates** or run **Check for Updates…** from the command palette (automatic checks remain opt-in and verify prehashed Ed25519 minisign signatures over HTTPS, with automatic rollback via `install.py --rollback`; see [Updates and security](https://gitturtle.com/docs/updates/)).
+
+### Prepare runtime packages (for .tar.gz or source builds)
+
+The `.deb` package declares these runtime dependencies automatically. If you install the `.tar.gz` bundle or build from source on a minimal Ubuntu 24.04 GNOME desktop, make sure these packages and your GPU driver are installed (use the matching portal backend on other desktops):
+
+**Ubuntu / Pop!_OS runtime packages**
+
+```
+sudo apt-get update
+sudo apt-get install -y --no-install-recommends \
+  git openssh-client ca-certificates curl python3 desktop-file-utils xdg-utils \
+  libxcb1 libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libwayland-cursor0 \
+  libwayland-egl1 libfontconfig1 fontconfig fonts-dejavu-core \
+  libvulkan1 mesa-vulkan-drivers libegl1 libgl1 libgl1-mesa-dri \
+  xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk
+```
+
+### Build from source: install build dependencies
+
+**Source build dependencies**
+
+```
+sudo apt-get install -y --no-install-recommends \
+  build-essential clang cmake pkg-config curl \
+  libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev \
+  libssl-dev libzstd-dev libvulkan-dev python3-pil
+```
+
+Install [Rust through rustup](https://rustup.rs/) if needed. The checkout selects Rust 1.100.0.
+
+### Clone, package and install from source
+
+**Clone, package & install locally**
+
+```
+git clone https://github.com/FernandoX7/GitTurtle.git
+cd GitTurtle
+rustup show active-toolchain
+./scripts/package-linux.sh
+python3 dist/gitturtle-linux-$(uname -m)/install.py
+```
+
+Run the installer as your regular user. It verifies the bundle and installs the executable under `~/.local/bin` with a desktop launcher.
+
+### Launch and verify
+
+**Launch & verify installation**
+
+```
+gitturtle --build-info
+gtk-launch com.gitturtle.GitTurtle
+```
+
+For user-local `.tar.gz` or source installs where `~/.local/bin` is not yet on `PATH`, run `"$HOME/.local/bin/gitturtle" --build-info`. You can also launch **GitTurtle** from the applications menu. If the folder picker does not open, follow [Linux troubleshooting](https://gitturtle.com/support/#linux). See [desktop coverage](https://gitturtle.com/releases/#coverage) or [installation for other platforms](https://gitturtle.com/install/).
+
+---
+
+## How fast is GitTurtle?
+
+URL: https://gitturtle.com/performance/
+
+Measured release-build benchmarks on Apple Silicon macOS and Linux: 115 ms warm launch, 21 ms commit files, 5 ms diff, and monorepo pipelines.
+
+### 115 ms to the first window
+
+On an Apple M2 Pro running Omarchy Linux and Hyprland on Wayland, the median of nine warm launches was **115 ms**. The timer started when the executable ran and stopped when the compositor mapped its window. The fastest launch took 103 ms and the slowest took 135 ms.
+
+The October 27, 2026 Linux interface-font check alternated two release builds against the same demo repository. Each launch started with fresh app settings and a warm system cache. A cold launch, or time to load every part of a repository, measures a different operation.
+
+### From a commit to a diff
+
+| Operation | Median | 95th percentile |
+| --- | --- | --- |
+| Select commit → changed files ready | 21.2 | 45.2 |
+| Open text file → history diff ready | 4.9 | 7.4 |
+
+Native history interactions, in milliseconds
+
+The September 8, 2026 run used a release app at commit `f68bd20` on an Apple M4 Max with 128 GiB RAM and macOS 26.6.2. The fixture had 653 commits. Each row covers twenty deliberate selections, ten steps down and ten back. Revisiting a file could reuse its cached preview.
+
+Timing started in the input handler and finished when the prepared result reached the app. Input delivery, display presentation and completed GPU work fall outside this interval. The median is the middle of the samples. The 95th percentile gives a sense of the slower selections.
+
+### Paging and scrolling long histories
+
+- **0.525 ms per subsequent page.** In a 120,000-commit linear history, a warm backend benchmark loaded each further 500-commit page in a median of 0.525 ms, with a 95th percentile of 0.568 ms. The first 500 took 429 ms. This September 10 run on an M4 Max visited 100,000 commits per pass and excluded drawing the rows.
+
+- **8.15 ms of UI-thread CPU per wheel notch.** In a 1,480 × 800 History window on an M2 Pro running Omarchy, the October 27 release build `0aca11e` scrolled a 3,000-commit fixture backed by memory. Across six launches, the 95th percentile was 13.17 ms. This measures CPU work for a scroll step. It is a different quantity from a frame’s time on screen.
+
+### Core Git and monorepo pipelines (November 2026)
+
+In November 2026, two same-session alternating `--release` benchmark rounds on an Apple M2 Pro running Omarchy Linux (pinned to P-cores 4–11) measured backend and preview-pipeline improvements across a 500-commit repository, a 12,000-file repository, a 4,000-commit search fixture and a 16 MiB PDF helper transfer.
+
+| Operation | Before | After | Delta |
+| --- | --- | --- | --- |
+| Operation-state detection (zero Git spawns) | 0.77 | 0.02 | −97.9% |
+| 20 Markdown image assets (pipelined `cat-file`) | 33.24 | 2.93 | −91.2% |
+| List 4 remotes with `insteadOf` (single spawn) | 6.51 | 0.77 | −88.1% |
+| Quick Open, 5 queries across 12,000 tracked files | 15.45 | 4.62 | −70.1% |
+| Linux confined PDF helper transfer (16 MiB, `memfd_create`) | 13.70 | 4.96 | −63.8% |
+| History search, 3 continued pages (4,000 commits) | 63.87 | 28.06 | −56.1% |
+| Local watch policy scan (500 commits / 12,000 files) | 3.43 / 9.97 | 1.54 / 6.48 | −55.1% / −35.0% |
+| Open repository metadata | 2.15 | 1.42 | −33.7% |
+| 50 paired text-diff blob reads (pipelined) | 6.78 | 4.52 | −33.4% |
+| Working status (standard repository) | 2.70 | 1.83 | −32.2% |
+| Working-file blame (420 lines) | 12.38 | 9.21 | −25.6% |
+| Partial hunk staging | 6.19 | 4.96 | −19.9% |
+
+Alternating release medians on M2 Pro P-cores, in milliseconds
+
+Alongside those measured backend latencies, GitTurtle now separates fast metadata reads from heavy preview decoding across a bounded two-lane worker, collapses giant untracked trees under a fixed probe budget (reducing a 12,000-file untracked `node_modules/` scan from 12,003 rows to 4), degrades monorepo local watching to Git metadata directories cleanly, avoids duplicating RGBA pixel buffers during image decoding, defers split-diff and Settings UI construction until needed, and draws straight commit-graph lanes as snapped quads. These backend figures exclude live compositor presentation and are recorded in full under `docs/benchmarks/` in the repository.
+
+### Current-build release check (November 24, 2026)
+
+After shrinking the release binary (`106.8 MiB` raw ELF / `32.4 MiB` packaged tarball on Linux ARM64, down 25.3% from `142.9 MiB` with all 28 Tree-sitter grammars and preview formats intact), adding Shift-click range compare and rebase drag-reorder, and hardening Linux IME and AT-SPI accessibility, clean release build `07a1492d` was measured on Apple M2 Pro P-cores (4–11) under a quiet host lock.
+
+| Operation | Median | 95th percentile | Layer |
+| --- | --- | --- | --- |
+| Next 500 commits in a 120,000-commit history (`n = 597`) | 0.535 | 0.606 | Core Git |
+| Changed-file selection across a 120,000-commit history (`n = 40`) | 0.796 | 1.321 | Core Git |
+| History stream cancellation, including kill and reap (`n = 20`) | 2.200 | 2.229 | Core Git |
+| Passive working status / staged preview (demo repo, `n = 20`) | 1.785 / 0.669 | 1.940 / 0.872 | Core Git |
+| Worker open snapshot (200 commits / 20 files, `n = 60`) | 4.869 | 5.386 | Worker |
+| Working read / explicit file stage (300 files / 30 modified, `n = 60`) | 6.543 / 2.575 | 7.870 / 3.341 | Worker / Core Git |
+| Unified / split intraline diff prep (20,000 lines, `n = 40`) | 1.496 / 2.421 | 1.517 / 2.564 | App CPU |
+| Selective filter over 50,000 cached History / Working paths (`n = 40`) | 0.728 / 0.585 | 0.746 / 0.642 | App CPU |
+| Quiet refresh landing (5,000 commits / 3,001 branches, `n = 40`) | 1.263 | 2.219 | Headless GPUI (0 redraws) |
+| Unified / split diff scroll step (2,400 changed lines, 13 pt, `n = 60`) | 0.799 / 1.531 | 0.827 / 1.574 | Headless GPUI (layout + paint) |
+| PR review file selection (7.95 MiB / 16,001 rows, `n = 60`) | 0.216 | 0.259 | UI handler only |
+
+Current-build release medians at `07a1492d` (M2 Pro P-cores, Linux ARM64), in milliseconds
+
+With no screen reader active, accessible text-run hooks (without D-Bus or paint) measured a pooled median of **0.083 µs** across 6,600 samples spanning fixtures up to 5 MB / 100,000 lines (0.083–0.084 µs per-series median, 4.750 µs max); with a screen reader active, cached redraws took 0.71 µs for an input, 7.21 µs for a 2 KB text area and 1.252 ms for a 5 MB (100,000-line) editor. Headless GPUI rows run on GPUI’s test platform and exclude font shaping, GPU execution and compositor presentation; live compositor launch and scroll figures remain anchored to their dated records above.
+
+### Measurement records
+
+Read the summaries or download the raw samples for both the current-build refresh and the original GUI and pagination measurements. Each CSV contains the recorded values in collection order.
+
+- [November 24 current-build release summary (text)](https://gitturtle.com/performance/records/pre10-release-summary.txt) records the `07a1492d` binary footprint, core Git, worker, app CPU and headless GPUI timings on M2 Pro P-cores.
+
+- [November 24 500-commit page timings (CSV)](https://gitturtle.com/performance/records/pre10-linear-history-pages.csv) gives all 600 incremental page reads from the `07a1492d` 120,000-commit linear-history run.
+
+- [Warm-launch timing summary (text)](https://gitturtle.com/performance/records/warm-launch.txt) includes the base and candidate medians and ranges from the October 27 interface-font check.
+
+- [Commit selection and text-diff timings (CSV)](https://gitturtle.com/performance/records/history-and-diff.csv) pairs the two September 8 navigation sequences by selection number, with 20 elapsed times for each operation.
+
+- [September 10 500-commit page timings (CSV)](https://gitturtle.com/performance/records/linear-history-pages.csv) gives all 600 incremental page reads from the original M4 Max linear-history benchmark. Filter out offset zero to reproduce the subsequent-page result.
+
+- [UI-thread CPU time per wheel notch (CSV)](https://gitturtle.com/performance/records/history-scroll.csv) gives all 720 measured notches from the six wide-window launches of `0aca11e` in the October 27 quiet-host run.
+
+---
+
+## Releases and platform status
+
+URL: https://gitturtle.com/releases/
+
+Published GitTurtle 0.1.5 macOS and Linux release channels, SHA-256 checksums, signed update feeds, and exercised desktop platform coverage.
+
+### Distribution & update channels
+
+Compare published `v0.1.5` packages, signatures, and [in-app update behavior](https://gitturtle.com/docs/updates/) across macOS and Linux.
+
+| Channel | Target & architecture | Verification | Update behavior |
+| --- | --- | --- | --- |
+| macOS Homebrew Cask | Apple Silicon (`arm64`, macOS 12+) | Developer ID, dual notarization, `.dmg` SHA-256 | Sparkle EdDSA updates (`auto_updates true`) or `brew upgrade` |
+| macOS Direct (`.dmg` / `.zip`) | Apple Silicon (`arm64`, macOS 12+) | Developer ID, dual notarization, `SHA256SUMS`, SLSA | Opt-in Sparkle `2.10.1` EdDSA appcast & deltas (`v0.1.6+`) |
+| Linux APT Repository | `amd64` & `arm64` (`glibc 2.39+`) | OpenPGP `InRelease` (`8F5DB561…C72681E`) | Notify-only; upgrade via `sudo apt update && sudo apt upgrade` |
+| Linux Standalone (`.deb`) | `amd64` & `arm64` (`glibc 2.39+`) | `SHA256SUMS`, CycloneDX 1.5 SBOM, SLSA | Notify-only; install a newer `.deb` or add the APT source |
+| Linux User-local (`.tar.gz`) | `x86_64` & `aarch64` (`glibc 2.39+`) | Prehashed Ed25519 `.minisig`, `SHA256SUMS`, SLSA | Opt-in minisign-verified atomic swap & rollback (`linux.json`) |
+| Arch AUR & Flathub *(prepared in-repo)* | Arch `x86_64` / `aarch64`; Flatpak `26.08` | Upstream recipe packaging (store listings pending) | Notify-only; defers to `paru` / `yay` or `flatpak update` |
+
+Distribution and update channels for GitTurtle v0.1.5 (build 6)
+
+### Available today
+
+**GitTurtle 0.1.5** (build 6, commit `3e5c0be49198`) is publicly available on [GitHub Releases](https://github.com/FernandoX7/GitTurtle/releases/tag/v0.1.5) for both **Apple Silicon macOS 12+** and **Linux (x86-64 and AArch64)**. macOS installs ship via the official [Homebrew Cask tap](https://github.com/FernandoX7/homebrew-tap) (`brew install --cask fernandox7/tap/gitturtle`) and as a Developer ID–signed, dual-notarized, stapled `.dmg` and `.zip` with signed Sparkle in-app updates. Linux installs ship via the OpenPGP-signed APT repository (`https://gitturtle.com/apt/` for `amd64` and `arm64`), standalone Debian/Ubuntu `.deb` packages, and minisign-signed `.tar.gz` user-local archives with signed in-app updates (`linux.json` + `linux.json.minisig`). Every release artifact is covered by [`SHA256SUMS`](https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.5/SHA256SUMS), a CycloneDX 1.5 SBOM, and Sigstore SLSA v1 build provenance. Separate AUR and Flathub store submissions follow next. See [Updates and security](https://gitturtle.com/docs/updates/) for transport allowlists, consent rules, and rollback protection.
+
+[**macOS 0.1.5 installer (.dmg)** — Apple Silicon · Developer ID signed & notarized](https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.5/GitTurtle-0.1.5-aarch64-apple-darwin-3e5c0be49198-notarized.dmg) [**Linux 0.1.5 package (.deb · amd64)** — Ubuntu 24.04+ / Pop!_OS / Debian · x86-64](https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.5/GitTurtle-0.1.5-3e5c0be49198-linux-amd64.deb) [**Linux 0.1.5 archive (.tar.gz · x86-64)** — Signed user-local bundle with in-app updates](https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.5/GitTurtle-0.1.5-3e5c0be49198-linux-x86_64-release.tar.gz) [**All architectures & guides** — arm64 .deb, aarch64 .tar.gz, Homebrew & verification](https://gitturtle.com/install/)
+
+### Desktop coverage
+
+Coverage below reflects the project’s December 2026 validation records.
+
+- **Apple Silicon macOS.** Public release `v0.1.5` (build 6) is built on macOS 26 CI, Developer ID signed and dual-notarized by Apple (`CloakShell LLC`, `MPVXFK9R85`), EdDSA-signed in `appcast.xml`, and verified for live GitHub Release checksums and SLSA provenance. Physical macOS desktop checks (December 2, December 7, and December 9 on `v0.1.4`) covered native AppKit menus, Dock/URL handoff, PDFKit, Quick Look, Metal 3D comparison, custom themes, quarantined Gatekeeper launch, Homebrew Cask installation, and end-to-end Sparkle in-app updates (including delta updates, key rotation, and active write-drain). Live VoiceOver speech synthesis and clean-Mac offline first-launch checks remain separate owner checks.
+
+- **Pop!_OS 26.04 LTS (COSMIC Wayland) on x86-64.** Physical desktop QA (December 9–10) exercised hosted Ubuntu 24.04 CI builds (`glibc 2.39` forward-compatible on `glibc 2.43`), local release builds, direct `.deb` installation and clean `apt purge`, hybrid Intel/NVIDIA Vulkan and OpenGL fallback, fractional scaling (125%/150%/200%), live COSMIC accent/dark-light/high-contrast portal signals, FileChooser and OpenURI portals, Secret Service keyring, confined seccomp PDF/AVIF/JPEG 2000/3D helpers, full Linux minisign in-app auto-updater rehearsal (atomic swap, 4 s write-drain, install-on-quit, key rotation, rollback, and package-manager deference), and offline Flatpak 26.08 source-build runtime checks.
+
+- **Omarchy on x86-64 and AArch64.** On an AMD x86-64 laptop running Omarchy 4.5, the CI-built archive ran across 23 stock themes, the desktop font, tiled and floating windows, scale 2 (and fractional 1.25/1.5 on Omarchy 4.0), copy/paste, and the folder picker. On an Apple M2 Pro running Omarchy 4.5 (AArch64), local release builds and CI-built archives exercised history, collapsible search filters, range compare, staging, commits, drag-reorder rebase, custom themes, image/PDF/Markdown/3D previews, AT-SPI tree audits, Wayland text-input events, and pull-request review panels. Live Orca speech synthesis and multi-character CJK IME sessions remain pending.
+
+- **Ubuntu 24.04 on x86-64 and AArch64.** Clean native CI builds, full workspace test suites, `.deb` structural verification, and user-local installation checks pass on every product change. A full physical Ubuntu 24.04 GNOME desktop pass remains pending.
+
+### Release packages and local builds
+
+Official macOS releases provide a notarized drag-to-Applications `.dmg`, a Homebrew Cask (`brew install --cask fernandox7/tap/gitturtle`, configured with `auto_updates true`), and a `.zip` archive signed for Sparkle EdDSA updates, with complete third-party license notices bundled inside each archive. Local macOS source builds via `./scripts/package-macos.sh` use an ad-hoc signature without notarization.
+
+Official Linux releases provide native `x86_64` and `aarch64` `.tar.gz` bundles (with detached prehashed Ed25519 `.minisig` signatures, `install.py`, checksums, and complete third-party license notices), native `amd64` and `arm64` `.deb` packages, and the signed static APT repository at `https://gitturtle.com/apt/`. AV1 image previews load `libdav1d.so.7` dynamically inside a confined helper when installed. Arch AUR (`gitturtle-bin`) and Flathub offline source-build recipes are prepared in-repo for separate publication. To identify any build you already have, open **About GitTurtle** or run the executable with `--build-info`.
+
+---
+
+## Help and troubleshooting
+
+URL: https://gitturtle.com/support/
+
+Troubleshoot Linux setup and updater state recovery, verify release signatures, copy safe diagnostics, or report a security issue privately.
+
+### Start with the task
+
+- [Install GitTurtle](https://gitturtle.com/install/) on macOS, Arch, Omarchy or Ubuntu and verify the build.
+
+- [Review updates and security](https://gitturtle.com/docs/updates/) for signed auto-updates, write draining, and package-manager deference.
+
+- [Open a repository](https://gitturtle.com/docs/first-repository/) and follow a commit into a file comparison.
+
+- [Review worktrees and recovery options](https://gitturtle.com/docs/worktrees-and-recovery/) if something unexpected happened in Git.
+
+- [Check platform coverage](https://gitturtle.com/releases/#coverage) for your operating system and architecture.
+
+### Updates & recovery
+
+- **Corrupt `updater-state.json` pauses automatic updates.**
+
+  GitTurtle stores monotonic anti-rollback state in `updater-state.json` separately from `settings.json`. If the file becomes malformed, GitTurtle preserves the file intact on disk, refuses to silently reset `highest_seen_build` to `0`, and pauses automatic background checks and self-updates fail-closed. Open **Settings → Updates** to inspect the displayed `File: <path>`, repair the JSON manually, or choose **Reset Updater State** to reinitialize it explicitly.
+
+- **Linux shows an update command instead of an Install & Restart button.**
+
+  Package-managed installs (Ubuntu, Pop!_OS, and Debian APT or `.deb` packages, Arch `pacman`/AUR, Flatpak, Snap, Nix, and read-only system paths) remain **notify-only** so GitTurtle never modifies system files or invokes `sudo`, `pkexec`, or `doas`. Run the displayed upgrade command (such as `sudo apt update && sudo apt upgrade`). Only user-local `.tar.gz` installs at `~/.local/bin/gitturtle` perform minisign-verified in-app self-updates.
+
+- **APT reports a signature or keyring error on Ubuntu, Pop!_OS, or Debian.**
+
+  Verify that `/etc/apt/sources.list.d/gitturtle.sources` references `/etc/apt/keyrings/gitturtle-archive-keyring.asc`, then confirm the keyring’s SHA-256 (`b2a18996a7eb675bf7ed037dd1505031df9e83c331a2777ddb4244e71f2c6ed5`) and OpenPGP primary fingerprint (`8F5DB561E91B75E63D6A1A092433FBEB2C72681E`, signing subkey `6485105630EFEE72625C463AACD60ECD4358AA77`):
+
+**Verify APT keyring checksum & OpenPGP fingerprint**
+
+```
+echo "b2a18996a7eb675bf7ed037dd1505031df9e83c331a2777ddb4244e71f2c6ed5  /etc/apt/keyrings/gitturtle-archive-keyring.asc" | sha256sum -c -
+gpg --show-keys --with-fingerprint /etc/apt/keyrings/gitturtle-archive-keyring.asc
+```
+
+- **macOS Sparkle or Homebrew Cask update behavior looks unexpected.**
+
+  The official Homebrew Cask declares `auto_updates true` so Sparkle’s EdDSA in-app updates cooperate cleanly with `brew upgrade`. If you launched **GitTurtle.app** directly from a mounted `.dmg` or another read-only/translocated volume, drag it into `/Applications` before updating.
+
+- **Both system `gitturtle` and `~/.local/bin/gitturtle` are installed on Linux.**
+
+  Check which executable resolves first on your `PATH` and inspect its compiled identity so you know whether you are launching the APT/`.deb` package (`/usr/bin/gitturtle`) or the user-local binary (`~/.local/bin/gitturtle`):
+
+**Identify active gitturtle binary on Linux**
+
+```
+command -v gitturtle
+gitturtle --build-info
+"$HOME/.local/bin/gitturtle" --build-info
+```
+
+### Linux setup problems
+
+- **The executable reports a missing library.**
+
+  Install the runtime packages in the [Ubuntu](https://gitturtle.com/install/ubuntu/) or [Arch and Omarchy](https://gitturtle.com/install/arch-omarchy/) guide, including a working Vulkan driver for your GPU as well as the Vulkan loader. AV1 image previews optionally load `libdav1d.so.7` at runtime and are not required to start GitTurtle.
+
+- **The folder picker fails.**
+
+  The picker needs the session D-Bus service `xdg-desktop-portal` and a FileChooser backend for your desktop. Install the matching backend and log out and back in if the old service is still running. You can open a repository directly with `~/.local/bin/gitturtle /absolute/path/to/repository`.
+
+- **A user-local update needs to be rolled back.**
+
+  Let active Git work finish and quit the app. If the installer saved a previous user-local installation under `~/.local/bin/gitturtle`, the command below restores it and preserves preferences and drafts.
+
+**Roll back a user-local Linux install**
+
+```
+python3 "${XDG_DATA_HOME:-$HOME/.local/share}/gitturtle/install.py" --rollback
+```
+
+### Report a bug or request a feature
+
+Open **About GitTurtle** from the app menu or command palette and select **Copy bug diagnostics**. It records build, display and appearance information. Add your OS version, what you were trying to do, the expected result, what happened, and a short series of steps someone can repeat. A small disposable repository works well for examples.
+
+Open the [GitTurtle repository](https://github.com/FernandoX7/GitTurtle) and choose **Issues**. Search existing reports, then select **New issue** and the bug or feature-request form. For a usage question, explain which guide and step you tried. Remove credentials, private repository paths and private source from anything you share.
+
+### Report a security issue privately
+
+In the repository’s **Security → Advisories** area, choose **Report a vulnerability**. Include the affected commit, OS, impact and a sanitized example. Use private reporting for security details. Security fixes target the latest source on `main`.
+
+---
+
+## License and credits
+
+URL: https://gitturtle.com/legal/
+
+Read GitTurtle’s MIT license and find bundled third-party, Sparkle.framework, artwork, theme, and font notices across macOS and Linux builds.
+
+### GitTurtle’s license
+
+GitTurtle-owned source and documentation use the MIT License. It permits use, modification and distribution with the copyright and permission notice preserved. Read the [complete MIT License](https://gitturtle.com/legal/notices/gitturtle-license.txt), including its warranty terms.
+
+### Third-party components
+
+Upstream libraries, fonts, palette adaptations and test fixtures retain their own licenses. The [project’s third-party notices](https://gitturtle.com/legal/notices/third-party-notices.txt) identify the components, their terms and their source records. Paths in that document refer to the source checkout.
+
+Apple Silicon macOS builds bundle `Sparkle.framework` (Sparkle 2.10.1) for signed in-app updates; the bundled third-party notices include Sparkle’s MIT core license along with its BSD-2-Clause (`bsdiff 4.3`, `SUSignatureVerifier.m`), MIT (`sais-lite`), and Zlib (`orlp/ed25519`) component notices. Linux packages do not bundle Sparkle.
+
+The [artwork, theme and font notices](https://gitturtle.com/legal/notices/artwork-themes-fonts.txt) include the original terms for Lucide and Feather icons, the adapted color palettes, DejaVu Sans Mono and IBM Plex Sans. GitTurtle’s turtle mark and control artwork are project assets. The website uses Manrope under the [SIL Open Font License](https://gitturtle.com/fonts/OFL.txt).
+
+### Notices in your build
+
+The packager collects the dependency inventory for the target and lockfile used to build the app. It preserves license texts, patch notices and the required source archives. On macOS, look inside `GitTurtle.app/Contents/Resources/licenses`. On Linux user-local `.tar.gz` installs, look in `$XDG_DATA_HOME/gitturtle/licenses`, normally `~/.local/share/gitturtle/licenses`. On Debian, Ubuntu, and Pop!_OS `.deb` or APT installs, look in `/usr/share/doc/gitturtle/licenses` and `/usr/share/doc/gitturtle/copyright`.
+
+Use the notices supplied with the exact package you’re redistributing. Local development packages can include a `REVIEW_REQUIRED.md` file identifying outstanding notices. The distribution packager requires its notice check to pass.
