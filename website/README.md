@@ -91,8 +91,8 @@ The owner approved publication on September 14, 2026. Cloudflare Pages hosts the
 | Initial deployed source | `0db617969b94c565ec1f89d94a03055e705c1efb`, exact `website/public/` bytes |
 | Production branch label | `main` |
 | Upload tool | Wrangler `4.131.2` |
-| Current production deployment | `daa6f1a0-369e-42e5-a832-56e019b5be27` (December 11, 2026, `https://daa6f1a0.gitturtle.pages.dev`) |
-| Current deployed source | `38b4ef7bc63cfe1afda4d3b98f04ad0d2c2e3b34` |
+| Current production deployment | `ff066636-32d3-4b89-b2b8-a7250f408ce1` (December 11, 2026, `https://ff066636.gitturtle.pages.dev`) |
+| Current deployed source | `b34ec843da262e7bae501ee631007c32f3cd0fef` |
 
 Publication created the Pages project and custom-domain binding, then added one proxied CNAME: `gitturtle.com` → `gitturtle.pages.dev`, automatic TTL. Cloudflare reports the domain, verification and certificate validation active. Both public DNS resolvers checked resolve the apex; domain TLS and file-byte checks passed against those resolved addresses. DNS propagation temporarily limited local browser verification, so browser checks used the working Pages hostname.
 
