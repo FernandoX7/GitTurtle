@@ -212,6 +212,95 @@
       ]
     }
   ],
+  "published_release_sync": {
+    "linux_feed": "website/public/updates/linux.json",
+    "macos_appcast": "website/public/updates/macos/appcast.xml",
+    "homebrew_cask": "packaging/homebrew/gitturtle.rb",
+    "apt_packages": {
+      "amd64": "website/public/apt/dists/stable/main/binary-amd64/Packages",
+      "arm64": "website/public/apt/dists/stable/main/binary-arm64/Packages"
+    },
+    "docs": [
+      {
+        "path": "README.md",
+        "check_release_urls": true,
+        "require_version_patterns": [
+          "Install \\*\\*`v{version}`\\*\\* on Apple Silicon macOS or Linux",
+          "Official `v{version}`",
+          "official `v{version}` public releases"
+        ]
+      },
+      {
+        "path": "docs/linux.md",
+        "check_release_urls": true,
+        "require_version_patterns": [
+          "Official \\*\\*GitTurtle `v{version}`\\*\\* Linux releases",
+          "\\(official `v{version}` releases publish OpenPGP-signed APT"
+        ]
+      },
+      {
+        "path": "docs/user-guide.md",
+        "check_release_urls": false,
+        "require_version_patterns": [
+          "- Official `v{version}` signed releases ship for Apple Silicon macOS"
+        ]
+      },
+      {
+        "path": "website/public/index.html",
+        "check_release_urls": true,
+        "require_version_patterns": [
+          "\"softwareVersion\": \"{version}\"",
+          "<p class=\"hero-meta\">v{version} ·",
+          "Download the signed v{version} release for Apple Silicon macOS"
+        ]
+      },
+      {
+        "path": "website/guides/reference/install.html",
+        "check_release_urls": true,
+        "require_version_patterns": [
+          "<!-- description: Install GitTurtle {version} on ",
+          "GitTurtle <strong>v{version}</strong> \\(build {build}, commit <code>{commit12}</code>\\)"
+        ]
+      },
+      {
+        "path": "website/guides/reference/install/macos.html",
+        "check_release_urls": true,
+        "require_version_patterns": [
+          "<!-- description: Install GitTurtle {version} on ",
+          "GitTurtle {version} \\(build {build}\\)",
+          "expected <code>\\.dmg</code> digest: <code>{dmg_sha256}</code>"
+        ]
+      },
+      {
+        "path": "website/guides/reference/install/ubuntu.html",
+        "check_release_urls": true,
+        "require_version_patterns": [
+          "<!-- description: Install GitTurtle {version} on ",
+          "GitTurtle {version} \\(build {build}\\) ships as direct Debian/Ubuntu",
+          "expected <code>amd64</code>: <code>{deb_amd64_sha256}</code>; <code>arm64</code>: <code>{deb_arm64_sha256}</code>",
+          "expected <code>x86_64</code>: <code>{tar_x86_64_sha256}</code>; <code>aarch64</code>: <code>{tar_aarch64_sha256}</code>"
+        ]
+      },
+      {
+        "path": "website/guides/reference/install/arch-omarchy.html",
+        "check_release_urls": true,
+        "require_version_patterns": [
+          "<!-- description: Install GitTurtle {version} on ",
+          "GitTurtle {version} \\(build {build}\\) ships as minisign-signed",
+          "expected <code>x86_64</code>: <code>{tar_x86_64_sha256}</code>; <code>aarch64</code>: <code>{tar_aarch64_sha256}</code>"
+        ]
+      },
+      {
+        "path": "website/guides/reference/releases.html",
+        "check_release_urls": true,
+        "require_version_patterns": [
+          "<!-- description: Published GitTurtle {version} macOS and Linux",
+          "<strong>GitTurtle {version}</strong> \\(build {build}, commit <code>{commit12}</code>\\)",
+          "Public release <code>v{version}</code> \\(build {build}\\) is built on macOS 26 CI"
+        ]
+      }
+    ]
+  },
   "workflows_listed_in": [
     "CONTRIBUTING.md"
   ],
@@ -309,6 +398,16 @@
         "docs/releases.md",
         "docs/public-launch.md",
         "CONTRIBUTING.md"
+      ]
+    },
+    {
+      "code_prefixes": ["website/public/updates/", "website/public/apt/", "packaging/homebrew/gitturtle.rb"],
+      "docs": [
+        "README.md",
+        "docs/linux.md",
+        "docs/user-guide.md",
+        "website/public/index.html",
+        "website/guides/reference/"
       ]
     },
     {

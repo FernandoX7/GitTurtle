@@ -237,6 +237,17 @@ or authorizes publication.
    Silicon macOS before pushing the tap update ([Homebrew cask guide](../packaging/homebrew/README.md),
    which also records eligibility thresholds for future submission to official
    `homebrew/homebrew-cask`).
+9. **Sync README, docs, and website download links (enforced in CI):** In the
+   same post-release commit that publishes `website/public/updates/` and
+   `website/public/apt/`, run
+   [`scripts/release/sync-release-docs.py`](../scripts/release/sync-release-docs.py)
+   against the verified local `release-manifest.json` (and optional `SHA256SUMS`)
+   to update `README.md`, `docs/linux.md`, `docs/user-guide.md`,
+   `website/public/index.html`, and `website/guides/reference/` atomically and
+   rebuild `website/public/` via `website/build_guides.py`. Verify with
+   `python3 scripts/check-docs-sync.py` (which cross-checks `linux.json`,
+   `appcast.xml`, Homebrew cask, APT `Packages`, and all user-facing download
+   links/digests and fails closed on any drift).
 
 A rehearsal is useful evidence, not authorization to publish a later arbitrary
 version. The context digest deliberately excludes workflow run IDs so the same
@@ -356,12 +367,13 @@ release record outside transient run storage before relying on it.
 ### Source validation for assembly and publication
 
 ```sh
-python3 -m py_compile scripts/release/identity.py scripts/release/github.py scripts/release/workflow.py scripts/release/build-dmg.py scripts/release/render-dmg-background.py scripts/release/update-homebrew-cask.py scripts/release/update-aur-package.py scripts/release/apt_repo.py scripts/release/macos_deltas.py
+python3 -m py_compile scripts/release/identity.py scripts/release/github.py scripts/release/workflow.py scripts/release/build-dmg.py scripts/release/render-dmg-background.py scripts/release/update-homebrew-cask.py scripts/release/update-aur-package.py scripts/release/sync-release-docs.py scripts/release/apt_repo.py scripts/release/macos_deltas.py
 python3 scripts/release/workflow.py --help
 python3 scripts/release/apt_repo.py --help
 python3 scripts/release/macos_deltas.py --help
 python3 scripts/release/update-homebrew-cask.py --help
 python3 scripts/release/update-aur-package.py --help
+python3 scripts/release/sync-release-docs.py --help
 python3 -m unittest discover -s scripts/ci/tests -p 'test_release*.py'
 python3 -m unittest scripts/ci/tests/test_build_dmg.py scripts/ci/tests/test_sign_macos.py scripts/ci/tests/test_package_macos.py scripts/ci/tests/test_package_deb.py scripts/ci/tests/test_aur_package.py scripts/ci/tests/test_apt_repo.py scripts/ci/tests/test_macos_deltas.py
 actionlint -shellcheck='' -pyflakes='' .github/workflows/release.yml

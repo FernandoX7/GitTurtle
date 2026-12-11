@@ -195,6 +195,96 @@ class DocsSyncTests(unittest.TestCase):
         self.write("docs/ci-artifacts.md", "Tracked gap: sample-gap.\nTool v1.2.3.\n")
         self.assertEqual(docs_sync.validate(self.root), [])
 
+    def test_published_release_sync_detects_drift_and_feed_mismatch(self):
+        rev = "abcdef0123456789abcdef0123456789abcdef01"
+        c12 = rev[:12]
+        self.write(
+            "website/public/updates/linux.json",
+            json.dumps({
+                "version": "0.1.6",
+                "build": 7,
+                "source_revision": rev,
+                "targets": {
+                    "x86_64-unknown-linux-gnu": {"sha256": "5" * 64},
+                    "aarch64-unknown-linux-gnu": {"sha256": "6" * 64},
+                },
+            }),
+        )
+        self.write(
+            "website/public/updates/macos/appcast.xml",
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">\n'
+            '  <channel><item>'
+            '<sparkle:shortVersionString>0.1.6</sparkle:shortVersionString>'
+            '<sparkle:version>7</sparkle:version>'
+            f'<enclosure url="https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.6/GitTurtle-0.1.6-aarch64-apple-darwin-{c12}-notarized.zip" />'
+            '</item></channel></rss>\n',
+        )
+        self.write(
+            "packaging/homebrew/gitturtle.rb",
+            f'cask "gitturtle" do\n  version "0.1.6,{c12}"\n  sha256 "{"1" * 64}"\nend\n',
+        )
+        # Multi-stanza APT Packages (retaining older 0.1.5 beside current 0.1.6).
+        self.write(
+            "website/public/apt/dists/stable/main/binary-amd64/Packages",
+            "Package: gitturtle\nVersion: 0.1.5\nArchitecture: amd64\n"
+            "Filename: pool/main/g/gitturtle/GitTurtle-0.1.5-3e5c0be49198-linux-amd64.deb\n"
+            f"SHA256: {'a' * 64}\n\n"
+            "Package: gitturtle\nVersion: 0.1.6\nArchitecture: amd64\n"
+            f"Filename: pool/main/g/gitturtle/GitTurtle-0.1.6-{c12}-linux-amd64.deb\n"
+            f"SHA256: {'3' * 64}\n",
+        )
+        self.write(
+            "website/public/apt/dists/stable/main/binary-arm64/Packages",
+            "Package: gitturtle\nVersion: 0.1.6\nArchitecture: arm64\n"
+            f"Filename: pool/main/g/gitturtle/GitTurtle-0.1.6-{c12}-linux-arm64.deb\n"
+            f"SHA256: {'4' * 64}\n",
+        )
+        self.write(
+            "README.md",
+            "Selects Rust **1.100.0**. Minimum Rust 1.100. Twenty built-in themes and up to 32 custom themes, 64 MiB max.\n"
+            f"Install **`v0.1.6`** https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.6/GitTurtle-0.1.6-{c12}-linux-amd64.deb\n"
+            f"digests: {'1' * 64} {'3' * 64} {'4' * 64} {'5' * 64} {'6' * 64}\n",
+        )
+        manifest = json.loads((self.root / "docs/doc-manifest.json").read_text(encoding="utf-8"))
+        manifest["published_release_sync"] = {
+            "linux_feed": "website/public/updates/linux.json",
+            "macos_appcast": "website/public/updates/macos/appcast.xml",
+            "homebrew_cask": "packaging/homebrew/gitturtle.rb",
+            "apt_packages": {
+                "amd64": "website/public/apt/dists/stable/main/binary-amd64/Packages",
+                "arm64": "website/public/apt/dists/stable/main/binary-arm64/Packages",
+            },
+            "docs": [
+                {
+                    "path": "README.md",
+                    "check_release_urls": True,
+                    "require_version_patterns": [
+                        r"Install \*\*`v{version}`\*\*",
+                        r"{dmg_sha256} {deb_amd64_sha256} {deb_arm64_sha256} {tar_x86_64_sha256} {tar_aarch64_sha256}",
+                    ],
+                }
+            ],
+        }
+        self.write("docs/doc-manifest.json", json.dumps(manifest))
+        self.assertEqual(docs_sync.validate(self.root), [])
+
+        # Stale README release URL & commit12 must fail closed.
+        self.write(
+            "README.md",
+            "Selects Rust **1.100.0**. Minimum Rust 1.100. Twenty built-in themes and up to 32 custom themes, 64 MiB max.\n"
+            "Install **`v0.1.5`** https://github.com/FernandoX7/GitTurtle/releases/download/v0.1.5/GitTurtle-0.1.5-3e5c0be49198-linux-amd64.deb\n"
+            f"digests: {'1' * 64} {'3' * 64} {'4' * 64} {'5' * 64} {'6' * 64}\n",
+        )
+        msg = self.messages()
+        self.assertIn("stale GitHub Release URL version(s) 0.1.5", msg)
+        self.assertIn("stale release asset identity 0.1.5-3e5c0be49198", msg)
+        self.assertIn("published release metadata out of sync for v0.1.6", msg)
+
+        # Appcast DTD injection must be refused.
+        self.write("website/public/updates/macos/appcast.xml", "<!DOCTYPE rss><rss/>")
+        self.assertIn("refusing DTD/ENTITY in macOS appcast", self.messages())
+
 
 if __name__ == "__main__":
     unittest.main()

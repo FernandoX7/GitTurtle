@@ -8,6 +8,8 @@ Reads `docs/doc-manifest.json` using only the Python standard library and checks
 - Rust source constants (themes, tabs, history window) against user-facing docs
 - GitHub Actions workflow filenames listed in contributor documentation (bidirectional)
 - `include_str!(...)` paths in Rust sources
+- Published release metadata (`website/public/updates/linux.json`, `appcast.xml`,
+  Homebrew cask, APT `Packages`) against README, docs, and website install/release pages
 - Rendered website guides & legal notices (`website/build_guides.py --check`)
 
 With `--changed-since <ref>`, prints an advisory map of documentation surfaces
@@ -25,6 +27,7 @@ import re
 import subprocess
 import sys
 import tomllib
+import xml.etree.ElementTree as ET
 
 _UNITS = (
     "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
@@ -37,6 +40,19 @@ RUST_VERSION_RE = re.compile(r"\bRust\s+(?:\*{1,2}|`)?(\d+\.\d+\.\d+)(?:\*{1,2}|
 RUST_MSRV_RE = re.compile(r"\bRust\s+(?:\*{1,2}|`)?(\d+\.\d+)(?!\d)(?!\.\d)(?:\*{1,2}|`)?")
 WORKFLOW_TICK_RE = re.compile(r"`([A-Za-z0-9_.-]+\.ya?ml)`")
 INCLUDE_STR_RE = re.compile(r'include_str!\s*\(\s*"([^"]+)"\s*\)')
+RELEASE_URL_VER_RE = re.compile(
+    r"https://github\.com/FernandoX7/GitTurtle/releases/(?:download|tag)/v((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))"
+)
+RELEASE_ASSET_ID_RE = re.compile(
+    r"GitTurtle-((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))-(?:aarch64-apple-darwin-)?([0-9a-f]{12})-"
+)
+SPARKLE_NS = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
+APPCAST_ENCLOSURE_RE = re.compile(
+    r"^https://github\.com/FernandoX7/GitTurtle/releases/download/v((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))/"
+    r"GitTurtle-\1-aarch64-apple-darwin-([0-9a-f]{12})-notarized\.zip$"
+)
+CASK_VERSION_RE = re.compile(r'(?m)^\s*version\s+"((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)),([0-9a-f]{12})"\s*$')
+CASK_SHA256_RE = re.compile(r'(?m)^\s*sha256\s+"([0-9a-f]{64})"\s*$')
 
 
 @dataclass(frozen=True)
@@ -441,6 +457,218 @@ def _check_known_gaps_sync(root: Path, entries: list[dict]) -> list[SyncIssue]:
     return issues
 
 
+def _parse_deb_stanzas(text: str) -> list[dict[str, str]]:
+    stanzas: list[dict[str, str]] = []
+    current: dict[str, str] = {}
+    for line in text.splitlines():
+        if not line.strip():
+            if current:
+                stanzas.append(current)
+                current = {}
+            continue
+        if line[0].isspace():
+            continue
+        if ":" in line:
+            key, value = line.split(":", 1)
+            current[key.strip()] = value.strip()
+    if current:
+        stanzas.append(current)
+    return stanzas
+
+
+def _check_published_release_sync(root: Path, spec: dict | None) -> list[SyncIssue]:
+    if not spec:
+        return []
+    issues: list[SyncIssue] = []
+
+    linux_rel = spec.get("linux_feed")
+    if not isinstance(linux_rel, str):
+        return [SyncIssue("docs/doc-manifest.json", "published_release_sync missing linux_feed")]
+    linux_path, err = _resolve_repo_file(root, linux_rel)
+    if err or linux_path is None:
+        return [SyncIssue(linux_rel, f"invalid published Linux feed ({err})")]
+    try:
+        linux_feed = json.loads(_read_text(linux_path))
+    except (OSError, ValueError) as error:
+        return [SyncIssue(linux_rel, f"cannot parse Linux update feed: {error}")]
+    if not isinstance(linux_feed, dict):
+        return [SyncIssue(linux_rel, "Linux update feed must be a JSON object")]
+
+    version = linux_feed.get("version")
+    build = linux_feed.get("build")
+    revision = linux_feed.get("source_revision")
+    targets = linux_feed.get("targets")
+    if (
+        not isinstance(version, str)
+        or not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", version)
+        or isinstance(build, bool)
+        or not isinstance(build, int)
+        or build < 1
+        or not isinstance(revision, str)
+        or not re.fullmatch(r"[0-9a-f]{40}", revision)
+        or not isinstance(targets, dict)
+    ):
+        return [SyncIssue(linux_rel, "Linux update feed missing valid version/build/source_revision/targets")]
+
+    commit12 = revision[:12]
+    tar_x64 = (targets.get("x86_64-unknown-linux-gnu") or {}).get("sha256")
+    tar_arm = (targets.get("aarch64-unknown-linux-gnu") or {}).get("sha256")
+    if not isinstance(tar_x64, str) or not re.fullmatch(r"[0-9a-f]{64}", tar_x64):
+        return [SyncIssue(linux_rel, "Linux update feed missing valid x86_64 sha256")]
+    if not isinstance(tar_arm, str) or not re.fullmatch(r"[0-9a-f]{64}", tar_arm):
+        return [SyncIssue(linux_rel, "Linux update feed missing valid aarch64 sha256")]
+
+    values: dict[str, str] = {
+        "version": version,
+        "build": str(build),
+        "commit12": commit12,
+        "tar_x86_64_sha256": tar_x64,
+        "tar_aarch64_sha256": tar_arm,
+    }
+
+    appcast_rel = spec.get("macos_appcast")
+    if isinstance(appcast_rel, str):
+        appcast_path, err = _resolve_repo_file(root, appcast_rel)
+        if err or appcast_path is None:
+            issues.append(SyncIssue(appcast_rel, f"invalid macOS appcast ({err})"))
+        else:
+            raw_xml = _read_text(appcast_path)
+            if "<!DOCTYPE" in raw_xml.upper() or "<!ENTITY" in raw_xml.upper():
+                issues.append(SyncIssue(appcast_rel, "refusing DTD/ENTITY in macOS appcast"))
+            else:
+                try:
+                    tree = ET.fromstring(raw_xml)
+                except ET.ParseError as error:
+                    issues.append(SyncIssue(appcast_rel, f"cannot parse macOS appcast XML: {error}"))
+                else:
+                    first_item = tree.find("./channel/item")
+                    if first_item is None:
+                        issues.append(SyncIssue(appcast_rel, "macOS appcast has no <item> entries"))
+                    else:
+                        mac_ver = (first_item.findtext(f"{SPARKLE_NS}shortVersionString") or "").strip()
+                        mac_build = (first_item.findtext(f"{SPARKLE_NS}version") or "").strip()
+                        enclosure = first_item.find("enclosure")
+                        enc_url = enclosure.get("url", "") if enclosure is not None else ""
+                        enc_match = APPCAST_ENCLOSURE_RE.fullmatch(enc_url)
+                        if mac_ver != version or mac_build != str(build):
+                            issues.append(
+                                SyncIssue(
+                                    appcast_rel,
+                                    f"macOS appcast top item ({mac_ver} build {mac_build}) disagrees with {linux_rel} ({version} build {build})",
+                                )
+                            )
+                        elif not enc_match or enc_match.group(1) != version or enc_match.group(2) != commit12:
+                            issues.append(
+                                SyncIssue(
+                                    appcast_rel,
+                                    f"macOS appcast enclosure URL {enc_url!r} disagrees with v{version} ({commit12})",
+                                )
+                            )
+
+    cask_rel = spec.get("homebrew_cask")
+    if isinstance(cask_rel, str):
+        cask_path, err = _resolve_repo_file(root, cask_rel)
+        if err or cask_path is None:
+            issues.append(SyncIssue(cask_rel, f"invalid Homebrew cask ({err})"))
+        else:
+            cask_text = _read_text(cask_path)
+            ver_match = CASK_VERSION_RE.search(cask_text)
+            sha_match = CASK_SHA256_RE.search(cask_text)
+            if not ver_match or not sha_match:
+                issues.append(SyncIssue(cask_rel, "Homebrew cask missing version or sha256"))
+            else:
+                if ver_match.group(1) != version or ver_match.group(2) != commit12:
+                    issues.append(
+                        SyncIssue(
+                            cask_rel,
+                            f"Homebrew cask version ({ver_match.group(1)},{ver_match.group(2)}) disagrees with v{version} ({commit12})",
+                        )
+                    )
+                values["dmg_sha256"] = sha_match.group(1)
+
+    apt_map = spec.get("apt_packages")
+    if isinstance(apt_map, dict):
+        for arch, apt_rel in sorted(apt_map.items()):
+            apt_path, err = _resolve_repo_file(root, apt_rel)
+            if err or apt_path is None:
+                issues.append(SyncIssue(apt_rel, f"invalid APT Packages file for {arch} ({err})"))
+                continue
+            stanzas = _parse_deb_stanzas(_read_text(apt_path))
+            matching = [s for s in stanzas if s.get("Version") == version and s.get("Architecture") == arch]
+            if len(matching) != 1:
+                issues.append(
+                    SyncIssue(
+                        apt_rel,
+                        f"expected 1 stanza for Version {version} ({arch}), found {len(matching)}",
+                    )
+                )
+                continue
+            stanza = matching[0]
+            expected_filename = f"pool/main/g/gitturtle/GitTurtle-{version}-{commit12}-linux-{arch}.deb"
+            if stanza.get("Filename") != expected_filename:
+                issues.append(
+                    SyncIssue(
+                        apt_rel,
+                        f"APT Filename {stanza.get('Filename')!r} != {expected_filename!r}",
+                    )
+                )
+            sha = stanza.get("SHA256", "")
+            if not re.fullmatch(r"[0-9a-f]{64}", sha):
+                issues.append(SyncIssue(apt_rel, f"APT stanza for {arch} missing valid SHA256"))
+            else:
+                values[f"deb_{arch}_sha256"] = sha
+
+    escaped_values = {key: re.escape(val) for key, val in values.items()}
+    for entry in spec.get("docs", []):
+        rel = entry["path"]
+        path, err = _resolve_repo_file(root, rel)
+        if err or path is None:
+            issues.append(SyncIssue(rel, f"invalid published-release doc ({err})"))
+            continue
+        doc_text = _read_text(path)
+        if entry.get("check_release_urls", True):
+            url_vers = sorted(set(RELEASE_URL_VER_RE.findall(doc_text)))
+            stale_urls = [ver for ver in url_vers if ver != version]
+            if stale_urls:
+                issues.append(
+                    SyncIssue(
+                        rel,
+                        f"stale GitHub Release URL version(s) {', '.join(stale_urls)} "
+                        f"(published feed is v{version}; run scripts/release/sync-release-docs.py)",
+                    )
+                )
+            asset_ids = sorted(set(RELEASE_ASSET_ID_RE.findall(doc_text)))
+            stale_assets = [f"{ver}-{c12}" for ver, c12 in asset_ids if ver != version or c12 != commit12]
+            if stale_assets:
+                issues.append(
+                    SyncIssue(
+                        rel,
+                        f"stale release asset identity {', '.join(stale_assets)} "
+                        f"(published feed is {version}-{commit12}; run scripts/release/sync-release-docs.py)",
+                    )
+                )
+        for template in entry.get("require_version_patterns", []):
+            try:
+                rendered = template.format(**escaped_values)
+            except KeyError as missing_key:
+                issues.append(
+                    SyncIssue(
+                        rel,
+                        f"cannot verify pattern {template!r}: missing published feed value {missing_key}",
+                    )
+                )
+                continue
+            if not re.search(rendered, doc_text):
+                issues.append(
+                    SyncIssue(
+                        rel,
+                        f"published release metadata out of sync for v{version} (build {build}, {commit12}): "
+                        f"missing pattern {rendered!r} (run scripts/release/sync-release-docs.py)",
+                    )
+                )
+    return issues
+
+
 def validate(root: Path, manifest_path: Path | None = None) -> list[SyncIssue]:
     root = root.resolve()
     manifest, load_issues = _load_manifest(root, manifest_path)
@@ -453,6 +681,7 @@ def validate(root: Path, manifest_path: Path | None = None) -> list[SyncIssue]:
     issues.extend(_check_lockfile_mentions(root, manifest.get("lockfile_crate_mentions", [])))
     issues.extend(_check_constants(root, manifest.get("constants", [])))
     issues.extend(_check_known_gaps_sync(root, manifest.get("known_gaps_sync", [])))
+    issues.extend(_check_published_release_sync(root, manifest.get("published_release_sync")))
     issues.extend(_check_workflows(root, manifest.get("workflows_listed_in", [])))
     issues.extend(_check_include_str(root, manifest.get("include_str_roots", [])))
     if manifest.get("check_website_guides"):
@@ -544,7 +773,7 @@ def main(argv: list[str] | None = None) -> int:
             print(issue, file=sys.stderr)
         print(f"Docs sync check failed: {len(issues)} issue(s).", file=sys.stderr)
         return 1
-    print("Docs sync check passed: toolchain, MSRV, lockfile mentions, constants, workflows, include_str! targets, and website guides.")
+    print("Docs sync check passed: toolchain, MSRV, lockfile mentions, constants, published release docs, workflows, include_str! targets, and website guides.")
     return 0
 
 
