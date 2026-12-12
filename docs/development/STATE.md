@@ -5,21 +5,23 @@
 - **Updated:** 2026-12-12
 - **Active branch / worktree:** `feat/ci-cd-overhaul` in `.local/wt/ci-cd-overhaul`
 - **CI/CD overhaul — Phase 1 of 6 completed (CI/CD Foundation):**
-  - **Cargo 1.100.0 V2 cache accounting & cache-key fixes (`.github/actions/setup-rust/cache.py`, `action.yml`):**
-    - Repaired `package_artifact_bytes()` and `payload_snapshot()` for Cargo 1.100 V2 `build/<pkg>/<hash>/{out,fingerprint,run}` (preserving hyphenated crate names for selective eviction and accurately reporting `libraries`, `fingerprints`, and `native_generated`, with clean V1 fallback).
-    - Made `CI_RUST_CACHE_KEY` a strict superset of `Swatinem/rust-cache` (`RUSTC_WORKSPACE_WRAPPER`, `CARGO_ENCODED_RUSTDOCFLAGS`, `RUSTC_FORCE_RUSTC_VERSION`, `LDFLAGS_*`, `CARGO_{UNSTABLE,PATCH,SOURCE,ENV,REGISTRIES}_*`, plus untracked `.cargo/config*` guard) and enabled `add-rust-environment-hash-key: false` on restore/save so `release.yml` reuses `quality.yml` release caches without splitting on `RUST_BACKTRACE`.
-    - Fixed 3 cache-splitting bugs: macOS `native_identity()` hashes `sw_vers -productVersion` major.minor; `source_identity()` normalizes workspace member `version` fields while keeping vendored/registry versions strict; Ubuntu `native_identity()` hashes direct ABI packages + lockstep `=` runtime deps (`direct` mode, 49 packages instead of 160-package recursive closures pulling in `python3.12`/`libicu74`/`libsqlite3-0`/`libexpat1`).
-    - Replaced `rustup show active-toolchain` auto-install with `rustup toolchain install --no-self-update` and replaced `GIT_CONFIG_GLOBAL: /dev/null` in `release.yml` with `$RUNNER_TEMP/gitturtle-ci-gitconfig`.
-  - **Change routing & 5-slot macOS concurrency fix (`scripts/ci/changes.py`):**
-    - Routed `.github/workflows/release.yml`, Homebrew cask, and AUR `PKGBUILD`/`.SRCINFO` to `tooling`, and `sync-release-docs.py`/`prepare-post-release.py` to `tooling` + `website`, keeping `packaging/flatpak/**`, `scripts/release/updater-config.json`, `workflow.py`, `macos_bundle.py`, and `scripts/package-*.sh` in `full_plan()`.
-    - Exempted `docs/development/STATE.md` and non-tooling Markdown under `docs/development/` from `tooling: true`.
-    - Preserved classified lanes on `push: main` so pure product merges run `<= 5` macOS jobs with zero slot starvation.
-  - **Compile, test, Xcode selection & workflow decoupling wins:**
-    - Scoped self-dev-dep `gitturtle` (`test-support`) in `crates/app/Cargo.toml` to Linux, set `[[bin]] test = false`, switched `quality.yml` nextest to `--lib --tests` + `--partition "hash:$SHARD/$SHARDS"`, and switched `quality.yml` + `scripts/gate.py` doctests to `cargo test --locked --workspace --doc`.
-    - Pre-filtered `/Applications/Xcode*.app` via `plistlib` on `Contents/version.plist` in `scripts/release/workflow.py select_xcode()`.
-    - Split `rust-release` into `rust-release-linux` + `rust-release-macos` in `quality.yml` (preserving exact rendered job names required by `scripts/release/github.py`) so `package-transfer` depends only on `rust-release-linux`, and split `build` into `build-linux` + `build-macos` in `release.yml` so Linux signing jobs overlap with macOS build/signing.
-    - Short-circuited warm weekly `schedule` cache-seed runs (skipping `ci-tests` and post-setup build/test/finish steps on exact cache hits).
-- **Next phase:** **Phase 2 of 6** — Full Dependency, Toolchain & Security Update (on shared branch `feat/ci-cd-overhaul`).
+  - Repaired Cargo 1.100 V2 cache accounting/keys in `.github/actions/setup-rust/cache.py` (`add-rust-environment-hash-key: false`, macOS major.minor, workspace version normalization, Ubuntu direct ABI closure), fixed change routing & 5-slot macOS concurrency in `scripts/ci/changes.py`, decoupled Linux/macOS release lanes in `quality.yml`/`release.yml`, pre-filtered Xcode via `plistlib`, and short-circuited warm weekly cache-seed runs.
+- **CI/CD overhaul — Phase 2 of 6 completed (Dependency, Toolchain & Security Update):**
+  - **GitHub Actions (live-verified latest stable):** `actions/checkout` `v7.0.1` (`3d3c42e5`), `actions/upload-artifact` `v7.0.2` (`cf430e03`), `actions/download-artifact` `v8.0.2` (`9000827c`), `actions/attest-build-provenance` `v4.2.2` (`4d101475`), `Swatinem/rust-cache` `v2.9.3` (`d1527c8f`). Excluded `!vendor/**/*.md` from `advisories.yml` `paths:`.
+  - **Pinned CI/release tools & Arch digest (SHA-256 verified):**
+    - `zizmor`: `1.32.0` -> `1.33.1` (`quality.yml`).
+    - `cargo-deny`: `0.21.0` -> `0.22.3` (`advisories.yml` + `release.yml`, in sync).
+    - `minisign`: `2.0.0` -> `2.0.1` (`release.yml`, `scripts/release/updater-config.json`, `scripts/release/update_feed.py`, docs).
+    - `archlinux:base-devel`: refreshed `sha256:8745817f...` (2026-09-21) -> `sha256:4ae23828f35c51930f5c86bb48832100e371907cd9762bd1a1ff5dcee6dae062` (`linux/amd64` `sha256:6fffcf3b...`, 2026-12-07).
+    - Already latest stable: `cargo-nextest` `0.9.152`, `actionlint` `1.7.12`, `Sparkle` `2.10.1`.
+  - **Rust toolchain & workspace dependencies:**
+    - Upgraded `rust-toolchain.toml` `1.100.0` -> `1.100.1` (workspace MSRV remains `"1.100"`), synced docs and website install guides.
+    - Upgraded direct crates: `resvg` `0.50.0` -> `0.51.0` (migrated `crates/preview/src/lib.rs` `decode_svg` to `usvg::Resolvers` + `FontdbResolver::system()` with `image_href` resolvers disabled), `objc2` `0.6.4` -> `0.6.5` (autoreleased return fix #861), `ignore` `0.4.34` -> `0.4.35`, `minisign-verify` `0.3.0` -> `0.3.2`, `unicode-segmentation` `1.13.3` -> `1.14.0`, `moxcms` `0.8.1` -> `0.8.2`.
+    - Updated `Cargo.lock` (210 changed, 5 added, 5 removed), `docs/licenses/dependencies.json` (9 bumped crates), `THIRD_PARTY_NOTICES.md` + website notices, `packaging/flatpak/cargo-sources.json` (930 crates), and `.github/actions/setup-rust/cache.py` + `test_rust_cache.py` (`cc` `1.4.5` -> `1.14.0` adding `CPPFLAGS`, `CXXSTDLIB_STATIC`, `CARGO_CFG_SANITIZE`; `yeslogic-fontconfig-sys` `6.0.1` -> `6.0.2`).
+  - **Intentionally held pins:**
+    - Vendored compatibility set (`gpui-kit =0.10.0`, `gpui-pre-* =0.3.12`, `accesskit_*`, `accesskit_consumer =0.38.0`) + coupled `ashpd =0.13.13`, `oo7 =0.6.0`, `notify =8.2.0` (preserves 9-crate vendored stack without duplicate graphs; `mermaid-rs-renderer =0.3.1` is latest).
+    - Linux-only `hayro =0.9.0` / `hayro-jpeg2000 =0.5.0` (breaking `0.10`/`0.6` APIs untestable natively on macOS); `moxcms` held on `0.8.2` (matches `image 0.25.10`); `notify-rust` held at `4.18.2` in `Cargo.lock` (avoids duplicating `zbus 6` alongside `zbus 5` on Linux); `Sparkle` held at `2.10.1` (`2.11.0-beta.2` is pre-release).
+- **Next phase:** **Phase 3 of 6** — 31x `ncc.c` Privacy Engine, Python Test Suite Overhaul & Local `gate.py` / Pre-Push Parallelism (on shared branch `feat/ci-cd-overhaul`).
 - **Latest published unified release (macOS + Linux):** **`v0.1.5`** (build `6`, commit `3e5c0be49198`, `release.yml` run `48607241832`) — GitHub Releases, Homebrew tap, `https://gitturtle.com`, and signed APT repo `https://gitturtle.com/apt/`.
 - **Governance & guardrails:** 5 protected environments (`gitturtle-macos-signing`, `gitturtle-sparkle-signing`, `gitturtle-linux-signing`, `gitturtle-apt-signing`, `gitturtle-release`) and active `v*` tag ruleset live; all `GITTURTLE_*_CONTEXT` variables empty; `HOSTED_UPLOAD_PLATFORMS == frozenset({"linux"})`.
 
