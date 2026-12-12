@@ -1630,7 +1630,7 @@ mod tests {
     /// requirement every declaration of it must have. `dav1d` and `dav1d-sys`
     /// are no longer dependencies (`libdav1d.so.7` is loaded dynamically via
     /// `src/dav1d_dlopen.rs`) and are actively refused if reintroduced.
-    const NAMED_BY_THE_SCAN: [(&str, &str); 1] = [("moxcms", "=0.8.1")];
+    const NAMED_BY_THE_SCAN: [(&str, &str); 1] = [("moxcms", "=0.8.2")];
     /// Crates that must never be reintroduced into `crates/preview` or `Cargo.lock`.
     const FORBIDDEN_DAV1D_CRATES: [&str; 2] = ["dav1d", "dav1d-sys"];
     /// The one source each scanned crate may come from, as Cargo names crates.io.
@@ -2365,7 +2365,7 @@ mod tests {
         let dependencies = package["dependencies"].as_array().unwrap();
         assert!(
             dependencies.iter().any(|dependency| {
-                dependency["name"] == "moxcms" && dependency["req"] == "=0.8.1"
+                dependency["name"] == "moxcms" && dependency["req"] == "=0.8.2"
             })
         );
         assert!(!dependencies.iter().any(|dependency| {
@@ -2427,13 +2427,13 @@ mod tests {
             ),
             (
                 "moxcms renamed by an escaped name",
-                "\n[build-dependencies]\ncms = { package = \"mox\\u0063ms\", version = \"=0.8.1\" }\n",
+                "\n[build-dependencies]\ncms = { package = \"mox\\u0063ms\", version = \"=0.8.2\" }\n",
                 &[][..],
                 &["moxcms renamed cms"][..],
             ),
             (
                 "a renamed moxcms dev-dependency on two lines",
-                "\n[dev-dependencies.cms]\npackage = \"\"\"\nmoxcms\"\"\"\nversion = \"=0.8.1\"\n",
+                "\n[dev-dependencies.cms]\npackage = \"\"\"\nmoxcms\"\"\"\nversion = \"=0.8.2\"\n",
                 &[][..],
                 &["moxcms renamed cms"][..],
             ),
@@ -2445,7 +2445,7 @@ mod tests {
             ),
             (
                 "moxcms at its pin",
-                "\n[dependencies]\nmoxcms = { version = \"=0.8.1\", default-features = false }\n",
+                "\n[dependencies]\nmoxcms = { version = \"=0.8.2\", default-features = false }\n",
                 &[][..],
                 &[][..],
             ),
@@ -2531,7 +2531,7 @@ mod tests {
             )
         };
         let git = "git+https://fork.invalid/fork#0123456789abcdef";
-        let moxcms = entry("moxcms", "0.8.1", Some(CRATES_IO));
+        let moxcms = entry("moxcms", "0.8.2", Some(CRATES_IO));
         let dav1d = entry("dav1d", "0.11.1", Some(CRATES_IO));
         let sys = entry("dav1d-sys", "0.8.3", Some(CRATES_IO));
         let unused = "\n[[patch.unused]]\nname = \"dav1d\"\nversion = \"0.11.1\"\n";
@@ -2539,8 +2539,8 @@ mod tests {
             ("reviewed", moxcms.clone(), &[][..]),
             (
                 "moxcms patched to a git repository",
-                entry("moxcms", "0.8.1", Some(git)),
-                &["Cargo.lock moxcms 0.8.1 from git+https://fork.invalid/fork#0123456789abcdef"][..],
+                entry("moxcms", "0.8.2", Some(git)),
+                &["Cargo.lock moxcms 0.8.2 from git+https://fork.invalid/fork#0123456789abcdef"][..],
             ),
             (
                 "dav1d reintroduced",
