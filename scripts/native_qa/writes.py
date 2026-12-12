@@ -40,6 +40,7 @@ app's `-c gc.auto=0`) outlives a launch to race its after-state or the removal.
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import hashlib
 import json
@@ -48,6 +49,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -61,6 +63,8 @@ DELETED = "deleted"
 QUIET = (("gc.auto", "0"), ("gc.autoDetach", "false"), ("maintenance.auto", "false"))
 QUIET_BARE = (*QUIET, ("receive.autoGc", "false"))
 HELPER_CONFIG = "[gc]\n\tauto = 0\n\tautoDetach = false\n[maintenance]\n\tauto = false\n"
+_ISOLATED_LOCK = threading.Lock()
+_ISOLATED_HOMES: dict[tuple[int, str], tuple[tempfile.TemporaryDirectory[str], Path]] = {}
 # Git's pseudo-refs, which `for-each-ref` does not list (refs.c `is_root_ref`), HEAD aside.
 SPECIAL_REF = re.compile(r"[A-Z_]+_HEAD|AUTO_MERGE|BISECT_EXPECTED_REV|NOTES_MERGE_PARTIAL|NOTES_MERGE_REF|"
                          r"MERGE_AUTOSTASH")
@@ -73,16 +77,54 @@ def utc() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+def _cleanup_isolated_home(key: tuple[int, str], temp: tempfile.TemporaryDirectory[str]) -> None:
+    _ISOLATED_HOMES.pop(key, None)
+    with contextlib.suppress(OSError):
+        gitconfig = Path(temp.name) / ".gitconfig"
+        if gitconfig.exists():
+            os.chmod(gitconfig, 0o600)
+    with contextlib.suppress(OSError):
+        temp.cleanup()
+
+
+def _isolated_home(config_text: str) -> Path:
+    """Lazily create and reuse one private isolated HOME per process and `.gitconfig` content."""
+    key = (os.getpid(), config_text)
+    cached = _ISOLATED_HOMES.get(key)
+    if cached is not None and cached[1].is_dir() and (cached[1] / ".gitconfig").is_file():
+        return cached[1]
+    with _ISOLATED_LOCK:
+        cached = _ISOLATED_HOMES.get(key)
+        if cached is not None and cached[1].is_dir() and (cached[1] / ".gitconfig").is_file():
+            return cached[1]
+        temp = tempfile.TemporaryDirectory(prefix="gitturtle-fixture-copy-")
+        home = Path(temp.name)
+        os.chmod(home, 0o700)
+        gitconfig = home / ".gitconfig"
+        gitconfig.write_text(config_text, encoding="utf-8")
+        os.chmod(gitconfig, 0o444)
+        _ISOLATED_HOMES[key] = (temp, home)
+        atexit.register(_cleanup_isolated_home, key, temp)
+        return home
+
+
 def git(repo: Path, *args: str, codes=(0,)) -> str:
     """Git in `repo` as the recipe builder runs it: no inherited configuration, prompts, network or maintenance."""
-    with tempfile.TemporaryDirectory(prefix="gitturtle-fixture-copy-") as home:
-        Path(home, ".gitconfig").write_text(HELPER_CONFIG)
-        result = subprocess.run(["git", "-C", str(repo), *args], capture_output=True,
-                                env=recipe.isolated_env(Path(home)), stdin=subprocess.DEVNULL)
+    home = _isolated_home(HELPER_CONFIG)
+    result = subprocess.run(["git", "-C", str(repo), *args], capture_output=True,
+                            env=recipe.isolated_env(home), stdin=subprocess.DEVNULL)
     if result.returncode not in codes:
         raise SystemExit(f"refusing: git {' '.join(args[:4])} in {repo} failed: "
                          f"{result.stderr.decode(errors='replace').strip()[:400]}")
     return result.stdout.decode(errors="surrogateescape")
+
+
+def _read(repo: Path, *args: str) -> bytes:
+    """A passive Git read matching `recipe.read`: no optional locks, empty global config, reused isolated HOME."""
+    home = _isolated_home("")
+    result = subprocess.run(["git", "-C", str(repo), "--no-optional-locks", *args], capture_output=True,
+                            env=recipe.isolated_env(home), stdin=subprocess.DEVNULL)
+    return result.stdout if result.returncode == 0 else b"error: " + result.stderr.strip()
 
 
 def inside(path: Path, root: Path) -> bool:
@@ -111,11 +153,12 @@ def remote_problem(url: str, root: Path) -> str | None:
 
 def local_remotes(repo: Path, root: Path) -> list[tuple[str, str]]:
     """`repo`'s remote URLs, refused unless each is a local path inside `root` and nothing rewrites them."""
-    rewrites = sorted({key for key, _ in config_entries(repo, r"^url\.")})
+    all_entries = config_entries(repo, r"^url\.|^remote\..*\.(url|pushurl)$")
+    rewrites = sorted({key for key, _ in all_entries if key.startswith("url.")})
     if rewrites:
         raise SystemExit(f"refusing: {repo} rewrites remote URLs ({', '.join(rewrites)}); a fixture's remotes are "
                          "local bare repositories inside it")
-    entries = config_entries(repo, r"^remote\..*\.(url|pushurl)$")
+    entries = [(key, url) for key, url in all_entries if not key.startswith("url.")]
     for key, url in entries:
         problem = remote_problem(url, root)
         if problem is not None:
@@ -142,8 +185,8 @@ class Plan:
                     repository=str(self.root / self.repository), declared=self.declarations, retention=RETENTION)
 
     def build_state(self) -> dict:
-        return recipe.state(self.source / self.repository, {name: self.source / bare
-                                                            for name, bare in self.remotes.items()})
+        return _repo_state(self.source / self.repository, {name: self.source / bare
+                                                           for name, bare in self.remotes.items()})
 
 
 def occupied(root: Path) -> None:
@@ -248,9 +291,48 @@ def move_remotes(plan: Plan, repository: Path) -> None:
     entries = local_remotes(repository, plan.source)
     for key in dict.fromkeys(key for key, _ in entries):
         urls = [str(moved(Path(url), plan)) for name, url in entries if name == key]
-        git(repository, "config", "--local", "--unset-all", key)
-        for url in urls:
-            git(repository, "config", "--local", "--add", key, url)
+        if len(urls) == 1:
+            git(repository, "config", "--local", "--replace-all", key, urls[0])
+        else:
+            git(repository, "config", "--local", "--unset-all", key)
+            for url in urls:
+                git(repository, "config", "--local", "--add", key, url)
+
+
+def _apply_quiet_config(repo: Path, config_path: Path, pairs: tuple[tuple[str, str], ...]) -> None:
+    """Apply `QUIET` / `QUIET_BARE` settings in one file write when none of those sections already exist."""
+    if config_path.is_file() and not config_path.is_symlink():
+        existing = config_path.read_text(encoding="utf-8", errors="surrogateescape")
+        sections = sorted({key.split(".", 1)[0].lower() for key, _ in pairs})
+        section_re = re.compile(r"(?im)^[ \t]*\[\s*(?:" + "|".join(re.escape(name) for name in sections) + r")\b")
+        if not section_re.search(existing):
+            grouped: dict[str, list[tuple[str, str]]] = {}
+            for key, value in pairs:
+                section, option = key.split(".", 1)
+                grouped.setdefault(section, []).append((option, value))
+            block = "".join(f"[{section}]\n" + "".join(f"\t{opt} = {val}\n" for opt, val in items)
+                            for section, items in grouped.items())
+            prefix = "" if not existing or existing.endswith("\n") else "\n"
+            config_path.write_text(existing + prefix + block, encoding="utf-8", errors="surrogateescape")
+            return
+    for key, value in pairs:
+        git(repo, "config", "--local", key, value)
+
+
+def _tree_stat_signature(root: Path) -> list[tuple[str, int, int, int, int]]:
+    """Cheap filesystem stat signature of `root` to detect any mutation while copying."""
+    sig: list[tuple[str, int, int, int, int]] = []
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames.sort()
+        filenames.sort()
+        rel_dir = os.path.relpath(dirpath, root)
+        st = os.lstat(dirpath)
+        sig.append((rel_dir, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
+        for name in filenames:
+            path = os.path.join(dirpath, name)
+            fst = os.lstat(path)
+            sig.append((os.path.join(rel_dir, name), fst.st_ino, fst.st_size, fst.st_mtime_ns, fst.st_ctime_ns))
+    return sig
 
 
 def worktree_paths(repository: Path) -> list[Path]:
@@ -263,6 +345,7 @@ def fresh_copy(plan: Plan, role: str, run_dir: Path | None = None) -> Copy:
     occupied(plan.root)
     if plan.build_state() != plan.state:  # a changed build is never copied
         raise SystemExit(f"refusing: the recipe build {plan.source} changed since it was built; remove it to rebuild")
+    source_sig = _tree_stat_signature(plan.source)
     try:
         plan.root.mkdir()
     except FileExistsError:
@@ -280,18 +363,16 @@ def fresh_copy(plan: Plan, role: str, run_dir: Path | None = None) -> Copy:
         move_remotes(plan, repository)
         for repo in (repository, *bares.values()):
             local_remotes(repo, plan.root)
-        for key, value in QUIET:
-            git(repository, "config", "--local", key, value)
+        _apply_quiet_config(repository, repository / ".git" / "config", QUIET)
         for bare in bares.values():
-            for key, value in QUIET_BARE:
-                git(bare, "config", "--local", key, value)
+            _apply_quiet_config(bare, bare / "config", QUIET_BARE)
         paths = worktree_paths(repository)
         outside = [str(path) for path in paths if not inside(path, plan.root)]
         if outside:
             raise SystemExit(f"refusing: the copy's worktrees {', '.join(outside)} are outside {plan.root}")
         for path in paths:  # the copy's files have new inodes and ctimes: refresh the stat data once, before `before`
             git(path, "status", "--porcelain=v1", "-z", "--untracked-files=all")
-        if plan.build_state() != plan.state:
+        if _tree_stat_signature(plan.source) != source_sig and plan.build_state() != plan.state:
             raise SystemExit(f"refusing: the recipe build {plan.source} changed while it was copied")
         before = snapshot(repository, bares)
     except BaseException:
@@ -335,7 +416,7 @@ def sha256(data: bytes) -> str:
 
 
 def ref_map(repo: Path) -> dict[str, str]:
-    out = recipe.read(repo, "for-each-ref", "--format=%(refname) %(objectname)")
+    out = _read(repo, "for-each-ref", "--format=%(refname) %(objectname)")
     if out.startswith(b"error: "):
         raise SystemExit(f"cannot list the refs of {repo}: {out.decode(errors='replace')[:400]}")
     return dict(line.split(" ", 1) for line in out.decode(errors="surrogateescape").splitlines())
@@ -381,27 +462,103 @@ def reflog_record(logs: dict[str, bytes]) -> dict:
     return {path: dict(entries=data.count(b"\n"), sha256=sha256(data)) for path, data in logs.items()}
 
 
+def _logs_digest(logs: dict[str, bytes]) -> str:
+    """Identical to `recipe.tree_digest(common_dir / 'logs')` from an already-read `reflog_files` map."""
+    digest = hashlib.sha256()
+    for rel, data in logs.items():
+        digest.update(rel.encode() + b"\0" + data + b"\0")
+    return digest.hexdigest()
+
+
+def _checkout_state(repo: Path, *, index: Path | None = None, head_oid: str | None = None) -> dict:
+    """Same schema and values as `recipe.checkout_state`, reusing `_read` and optional pre-fetched rev-parse data."""
+    if index is None or head_oid is None:
+        combined = _read(repo, "rev-parse", "--path-format=absolute", "--git-path", "index", "HEAD")
+        lines = combined.decode(errors="replace").splitlines() if not combined.startswith(b"error: ") else []
+        if len(lines) == 2:
+            index = Path(lines[0].strip())
+            head_oid = lines[1].strip()
+        else:
+            index = Path(_read(repo, "rev-parse", "--path-format=absolute", "--git-path", "index").decode().strip())
+            head_oid = _read(repo, "rev-parse", "HEAD").decode(errors="replace").strip()
+    return dict(head=head_oid,
+                status_sha256=sha256(_read(repo, "status", "--porcelain=v1", "-z", "--untracked-files=all")),
+                index_sha256=sha256(index.read_bytes()) if index.is_file() else "absent")
+
+
+def _bare_state(bare: Path) -> dict:
+    """Same schema and values as `recipe.bare_state`, reusing `_read`."""
+    refs = _read(bare, "for-each-ref", "--format=%(refname) %(objectname)")
+    config = bare / "config"
+    return dict(refs_sha256=sha256(refs), ref_count=len(refs.splitlines()),
+                reflogs_sha256=recipe.tree_digest(bare / "logs"),
+                config_sha256=sha256(config.read_bytes()) if config.is_file() else "absent")
+
+
+def _repo_state(repo: Path, remotes: dict[str, Path] | None = None) -> dict:
+    """Same schema and values as `recipe.state`, reusing `_read` and combining rev-parse calls."""
+    combined = _read(repo, "rev-parse", "--path-format=absolute", "--git-common-dir", "--git-path", "index", "HEAD")
+    lines = combined.decode(errors="replace").splitlines() if not combined.startswith(b"error: ") else []
+    if len(lines) == 3:
+        common, index, head_oid = Path(lines[0].strip()), Path(lines[1].strip()), lines[2].strip()
+    else:
+        common = Path(_read(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip())
+        index = head_oid = None
+    refs = _read(repo, "for-each-ref", "--format=%(refname) %(objectname)")
+    listing = _read(repo, "worktree", "list", "--porcelain")
+    linked = [line[len(b"worktree "):].decode(errors="replace") for line in listing.splitlines()
+              if line.startswith(b"worktree ")][1:]
+    found = dict(_checkout_state(repo, index=index, head_oid=head_oid), refs_sha256=sha256(refs),
+                 ref_count=len(refs.splitlines()), reflogs_sha256=recipe.tree_digest(common / "logs"),
+                 worktrees_sha256=sha256(listing),
+                 linked_worktrees={path: _checkout_state(Path(path)) for path in linked})
+    if remotes:
+        found["remotes"] = {name: _bare_state(Path(path)) for name, path in sorted(remotes.items())}
+    return found
+
+
 def head(repo: Path) -> dict:
-    symbolic = recipe.read(repo, "symbolic-ref", "--quiet", "HEAD").decode(errors="replace").strip()
+    symbolic = _read(repo, "symbolic-ref", "--quiet", "HEAD").decode(errors="replace").strip()
     return dict(symbolic=None if symbolic.startswith("error:") else symbolic,
-                oid=recipe.read(repo, "rev-parse", "--verify", "--quiet", "HEAD").decode(errors="replace").strip())
+                oid=_read(repo, "rev-parse", "--verify", "--quiet", "HEAD").decode(errors="replace").strip())
 
 
 def snapshot(repository: Path, remotes: dict[str, Path]) -> Snapshot:
     """The copy's HEAD, status, index, refs, special refs, reflogs, configuration and worktrees, and each bare
     copy's refs, special refs, reflogs and configuration."""
-    common = recipe.read(repository, "rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip()
-    if common.startswith("error:") or not common:
-        raise SystemExit(f"cannot find the Git directory of {repository}: {common[:400]}")
-    common_dir = Path(common)
+    combined = _read(repository, "rev-parse", "--path-format=absolute", "--git-common-dir", "--git-path", "index", "HEAD")
+    lines = combined.decode(errors="replace").splitlines() if not combined.startswith(b"error: ") else []
+    if len(lines) == 3 and lines[0].strip():
+        common_dir, index_path, head_oid = Path(lines[0].strip()), Path(lines[1].strip()), lines[2].strip()
+        symbolic = _read(repository, "symbolic-ref", "--quiet", "HEAD").decode(errors="replace").strip()
+        head_info = dict(symbolic=None if symbolic.startswith("error:") else symbolic, oid=head_oid)
+    else:
+        common = _read(repository, "rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip()
+        if common.startswith("error:") or not common:
+            raise SystemExit(f"cannot find the Git directory of {repository}: {common[:400]}")
+        common_dir = Path(common)
+        index_path = None
+        head_info = head(repository)
+        head_oid = None
     logs = {"": reflog_files(common_dir)}
     special, config_files = git_files(common_dir)
+    raw_listing = _read(repository, "worktree", "list", "--porcelain")
     # The worktree list without its HEAD lines, which the HEAD and linked-worktree checks cover.
-    listing = [line for line in recipe.read(repository, "worktree", "list", "--porcelain").decode(
-        errors="surrogateescape").splitlines() if line and not line.startswith("HEAD ")]
-    record = dict(head=head(repository), refs=ref_map(repository), special_refs=special,
+    listing = [line for line in raw_listing.decode(errors="surrogateescape").splitlines()
+               if line and not line.startswith("HEAD ")]
+    linked = [line[len(b"worktree "):].decode(errors="replace") for line in raw_listing.splitlines()
+              if line.startswith(b"worktree ")][1:]
+    raw_refs = _read(repository, "for-each-ref", "--format=%(refname) %(objectname)")
+    if raw_refs.startswith(b"error: "):
+        raise SystemExit(f"cannot list the refs of {repository}: {raw_refs.decode(errors='replace')[:400]}")
+    refs = dict(line.split(" ", 1) for line in raw_refs.decode(errors="surrogateescape").splitlines())
+    repo_state = dict(_checkout_state(repository, index=index_path, head_oid=head_oid),
+                      refs_sha256=sha256(raw_refs), ref_count=len(raw_refs.splitlines()),
+                      reflogs_sha256=_logs_digest(logs[""]), worktrees_sha256=sha256(raw_listing),
+                      linked_worktrees={path: _checkout_state(Path(path)) for path in linked})
+    record = dict(head=head_info, refs=refs, special_refs=special,
                   reflogs=reflog_record(logs[""]), config=config_map(common_dir / "config"),
-                  config_files=config_files, worktrees=listing, state=recipe.state(repository), remotes={})
+                  config_files=config_files, worktrees=listing, state=repo_state, remotes={})
     for name, bare in sorted(remotes.items()):
         logs[name] = reflog_files(bare)
         bare_special, bare_config_files = git_files(bare)

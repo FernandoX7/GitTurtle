@@ -1,5 +1,5 @@
 """Behavioral tests for cache identity, bounded cleanup and miss recovery."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hashlib
 import importlib.util
 import json
@@ -251,25 +251,36 @@ class UbuntuRunner:
         self.probes = self.state / "probes"
         self.pc_path = self.state / "pc_path"
         self.pc_path.write_text(f"{self.pc}:/usr/lib/pkgconfig:/usr/share/pkgconfig\n")
-        self.script(self.bin / "dpkg-query", f"printf '%s\\n' \"$@\" >> {shlex.quote(str(self.queries))}\n"
-                                           f"exec /bin/cat {shlex.quote(str(self.snapshot))}")
+        self._custom_scripts = set()
+        self._tool_versions = {}
+        self._custom_probes = set()
+        self._write_script(self.bin / "dpkg-query", f"printf '%s\\n' \"$@\" >> {shlex.quote(str(self.queries))}\n"
+                                                    f"exec /bin/cat {shlex.quote(str(self.snapshot))}")
         for name in TOOL_NAMES:
             self.tool(name)
 
-    def script(self, path, body):
+    def _write_script(self, path, body):
         path.write_text(f"#!/bin/sh\n{body}\n")
         path.chmod(0o755)
 
+    def script(self, path, body):
+        self._write_script(path, body)
+        self._custom_scripts.add(Path(path).resolve())
+
     def tool(self, name, *, directory=None, variant="13", version=None):
         """Put `name` on PATH as a link to the real file `name-variant`; returns that file."""
-        answer = shlex.quote(version or f"{name} (Ubuntu) {variant}.0\nconfigured for the fixture\n")
+        text = version or f"{name} (Ubuntu) {variant}.0\nconfigured for the fixture\n"
+        answer = shlex.quote(text)
         real = self.real / f"{name}-{variant}"
         module = shlex.quote(str(self.state / "modversion-")) + '"$2"'
-        self.script(real, f'case "$*" in\n  --version) printf \'%s\' {answer}; exit 0 ;;\n'
-                          f'  "--variable pc_path pkg-config") exec /bin/cat {shlex.quote(str(self.pc_path))} ;;\n'
-                          f'  "--modversion "*)\n    printf \'%s\\n\' "$0 $*" >> {shlex.quote(str(self.probes))}\n'
-                          f'    [ "$#" -eq 2 ] && [ -f {module} ] || {{ echo "Package $2 was not found" >&2; exit 1; }}\n'
-                          f'    . {module}\n    exit 0 ;;\nesac\nexit 64')
+        self._write_script(real, f'case "$*" in\n  --version) printf \'%s\' {answer}; exit 0 ;;\n'
+                                 f'  "--variable pc_path pkg-config") exec /bin/cat {shlex.quote(str(self.pc_path))} ;;\n'
+                                 f'  "--modversion "*)\n    printf \'%s\\n\' "$0 $*" >> {shlex.quote(str(self.probes))}\n'
+                                 f'    [ "$#" -eq 2 ] && [ -f {module} ] || {{ echo "Package $2 was not found" >&2; exit 1; }}\n'
+                                 f'    . {module}\n    exit 0 ;;\nesac\nexit 64')
+        resolved_real = real.resolve()
+        self._custom_scripts.discard(resolved_real)
+        self._tool_versions[resolved_real] = text.encode("utf-8", "surrogateescape")
         link = (directory or self.bin) / name
         link.unlink(missing_ok=True)
         link.symlink_to(real)
@@ -281,21 +292,56 @@ class UbuntuRunner:
         answer.unlink(missing_ok=True)
         if action is not None:
             answer.write_text(action + "\n")
+            self._custom_probes.add(name)
+        else:
+            self._custom_probes.discard(name)
+
+    def execute(self, command, *, real, cwd=None, timeout=120, env=None):
+        """Answer unmodified stand-in commands in-process; delegate overridden scripts and custom probes to `real`."""
+        if command and command[0] == "dpkg-query":
+            found = shutil.which("dpkg-query")
+            if found is not None:
+                resolved = Path(found).resolve()
+                if resolved == (self.bin / "dpkg-query").resolve() and resolved not in self._custom_scripts:
+                    with self.queries.open("a", encoding="utf-8") as stream:
+                        for arg in command[1:]:
+                            stream.write(f"{arg}\n")
+                    return self.snapshot.read_bytes()
+        elif command:
+            candidate = Path(command[0])
+            if candidate.is_absolute():
+                resolved = candidate.resolve()
+                if resolved in self._tool_versions and resolved not in self._custom_scripts:
+                    rest = command[1:]
+                    if rest == ["--version"]:
+                        return self._tool_versions[resolved]
+                    if rest == ["--variable", "pc_path", "pkg-config"]:
+                        return self.pc_path.read_bytes()
+                    if len(rest) == 2 and rest[0] == "--modversion" and rest[1] not in self._custom_probes:
+                        with self.probes.open("a", encoding="utf-8") as stream:
+                            stream.write(f"{command[0]} --modversion {rest[1]}\n")
+                        raise subprocess.CalledProcessError(
+                            1, command, output=b"", stderr=f"Package {rest[1]} was not found\n".encode())
+        return real(command, cwd=cwd, timeout=timeout, env=env)
 
     @contextmanager
-    def environment(self, *earlier, later=(), variables=None):
+    def environment(self, *earlier, later=(), variables=None, in_process=True):
         path = os.pathsep.join(str(directory) for directory in (*earlier, self.bin, *later))
+        real = cache.run
+        run_patch = (patch.object(cache, "run", side_effect=lambda command, **kwargs: self.execute(command, real=real, **kwargs))
+                     if in_process else nullcontext())
         with patch.dict(os.environ, {"PATH": path}), \
-                patch.object(cache, "UBUNTU_LOCAL_DIRECTORIES", tuple(str(directory) for directory in self.local)):
+                patch.object(cache, "UBUNTU_LOCAL_DIRECTORIES", tuple(str(directory) for directory in self.local)), \
+                run_patch:
             # No PKG_CONFIG variable of the machine the tests run on, only the test's own.
             for name in [name for name in os.environ if "PKG_CONFIG" in name]:
                 del os.environ[name]
             os.environ.update(variables or {})
             yield
 
-    def native(self, *earlier, later=(), variables=None):
+    def native(self, *earlier, later=(), variables=None, in_process=True):
         """The native digest and the lines the step prints, with `earlier` directories first on PATH and `later` last."""
-        with self.environment(*earlier, later=later, variables=variables), patch("builtins.print") as shown:
+        with self.environment(*earlier, later=later, variables=variables, in_process=in_process), patch("builtins.print") as shown:
             native, lines = cache.native_identity("Linux")
         # The identity prints nothing itself: prepare prints its lines, and the comparison only what differs.
         shown.assert_not_called()
@@ -337,6 +383,25 @@ class CacheFixture(unittest.TestCase):
         toolchain = patch.object(cache, "toolchain_identity", return_value={"rustc": "rustc", "target": "x86_64-unknown-linux-gnu"})
         toolchain.start()
         self.addCleanup(toolchain.stop)
+        self._ls_files_cache = {}
+
+    def cached_ls_files(self, real, command, **kwargs):
+        """Cache `git ls-files -z` in `self.root` while `.git/index` is unchanged."""
+        cwd = kwargs.get("cwd")
+        if command == ["git", "ls-files", "-z"] and cwd is not None and Path(cwd).resolve() == self.root.resolve():
+            index = self.root / ".git/index"
+            try:
+                stat_info = index.stat()
+                key = (stat_info.st_ino, stat_info.st_size, stat_info.st_mtime_ns)
+            except OSError:
+                key = None
+            if key is not None and key in self._ls_files_cache:
+                return self._ls_files_cache[key]
+            out = real(command, **kwargs)
+            if key is not None:
+                self._ls_files_cache = {key: out}
+            return out
+        return real(command, **kwargs)
 
     def file(self, path, content=b"x"):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -518,7 +583,7 @@ class CacheFixture(unittest.TestCase):
         self.assertIn("CACHE_VENDOR_REUSE: ${{ inputs.vendor-reuse }}", steps[prepare])
         self.assertEqual(sum("CACHE_VENDOR_REUSE" in step for step in steps), 2)
 
-    def arch_key(self, versions, rustc, profile="debug", environ=None):
+    def arch_key(self, versions, rustc, profile="debug", environ=None, *, ls_files=None):
         """prepare's key in the Arch container, with pacman and rustc answered by the fixture."""
         real = cache.run
         commands = []
@@ -529,6 +594,8 @@ class CacheFixture(unittest.TestCase):
                 return "".join(f"{name} {versions[name]}\n" for name in command[2:]).encode()
             if command == ["rustc", "-vV"]:
                 return rustc.encode()
+            if ls_files is not None and command == ["git", "ls-files", "-z"]:
+                return ls_files
             return real(command, **kwargs)
 
         settings = {"CACHE_PROFILE": profile, "RUNNER_OS": "Linux", "CACHE_CONTAINER": "archlinux",
@@ -547,11 +614,14 @@ class CacheFixture(unittest.TestCase):
         rustc = "rustc 1.98.0 (abc 2026-09-01)\nbinary: rustc\nhost: x86_64-unknown-linux-gnu\nrelease: 1.98.0\n"
         baseline = self.arch_key(versions, rustc)
         self.assertRegex(baseline, r"^debug-archlinux-[0-9a-f]{64}$")
+        # The tracked file list never changes below; reuse one real `git ls-files -z` across the ~150 flag/package variations.
+        ls_files = cache.run(["git", "ls-files", "-z"], cwd=self.root)
         # Checkout times, product sources, unkeyed packages and unrelated
         # environment keep the entry.
         self.file(self.root / "crates/app/src/main.rs", b"changed product source")
         self.assertEqual(baseline, self.arch_key(versions, rustc, environ={"CARGO_TERM_COLOR": "always", "GITHUB_SHA": "f" * 40,
-                                                                            "CARGO_TARGET_DIR": str(self.base / "elsewhere")}))
+                                                                            "CARGO_TARGET_DIR": str(self.base / "elsewhere")},
+                                                 ls_files=ls_files))
         changes = {
             "target": lambda: (versions, rustc.replace("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"), "debug", None),
             "toolchain": lambda: (versions, rustc.replace("1.98.0", "1.99.0"), "debug", None),
@@ -567,13 +637,13 @@ class CacheFixture(unittest.TestCase):
         for label, change in changes.items():
             with self.subTest(change=label):
                 changed_versions, changed_rustc, profile, environ = change()
-                key = self.arch_key(changed_versions, changed_rustc, profile, environ)
+                key = self.arch_key(changed_versions, changed_rustc, profile, environ, ls_files=ls_files)
                 self.assertNotIn(key, keys)
                 keys.add(key)
         for path in ("Cargo.lock", "Cargo.toml", "crates/app/Cargo.toml", "vendor/tool/native/source.c"):
             with self.subTest(change=path):
                 self.file(self.root / path, b"changed " + path.encode())
-                key = self.arch_key(versions, rustc)
+                key = self.arch_key(versions, rustc, ls_files=ls_files)
                 self.assertNotIn(key, keys)
                 keys.add(key)
         # A changed key finds at best an older entry by prefix, never the exact
@@ -760,7 +830,11 @@ class CacheFixture(unittest.TestCase):
         def answer(command, **kwargs):
             if command[0] == "rustup":
                 return rustup(command, **kwargs)
-            return answers[tuple(command[:2])] if tuple(command[:2]) in answers else real(command, **kwargs)
+            if tuple(command[:2]) in answers:
+                return answers[tuple(command[:2])]
+            if runner is not None:
+                return runner.execute(command, real=lambda cmd, **kw: self.cached_ls_files(real, cmd, **kw), **kwargs)
+            return self.cached_ls_files(real, command, **kwargs)
 
         return {"system": system, "prepare": prepare, "finish": finish, "runner": runner, "rows": rows, "path": path, "answer": answer,
                 "rustup": rustup}
@@ -783,13 +857,20 @@ class CacheFixture(unittest.TestCase):
                 patch.object(cache, "bound_payload", return_value={"save": True, "reason": "within budget"}) as bound:
             if lane["runner"]:
                 lane["runner"].snapshot.write_text(snapshot_text(lane["rows"]))
+            real_identity, computed = cache.cache_identity, []
+
+            def track_identity():
+                result = real_identity()
+                computed.append(result)
+                return result
+
             with patch.dict(os.environ, {**base, **lane["prepare"]}, clear=True), patch("sys.argv", ["cache.py", "prepare"]), \
-                    patch("builtins.print") as keyed:
-                before = cache.cache_identity()["key"]
+                    patch.object(cache, "cache_identity", side_effect=track_identity), patch("builtins.print") as keyed:
                 cache.main()
+            self.assertEqual(len(computed), 1)
             prepared = [line for call in keyed.call_args_list for line in " ".join(map(str, call.args)).split("\n")]
             exports = dict(line.split("=", 1) for line in Path(self.env["GITHUB_ENV"]).read_text().splitlines())
-            self.assertEqual(exports["CI_RUST_CACHE_KEY"], before)
+            self.assertEqual(exports["CI_RUST_CACHE_KEY"], computed[0]["key"])
             between()
             if lane["runner"]:
                 lane["runner"].snapshot.write_text(snapshot_text(lane["rows"]))
@@ -886,8 +967,8 @@ class CacheFixture(unittest.TestCase):
             return [f"- libc6-dev:arm64={version}", digests[0], f"+ libc6-dev:arm64={version}+updated", digests[1]]
 
         changed("native", native, between=lambda lane: lambda: lane["rows"]["libc6-dev:arm64"].__setitem__(0, version + "+updated"))
-        with patch.object(cache, "toolchain_identity", side_effect=[{"rustc": "rustc", "target": "x86_64-unknown-linux-gnu"}] * 2
-                          + [{"rustc": "updated", "target": "x86_64-unknown-linux-gnu"}]):
+        with patch.object(cache, "toolchain_identity", side_effect=[{"rustc": "rustc", "target": "x86_64-unknown-linux-gnu"},
+                          {"rustc": "updated", "target": "x86_64-unknown-linux-gnu"}]):
             changed("toolchain", [])
         # A flag by its name, never its value: one that appeared, one that changed and one that went.
         changed("flags", ["Flag variables that differ: RUSTFLAGS"], compare={"RUSTFLAGS": f"--cfg {secret}"})
@@ -2700,6 +2781,14 @@ class UbuntuNativeIdentity(unittest.TestCase):
 
     def test_one_snapshot_feeds_the_key_and_every_printed_line_is_a_hashed_value(self):
         native, lines = self.runner.native()
+        # Verify the stand-in shell scripts also match the in-process fast path as real subprocesses.
+        with self.runner.environment(in_process=False):
+            self.assertEqual(cache.run(cache.DPKG_SNAPSHOT).decode("utf-8", "surrogateescape"), UBUNTU_SNAPSHOT)
+            self.assertEqual(cache.tool_identity("cc")["version"], "cc (Ubuntu) 13.0\nconfigured for the fixture\n")
+            self.assertEqual(cache.run([str(self.runner.bin / "pkg-config"), "--variable", "pc_path", "pkg-config"]),
+                             self.runner.pc_path.read_bytes())
+        # Reset queries after the smoke check so the query-count assertions below see only the two native() calls.
+        self.runner.queries.write_text("\n".join(self.runner.queries.read_text().splitlines()[:2]) + "\n")
         # One query, in the format every part reads.
         self.assertEqual(self.runner.queries.read_text().splitlines(), [
             "-W", r"-f=${Package}:${Architecture}\t${Version}\t${db:Status-Abbrev}\t${Pre-Depends}\t${Depends}\t${Provides}\n"])
@@ -3715,8 +3804,11 @@ class CacheKeyStabilityTests(unittest.TestCase):
         self.assertNotEqual(run_macos(b"26.2\n"), run_macos(b"26.2\n", clang=b"Apple clang 17.1.0\n"))
 
     def test_workspace_member_version_bumps_preserve_source_identity_while_deps_and_vendor_invalidate(self):
+        tracked = False
+
         def write_workspace(*, ws_ver="0.1.4", member_ver=None, rust_ver="1.100.0",
                             vendor_ver="0.3.12", registry_ver="1.0.219", dep_ver="1.0"):
+            nonlocal tracked
             root_toml = (
                 '[workspace]\n'
                 'members = ["crates/app", "crates/core"]\n'
@@ -3767,11 +3859,13 @@ class CacheKeyStabilityTests(unittest.TestCase):
                 'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
                 'checksum = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"\n'
             ).encode()
-            self.write("Cargo.toml", root_toml)
-            self.write("crates/app/Cargo.toml", app_toml)
-            self.write("crates/core/Cargo.toml", core_toml)
-            self.write("vendor/gpui-local/Cargo.toml", vendor_toml)
-            self.write("Cargo.lock", lock)
+            files = ("Cargo.toml", "crates/app/Cargo.toml", "crates/core/Cargo.toml",
+                     "vendor/gpui-local/Cargo.toml", "Cargo.lock")
+            for rel, content in zip(files, (root_toml, app_toml, core_toml, vendor_toml, lock)):
+                self.write(rel, content, track=False)
+            if not tracked:
+                subprocess.run(["git", "-C", str(self.root), "add", "--", *files], check=True)
+                tracked = True
             return cache.source_identity(self.root)
 
         base = write_workspace(ws_ver="0.1.4")

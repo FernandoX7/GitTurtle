@@ -164,19 +164,48 @@ class WritesSpecTest(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("git"), "no git")
 class GitCase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._class_scratch = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls._class_scratch.cleanup)
+        cls._class_root = Path(cls._class_scratch.name).resolve()
+        config = cls._class_root / "gitconfig"
+        config.write_text(GIT_CONFIG)
+        environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        environment.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=str(config))
+        cls._env_patcher = mock.patch.dict(os.environ, environment, clear=True)
+        cls._env_patcher.start()
+        cls.addClassCleanup(cls._env_patcher.stop)
+        # Keep every `recipe.read` a real isolated `--no-optional-locks` git call while reusing one empty HOME.
+        cls._read_patcher = mock.patch.object(recipe, "read", writes._read)
+        cls._read_patcher.start()
+        cls.addClassCleanup(cls._read_patcher.stop)
+        cls._class_fixtures = cls._class_root / "fixtures"
+        cls._class_spec = scenario.validate(spec(), "f" * 64)
+        cls._class_manifest = recipe.build(cls._class_spec["fixture"], cls._class_fixtures)
+        cls._class_source = Path(cls._class_manifest["root"])
+        cls._class_plan = writes.plan(cls._class_spec, cls._class_manifest)
+
     def setUp(self) -> None:
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name).resolve()
-        config = self.root / "gitconfig"
-        config.write_text(GIT_CONFIG)
-        environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-        environment.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=str(config))
-        patcher = mock.patch.dict(os.environ, environment, clear=True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.fixtures = self._class_fixtures
+        self.spec = self._class_spec
+        self.manifest = self._class_manifest
+        self.source = self._class_source
+        self.plan = self._class_plan
+        self.addCleanup(self._remove_copy_root)
+
+    def _remove_copy_root(self) -> None:
+        if self.plan.root.is_symlink():
+            self.plan.root.unlink(missing_ok=True)
+        else:
+            shutil.rmtree(self.plan.root, ignore_errors=True)
+
+    def use_fresh_source(self) -> None:
+        """Build an isolated per-test source repository for tests that mutate `self.source`."""
         self.fixtures = self.root / "fixtures"
-        self.spec = scenario.validate(spec(), "f" * 64)
         self.manifest = recipe.build(self.spec["fixture"], self.fixtures)
         self.source = Path(self.manifest["root"])
         self.plan = writes.plan(self.spec, self.manifest)
@@ -327,6 +356,7 @@ class CopyTest(GitCase):
         ])
 
     def test_a_build_whose_bare_remote_changed_is_refused(self) -> None:
+        self.use_fresh_source()
         self.assertEqual(set(self.manifest["state"]["remotes"]), {"origin"})
         path = self.source / recipe.MANIFEST
         recorded = path.read_text()
@@ -384,6 +414,7 @@ class CopyTest(GitCase):
         ])
 
     def test_remote_urls_outside_the_fixture_are_refused(self) -> None:
+        self.use_fresh_source()
         repo = self.source / "repo"
         original = self.git(repo, "config", "remote.origin.url")
         outside = self.root / "elsewhere.git"
@@ -413,6 +444,47 @@ class CopyTest(GitCase):
         self.git(repo, "config", "--remove-section", "url.https://example.invalid/")
         self.assertFalse(self.plan.root.exists())
         self.assertEqual(writes.plan(self.spec, self.manifest).root, self.plan.root)
+
+    def test_git_isolation_batched_quiet_config_and_concurrent_build_mutation_guard(self) -> None:
+        # writes.git() must ignore caller HOME / GIT_CONFIG_GLOBAL while reusing its own isolated HOME.
+        rogue_home = self.root / "rogue-home"
+        rogue_home.mkdir()
+        rogue_config = rogue_home / ".gitconfig"
+        rogue_config.write_text("[gitturtle]\n\tleaked = yes\n[gc]\n\tauto = 99\n")
+        with mock.patch.dict(os.environ, {"HOME": str(rogue_home), "GIT_CONFIG_GLOBAL": str(rogue_config)}):
+            home_a = writes._isolated_home(writes.HELPER_CONFIG)
+            home_b = writes._isolated_home(writes.HELPER_CONFIG)
+            self.assertEqual(home_a, home_b)
+            self.assertNotEqual(home_a, rogue_home)
+            self.assertEqual(writes.git(self.source / "repo", "config", "--get", "gitturtle.leaked", codes=(0, 1)), "")
+            self.assertEqual(writes.git(self.source / "repo", "config", "--get", "gc.auto").strip(), "0")
+            self.assertEqual(writes.git(self.source / "repo", "config", "--get", "maintenance.auto").strip(), "false")
+        # Batched QUIET / QUIET_BARE config writes match `git config --local` both on fresh and pre-existing sections.
+        made = writes.fresh_copy(self.plan, "cand")
+        local_repo = dict(line.split("=", 1) for line in self.git(made.repository, "config", "--list", "--local").splitlines())
+        for key, value in writes.QUIET:
+            self.assertEqual(local_repo[key.lower()], value)
+        local_bare = dict(line.split("=", 1) for line in self.git(made.remotes["origin"], "config", "--list", "--local").splitlines())
+        for key, value in writes.QUIET_BARE:
+            self.assertEqual(local_bare[key.lower()], value)
+        self.assertEqual(made.before.record["state"], recipe.state(made.repository))
+        # Existing [gc] section falls back to `git config --local` so keys are replaced, never duplicated.
+        self.git(made.repository, "config", "--local", "gc.auto", "99")
+        writes._apply_quiet_config(made.repository, made.repository / ".git" / "config", writes.QUIET)
+        self.assertEqual(writes.config_map(made.repository / ".git" / "config")["gc.auto"], ["0"])
+        writes.remove(made.root, made.token)
+        # A build mutated during copy_tree is still caught and refused.
+        self.use_fresh_source()
+        real_copy_tree = writes.copy_tree
+
+        def mutate_during_copy(plan: writes.Plan) -> None:
+            real_copy_tree(plan)
+            self.git(self.source / "remotes" / "origin.git", "update-ref", "refs/heads/stray", self.manifest["commits"][0])
+
+        with mock.patch.object(writes, "copy_tree", side_effect=mutate_during_copy):
+            with self.assertRaisesRegex(SystemExit, "changed while it was copied"):
+                writes.fresh_copy(self.plan, "cand")
+        self.assertFalse(self.plan.root.exists())
 
 
 class LaunchTest(GitCase):
@@ -548,6 +620,7 @@ class LaunchTest(GitCase):
                          "the app may still be running in it")
 
     def test_a_launch_that_changes_the_builds_bare_remote_fails(self) -> None:
+        self.use_fresh_source()
         record, _ = self.launch(self.root / "run" / "one", "touches the build")
         self.assertEqual(record["error"], "the fixture's state changed during the launch")
         self.assertFalse(record["fixture_unchanged"])

@@ -1516,14 +1516,17 @@ groups were whole modules; the job deals single tests.
 The job's test step,
 `Test development, gate, native-QA and CI tooling side by side`, runs
 `python3 scripts/ci/tooling_suites.py run` (with `--skip-ci-tests` on Linux,
-where the dedicated `ci-tests` job covers `scripts/ci/tests`). When this step
-was introduced it started six processes (three sharded groups of the since-retired
-`scripts/agent_loop` suite plus `native-qa-tooling`, `operator-tooling`, and
-`ci-tests`); after `scripts/agent_loop` and `scripts/operator` were retired it
-starts the four active tooling suites side by side, each under
-`metrics.py measure` and in a session of its own: `dev-tooling`, `gate-tooling`,
-`native-qa-tooling`, and `ci-tests`. Their records appear as one row and one log
-group each in the summary and diagnostics artifact.
+where the dedicated `ci-tests` job runs
+`python3 scripts/ci/tooling_suites.py unittest-parallel --start scripts/ci/tests --pattern 'test_*.py'`).
+When this step was introduced it started six processes (three sharded groups of
+the since-retired `scripts/agent_loop` suite plus `native-qa-tooling`,
+`operator-tooling`, and `ci-tests`); after `scripts/agent_loop` and
+`scripts/operator` were retired it starts the four active tooling suites side
+by side, each under `metrics.py measure` and in a session of its own:
+`dev-tooling`, `gate-tooling`, `native-qa-tooling`, and `ci-tests` (with
+`native-qa-tooling` and `ci-tests` using `tooling_suites.py unittest-parallel`
+for file-level concurrency and deterministic output). Their records appear as
+one row and one log group each in the summary and diagnostics artifact.
 
 - **All suites run to their end, and any failure fails the step.** No process is
   ended because another failed, nothing is retried or allowed to fail, and any
