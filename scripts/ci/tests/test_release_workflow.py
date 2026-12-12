@@ -34,8 +34,12 @@ SHA = "a" * 40
 TAG = "b" * 40
 LOCK = "c" * 64
 REQUIRED = ["Quality gate", "Rust formatting",
-            "Rust tests · macos-15 · 1/3", "Rust tests · macos-15 · 2/3", "Rust tests · macos-15 · 3/3",
-            "Rust tests · ubuntu-24.04 · 1/2", "Rust tests · ubuntu-24.04 · 2/2",
+            "Rust build · macos-15",
+            "Rust tests · macos-15 · 1/4", "Rust tests · macos-15 · 2/4",
+            "Rust tests · macos-15 · 3/4", "Rust tests · macos-15 · 4/4",
+            "Rust build · ubuntu-24.04",
+            "Rust tests · ubuntu-24.04 · 1/4", "Rust tests · ubuntu-24.04 · 2/4",
+            "Rust tests · ubuntu-24.04 · 3/4", "Rust tests · ubuntu-24.04 · 4/4",
             "Rust Clippy · macos-15", "Rust Clippy · ubuntu-24.04",
             "Rust release · macos-26", "Rust release · ubuntu-24.04", "Rust release · ubuntu-24.04-arm"]
 ARM_RELEASE_JOB = "Rust release · ubuntu-24.04-arm"
@@ -72,6 +76,7 @@ class FakeGitHub:
         self.assets = []
         self.contents = {}
         self.calls = []
+        self.downloads = []
         self.main = SHA
         self.tag = TAG
         self.peeled = SHA
@@ -125,6 +130,7 @@ class FakeGitHub:
         return copy.deepcopy(item)
 
     def download_digest(self, item):
+        self.downloads.append((item["id"], item["name"]))
         return hashlib.sha256(self.contents[item["id"]]).hexdigest()
 
 
@@ -1626,29 +1632,7 @@ class Trust(unittest.TestCase):
             if not name:
                 continue
             # Every matrix axis in the name, expanded from `include:`, `fromJSON(...)` in changes.py, or inline lists.
-            if "matrix: ${{ fromJSON(needs.changes.outputs.debug-matrix) }}" in block:
-                import importlib.util as _iu
-                _spec = _iu.spec_from_file_location("ci_changes_check", ROOT / "scripts/ci/changes.py")
-                _mod = _iu.module_from_spec(_spec)
-                _spec.loader.exec_module(_mod)
-                names = []
-                for entry in _mod.DEBUG_MATRIX_FULL["include"]:
-                    rendered = name.group(1)
-                    for key, value in entry.items():
-                        rendered = rendered.replace(f"${{{{ matrix.{key} }}}}", str(value))
-                    names.append(rendered)
-            elif "matrix: ${{ fromJSON(needs.changes.outputs.arch-matrix) }}" in block:
-                import importlib.util as _iu
-                _spec = _iu.spec_from_file_location("ci_changes_check", ROOT / "scripts/ci/changes.py")
-                _mod = _iu.module_from_spec(_spec)
-                _spec.loader.exec_module(_mod)
-                names = []
-                for entry in _mod.ARCH_MATRIX_FULL["include"]:
-                    rendered = name.group(1)
-                    for key, value in entry.items():
-                        rendered = rendered.replace(f"${{{{ matrix.{key} }}}}", str(value))
-                    names.append(rendered)
-            elif "matrix: ${{ fromJSON(needs.changes.outputs.image-privacy-matrix) }}" in block:
+            if "matrix: ${{ fromJSON(needs.changes.outputs.image-privacy-matrix) }}" in block:
                 import importlib.util as _iu
                 _spec = _iu.spec_from_file_location("ci_changes_check", ROOT / "scripts/ci/changes.py")
                 _mod = _iu.module_from_spec(_spec)
@@ -1687,23 +1671,28 @@ class Trust(unittest.TestCase):
             produced.update(names)
         required = set(github.quality_evidence(FakeGitHub(), SHA, 45)["required_jobs"])
         self.assertLessEqual(required, produced)
-        # All shards of each required platform (3 macOS + 2 Ubuntu), so no release counts partial suites.
+        # All build jobs and all shards of each required platform (4 macOS + 4 Ubuntu), so no release counts partial suites.
+        builds = sorted(name for name in produced if name.startswith("Rust build · ") and "archlinux" not in name)
+        self.assertEqual(builds, sorted(name for name in required if name.startswith("Rust build · ")))
+        self.assertEqual(len(builds), 2)
         tests = sorted(name for name in produced if name.startswith("Rust tests · ") and "archlinux" not in name)
         self.assertEqual(tests, sorted(name for name in required if name.startswith("Rust tests · ")))
-        self.assertEqual(len(tests), 5)
+        self.assertEqual(len(tests), 8)
         # The later job that downloads and verifies the Linux packages has names of its own, one a leg.
-        # The preflight's twelve names include all five test shards; Arch and package-transfer remain required via Quality gate.
+        # The preflight's seventeen names include both build jobs and all eight test shards; Arch and package-transfer remain required via Quality gate.
         transfer = sorted(name for name in produced if name.startswith("Package transfer"))
         self.assertEqual(transfer, ["Package transfer · ubuntu-24.04", "Package transfer · ubuntu-24.04-arm"])
         self.assertEqual(sorted(required), sorted(REQUIRED))
-        self.assertEqual(len(required), 12)
+        self.assertEqual(len(required), 17)
         self.assertFalse(required & set(transfer))
         self.assertIn("Quality gate", required)
 
     def test_every_test_shard_is_required_and_no_unsharded_job_stands_in_for_one(self):
         shards = [name for name in REQUIRED if name.startswith("Rust tests · ")]
-        self.assertEqual(shards, ["Rust tests · macos-15 · 1/3", "Rust tests · macos-15 · 2/3", "Rust tests · macos-15 · 3/3",
-                                  "Rust tests · ubuntu-24.04 · 1/2", "Rust tests · ubuntu-24.04 · 2/2"])
+        self.assertEqual(shards, ["Rust tests · macos-15 · 1/4", "Rust tests · macos-15 · 2/4",
+                                  "Rust tests · macos-15 · 3/4", "Rust tests · macos-15 · 4/4",
+                                  "Rust tests · ubuntu-24.04 · 1/4", "Rust tests · ubuntu-24.04 · 2/4",
+                                  "Rust tests · ubuntu-24.04 · 3/4", "Rust tests · ubuntu-24.04 · 4/4"])
         for shard in shards:
             for variant in ("missing", "duplicate", "unsharded", "skipped", "failure", "cancelled"):
                 with self.subTest(shard=shard, variant=variant):
@@ -1762,6 +1751,46 @@ class Publication(Fixture):
         self.assertEqual(sum(call[0] == "POST" for call in api.calls), 1)
         self.assertEqual(sum(call[0] == "PATCH" for call in api.calls), 1)
         self.assertTrue(all(op["state"] == "verified" for op in result["operations"]))
+        # Each uploaded asset is downloaded and SHA-256-verified exactly once
+        # immediately after upload (no redundant second full-asset download pass).
+        self.assertEqual(len(api.downloads), len(api.assets))
+        self.assertEqual(sorted(name for _, name in api.downloads), sorted(item["name"] for item in api.assets))
+
+    def test_publish_refuses_draft_asset_drift_before_publishing_without_redownload(self):
+        output = self.assembled()
+        for label, mutate in (
+            ("replaced-id", lambda assets: assets[0].update(id=999)),
+            ("changed-size", lambda assets: assets[0].update(size=assets[0]["size"] + 1)),
+            ("non-uploaded-state", lambda assets: assets[0].update(state="starter")),
+            ("mismatched-digest", lambda assets: assets[0].update(digest="sha256:" + "0" * 64)),
+            ("missing-asset", lambda assets: assets.pop()),
+            ("extra-asset", lambda assets: assets.append({"name": "unexpected.bin", "id": 999, "size": 1, "state": "uploaded"})),
+        ):
+            with self.subTest(drift=label):
+                api = FakeGitHub()
+                orig_pages = api.pages
+
+                def drifted_pages(route, key=None, _orig=orig_pages, _mutate=mutate):
+                    items = _orig(route, key)
+                    if route.endswith("/assets"):
+                        _mutate(items)
+                    return items
+
+                api.pages = drifted_pages
+                with self.assertRaisesRegex(github.Error, "Final remote asset set"):
+                    self.publish(api, output, f"drift-{label}.json")
+                self.assertTrue(api.releases[0]["draft"])
+                self.assertEqual(sum(call[0] == "PATCH" for call in api.calls), 0)
+
+    def test_release_workflow_checkouts_use_blobless_full_history(self):
+        text = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        checkouts = re.findall(r"uses: actions/checkout@[0-9a-f]{40}[^\n]*\n(?:        with:\n(?:          [^\n]+\n)+)", text)
+        self.assertEqual(len(checkouts), 10)
+        for idx, block in enumerate(checkouts, 1):
+            with self.subTest(checkout=idx):
+                self.assertIn("          fetch-depth: 0\n", block)
+                self.assertIn("          filter: blob:none\n", block)
+                self.assertIn("          persist-credentials: false\n", block)
 
     def test_linux_publication_uploads_both_archives_and_debs_with_checksums_and_manifests(self):
         output = self.assembled()

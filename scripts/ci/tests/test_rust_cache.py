@@ -521,6 +521,21 @@ class CacheFixture(unittest.TestCase):
             self.assertNotEqual((self.root / doc).stat().st_mtime_ns, cache.VENDOR_MTIME_NS)
             self.file(self.root / doc, b"doc v2\n")
         self.assertEqual(self.prepared()["CI_RUST_CACHE_KEY"], before)
+        # Non-workspace docs/ and website/ Cargo files (e.g., docs/benchmarks/) stay
+        # out of keyed_inputs so sparse checkouts omitting them match full checkouts.
+        for excluded in (
+            "docs/benchmarks/bench-sample/Cargo.toml",
+            "docs/benchmarks/bench-sample/Cargo.lock",
+            "website/sample/Cargo.toml",
+        ):
+            self.file(self.root / excluded, b"[package]\nname = \"scratch\"\n")
+            subprocess.run(["git", "-C", str(self.root), "add", excluded], check=True)
+        self.assertEqual(self.prepared()["CI_RUST_CACHE_KEY"], before)
+        # Even when omitted from disk (as in sparse-checkout), source_identity stays identical.
+        (self.root / "docs/benchmarks/bench-sample/Cargo.toml").unlink()
+        (self.root / "docs/benchmarks/bench-sample/Cargo.lock").unlink()
+        (self.root / "website/sample/Cargo.toml").unlink()
+        self.assertEqual(self.prepared()["CI_RUST_CACHE_KEY"], before)
 
     def test_both_upstream_steps_root_at_crates_and_keep_members_out(self):
         steps = (ROOT / ".github/actions/setup-rust/action.yml").read_text().split("uses: Swatinem/rust-cache@")[1:]
@@ -556,8 +571,8 @@ class CacheFixture(unittest.TestCase):
                     [step for step in steps if "phase: finish" in step])
 
         quality_setup, quality_finish = setup_steps("quality.yml")
-        # The Ubuntu and macOS tests, their Clippy, split Linux/macOS release builds, and Arch.
-        self.assertEqual(len(quality_setup), 5)
+        # Build-once macOS, Ubuntu, and Arch jobs, Clippy, plus split Linux/macOS release builds.
+        self.assertEqual(len(quality_setup), 6)
         self.assertTrue(all("vendor-reuse: true" in step for step in quality_setup))
         self.assertFalse(any("vendor-reuse" in step for step in quality_finish))
         release_setup, _ = setup_steps("release.yml")
@@ -667,9 +682,11 @@ class CacheFixture(unittest.TestCase):
 
     def test_arch_keys_every_library_the_job_installs_and_never_the_whole_inventory(self):
         text = (ROOT / ".github/workflows/quality.yml").read_text()
-        job = text.split("\n  rust-arch:\n", 1)[1].split("\n  image-privacy:\n", 1)[0]
-        command = re.search(r"pacman -Su ((?:[^\n]*\\\n)+[^\n]*)\n", job).group(1)
-        installed = set(command.replace("\\", " ").split()) - {"--noconfirm", "--noprogressbar", "--needed"}
+        job = text.split("\n  rust-build-arch:\n", 1)[1].split("\n  rust-test-arch:\n", 1)[0]
+        runtime_cmd = re.search(r"pacman -Su ((?:[^\n]*\\\n)+[^\n]*)\n", job).group(1)
+        build_cmd = re.search(r"pacman -S ((?:[^\n]*\\\n)+[^\n]*)\n", job).group(1)
+        flags = {"--noconfirm", "--noprogressbar", "--needed"}
+        installed = (set(runtime_cmd.replace("\\", " ").split()) | set(build_cmd.replace("\\", " ").split())) - flags
         # Tools whose versions never reach compiled output; rustup's toolchain
         # is keyed by `rustc -vV` instead.
         tools = {"base-devel", "git", "openssh", "python", "rustup", "ca-certificates"}
@@ -1316,15 +1333,18 @@ class CacheFixture(unittest.TestCase):
 
     def test_only_the_jobs_whose_key_holds_the_pin_install_nextest_from_the_cached_archive(self):
         workflows = {name: (ROOT / ".github/workflows" / name).read_text() for name in ("quality.yml", "release.yml")}
-        command = ('python3 scripts/ci/tools.py install-nextest --directory "$RUNNER_TEMP/cargo-nextest" '
-                   '--path-file "$GITHUB_PATH" --archive-cache "$CI_RUST_CACHE_TOOL_ARCHIVES"')
+        build_command = ('python3 scripts/ci/tools.py install-nextest --directory "$RUNNER_TEMP/cargo-nextest" '
+                         '--path-file "$GITHUB_PATH" --archive-cache "$CI_RUST_CACHE_TOOL_ARCHIVES" '
+                         '--copy-archive "$RUNNER_TEMP/nextest-bundle"')
+        shard_command = ('python3 scripts/ci/tools.py install-nextest --directory "$RUNNER_TEMP/cargo-nextest" '
+                         '--path-file "$GITHUB_PATH" --archive-cache "$RUNNER_TEMP/nextest-bundle" --offline --direct')
         installing = {name: job for name, job in setup_jobs(workflows["quality.yml"]).items() if "install-nextest" in job}
-        self.assertEqual(sorted(installing), ["rust-arch", "rust-debug"])
+        self.assertEqual(sorted(installing), ["rust-build-arch", "rust-build-macos", "rust-build-ubuntu"])
         for name, job in installing.items():
             with self.subTest(job=name):
                 steps = job.split("\n      - ")[1:]
                 (install,) = [step.split("\n      #")[0] for step in steps if "install-nextest" in step]
-                self.assertEqual([line.split(" -- ", 1)[1] for line in re.findall(r"^        run: (.*)$", install, re.M)], [command])
+                self.assertEqual([line.split(" -- ", 1)[1] for line in re.findall(r"^        run: (.*)$", install, re.M)], [build_command])
                 # Anonymous, as before: no token, secret or variable of the step's own.
                 for unwanted in ("env:", "secrets.", "github.token", "GITHUB_TOKEN"):
                     self.assertNotIn(unwanted, install)
@@ -1338,10 +1358,22 @@ class CacheFixture(unittest.TestCase):
                 self.assertLess(setups[0], position)
                 self.assertLess(position, setups[1])
                 self.assertEqual(set(re.findall(r"^          profile: (.*)$", job, re.M)), cache.TOOL_PROFILES)
+        # Downstream test shards have no setup-rust action and install nextest offline from the build artifact.
+        all_blocks = re.split(r"^  ([a-z][a-z0-9-]*):\n", workflows["quality.yml"].split("\njobs:\n", 1)[1], flags=re.M)
+        by_job = dict(zip(all_blocks[1::2], all_blocks[2::2]))
+        offline_jobs = {name: job for name, job in by_job.items()
+                        if "install-nextest" in job and name not in installing}
+        self.assertEqual(sorted(offline_jobs), ["rust-test-arch", "rust-test-macos", "rust-test-ubuntu"])
+        for name, job in offline_jobs.items():
+            with self.subTest(offline_job=name):
+                steps = job.split("\n      - ")[1:]
+                (install,) = [step.split("\n      #")[0] for step in steps if "install-nextest" in step]
+                self.assertEqual([line.split(" -- ", 1)[1] for line in re.findall(r"^        run: (.*)$", install, re.M)], [shard_command])
+                self.assertNotIn("uses: ./.github/actions/setup-rust", job)
         # The executable's directory is no cached path: neither the isolated Cargo home nor the target.
-        self.assertNotIn("gitturtle-cargo", command.split("--archive-cache")[0])
-        self.assertNotIn("target", command.split("--archive-cache")[0])
-        self.assertEqual(sum(text.count("install-nextest") for text in workflows.values()), 2)
+        self.assertNotIn("gitturtle-cargo", build_command.split("--archive-cache")[0])
+        self.assertNotIn("target", build_command.split("--archive-cache")[0])
+        self.assertEqual(sum(text.count("install-nextest") for text in workflows.values()), 6)
         # Clippy restores the same debug entry with the same inputs and installs nothing.
         clippy = setup_jobs(workflows["quality.yml"])["rust-clippy"]
         self.assertEqual(set(re.findall(r"^          profile: (.*)$", clippy, re.M)), cache.TOOL_PROFILES)
@@ -3434,7 +3466,8 @@ class UbuntuKeyPreconditions(unittest.TestCase):
     def test_no_job_installs_packages_after_the_setup_action_took_its_snapshot(self):
         workflows = {name: (ROOT / ".github/workflows" / name).read_text() for name in ("quality.yml", "release.yml")}
         self.assertEqual(sorted(setup_jobs(workflows["quality.yml"])),
-                         ["rust-arch", "rust-clippy", "rust-debug", "rust-release-linux", "rust-release-macos"])
+                         ["rust-build-arch", "rust-build-macos", "rust-build-ubuntu",
+                          "rust-clippy", "rust-release-linux", "rust-release-macos"])
         self.assertEqual(sorted(setup_jobs(workflows["release.yml"])), ["build-linux", "build-macos"])
         for name, text in workflows.items():
             with self.subTest(workflow=name):

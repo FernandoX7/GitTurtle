@@ -265,6 +265,8 @@ def keyed_inputs(root):
     for raw in sorted(filter(None, names)):
         name = raw.decode("utf-8", errors="surrogateescape")
         path = Path(name)
+        if name.startswith(("docs/", "website/")):
+            continue
         if name.startswith(VENDOR_PREFIX) and path.name in VENDOR_DOC_NAMES:
             continue
         if (name.startswith(VENDOR_PREFIX) or name.startswith(".github/actions/setup-rust/")

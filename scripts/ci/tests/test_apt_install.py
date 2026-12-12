@@ -286,9 +286,10 @@ class Deadlines(HelperFixture):
                 if "scripts/ci/apt_install.py" in job or "uses: ./.github/actions/setup-rust" in job:
                     (minutes,) = re.findall(r"^    timeout-minutes: (\d+)$", job, re.MULTILINE)
                     limits[f"{name} {job.strip().split(':', 1)[0]}"] = int(minutes)
-        self.assertEqual(limits, {"quality.yml rust-debug": 60, "quality.yml rust-clippy": 45,
+        self.assertEqual(limits, {"quality.yml rust-build-macos": 45, "quality.yml rust-build-ubuntu": 45,
+                                  "quality.yml rust-test-ubuntu": 30, "quality.yml rust-clippy": 45,
                                   "quality.yml rust-release-linux": 45, "quality.yml rust-release-macos": 45,
-                                  "quality.yml rust-arch": 60, "quality.yml image-privacy": 90,
+                                  "quality.yml rust-build-arch": 45, "quality.yml image-privacy": 90,
                                   "quality.yml package-transfer": 30,
                                   "release.yml build-linux": 60, "release.yml build-macos": 60})
         for job, minutes in limits.items():
@@ -381,19 +382,34 @@ def helper_calls(text):
 class Callers(unittest.TestCase):
     SELECTION = ["-o", "Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources", "-o", PARTS, "--"]
 
-    def test_the_action_image_privacy_and_package_transfer_install_through_the_helper_with_the_image_ubuntu_source_file(self):
+    def test_the_action_ubuntu_tests_image_privacy_and_package_transfer_install_through_the_helper(self):
         action = (ROOT / ".github/actions/setup-rust/action.yml").read_text()
         quality = (ROOT / ".github/workflows/quality.yml").read_text()
+        ubuntu_test = quality.split("\n  rust-test-ubuntu:\n", 1)[1].split("\n  rust-clippy:\n", 1)[0]
         privacy = quality.split("\n  image-privacy:\n", 1)[1].split("\n  website:\n", 1)[0]
         transfer = quality.split("\n  package-transfer:\n", 1)[1].split("\n  quality:\n", 1)[0]
-        (build, build_minimal), (pillow,), (runtime,) = helper_calls(action), helper_calls(privacy), helper_calls(transfer)
+        (build, build_minimal), (test_runtime,), (pillow,), (runtime,) = (
+            helper_calls(action), helper_calls(ubuntu_test), helper_calls(privacy), helper_calls(transfer)
+        )
         # The selection is written once in each step, and nothing else is passed: no deadline, no other option.
         self.assertEqual(build[:5], self.SELECTION)
         self.assertEqual(build_minimal[:5], self.SELECTION)
+        self.assertEqual(test_runtime[:5], self.SELECTION)
         self.assertEqual(pillow, [*self.SELECTION, "python3-pil"])
         self.assertEqual([word for word in build[5:] if not apt_install.PACKAGE.fullmatch(word)], [])
         self.assertEqual([word for word in build_minimal[5:] if not apt_install.PACKAGE.fullmatch(word)], [])
+        self.assertEqual([word for word in test_runtime[5:] if not apt_install.PACKAGE.fullmatch(word)], [])
         self.assertEqual(set(build[5:]) - set(build_minimal[5:]), {"python3-pil", "desktop-file-utils", "xdg-utils"})
+        # Ubuntu test shards install runtime GUI/Vulkan libs + libdav1d-dev/pkg-config/gcc/libc6-dev
+        # for avif.rs's runtime header ABI test, skipping build-only -dev packages and clang.
+        self.assertLessEqual({"libdav1d-dev", "pkg-config", "gcc", "libc6-dev", "fontconfig", "libfontconfig1",
+                              "libfreetype6", "libxcb1", "libxkbcommon0", "libxkbcommon-x11-0",
+                              "libwayland-client0", "libvulkan1", "shared-mime-info", "git",
+                              "openssh-client", "python3"}, set(test_runtime[5:]))
+        self.assertFalse(set(test_runtime[5:]) & {"clang", "build-essential", "libssl-dev", "libzstd-dev",
+                                                   "libvulkan-dev", "libwayland-dev", "libxkbcommon-x11-dev",
+                                                   "libx11-xcb-dev", "libfontconfig-dev"})
+        self.assertNotIn("./.github/actions/", ubuntu_test)
         # The package transfer job runs a built executable and its installer and builds nothing: the libraries
         # the executable names and the package with the installer's two desktop-entry commands.
         self.assertEqual(runtime, [*self.SELECTION, "desktop-file-utils", "libdav1d7", "libxcb1", "libxkbcommon0",
@@ -404,7 +420,7 @@ class Callers(unittest.TestCase):
         self.assertEqual(sorted(set(runtime[5:]) & set(build[5:])), ["desktop-file-utils"])
         # The job has no setup action, so that list is everything it installs.
         self.assertNotIn("./.github/actions/", transfer)
-        self.assertEqual(helper_calls(quality), [pillow, runtime])
+        self.assertEqual(helper_calls(quality), [test_runtime, pillow, runtime])
         # Neither runs an apt command of its own beside the helper, and the release workflow installs nothing itself.
         command = re.compile(r"^(?![ \t]*#).*(?<![\w`-])apt(?:-get)?\s.*", re.MULTILINE)
         for name, text in (("action.yml", action), ("quality.yml", quality),

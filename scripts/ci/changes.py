@@ -19,37 +19,36 @@ import tempfile
 MAX_INPUT_BYTES = 4 * 1024 * 1024
 MAX_PATHS = 10000
 LANES = ("product", "tooling", "website")
-# Keep each independent required phase explicit. A successful debug (test)
-# matrix cannot compensate for a missing/cancelled Clippy matrix, release
-# matrix, formatter or the Arch Linux container job, and a successful release
-# matrix cannot compensate for the later job that downloads and verifies what
-# its Linux legs uploaded.
-JOBS = {"rust-format": "product", "rust-debug": "product", "rust-clippy": "product",
-        "rust-release-linux": "product", "rust-release-macos": "product", "package-transfer": "product",
-        "rust-arch": "product", "agent-tooling": "tooling", "website": "website"}
-# Weekly schedule refreshes only the 6 cache-owning Rust legs (2 macOS slots
-# instead of 5: macos-15 debug shard 1 + macos-26 release, plus Ubuntu/Arch
-# shard 1 and Linux release legs) without re-running formatting, Clippy,
-# ci-tests, shards 2/3, website, tooling, or package-transfer on an already-green main.
-CACHE_SEED_JOBS = frozenset({"rust-debug", "rust-arch", "rust-release-linux", "rust-release-macos"})
-DEBUG_MATRIX_FULL = {"include": [
-    {"os": "macos-15", "shard": 1, "shards": 3},
-    {"os": "macos-15", "shard": 2, "shards": 3},
-    {"os": "macos-15", "shard": 3, "shards": 3},
-    {"os": "ubuntu-24.04", "shard": 1, "shards": 2},
-    {"os": "ubuntu-24.04", "shard": 2, "shards": 2},
-]}
-DEBUG_MATRIX_SEED = {"include": [
-    {"os": "macos-15", "shard": 1, "shards": 3},
-    {"os": "ubuntu-24.04", "shard": 1, "shards": 2},
-]}
-ARCH_MATRIX_FULL = {"include": [
-    {"shard": 1, "shards": 2},
-    {"shard": 2, "shards": 2},
-]}
-ARCH_MATRIX_SEED = {"include": [
-    {"shard": 1, "shards": 2},
-]}
+# Keep each independent required phase explicit. Build-once jobs compile and run
+# doctests once per OS; sharded test jobs execute the archived binaries without
+# recompiling; a successful build cannot compensate for a failed/skipped test
+# matrix or sibling phase, and a successful release matrix cannot compensate for
+# the later job that downloads and verifies what its Linux legs uploaded.
+JOBS = {
+    "rust-format": "product",
+    "rust-build-macos": "product",
+    "rust-test-macos": "product",
+    "rust-build-ubuntu": "product",
+    "rust-test-ubuntu": "product",
+    "rust-build-arch": "product",
+    "rust-test-arch": "product",
+    "rust-clippy": "product",
+    "rust-release-linux": "product",
+    "rust-release-macos": "product",
+    "package-transfer": "product",
+    "agent-tooling": "tooling",
+    "website": "website",
+}
+# Weekly schedule refreshes only the 6 cache-owning Rust build/release legs
+# (2 macOS slots: rust-build-macos + rust-release-macos, plus Ubuntu/Arch builds
+# and Linux x64/ARM64 release legs) with zero test shards and zero archive uploads.
+CACHE_SEED_JOBS = frozenset({
+    "rust-build-macos",
+    "rust-build-ubuntu",
+    "rust-build-arch",
+    "rust-release-linux",
+    "rust-release-macos",
+})
 # Runs unconditionally in parallel with other lanes once `changes` finishes,
 # taking the full CI unit test suite off the serial `changes` critical path.
 CI_TESTS_JOB = "ci-tests"
@@ -429,14 +428,10 @@ def gate(needs: object) -> list[str]:
         outputs = changes["outputs"]
         plan = validate_plan(json.loads(outputs["plan"]))
         seed = is_cache_seed(plan)
-        expected_debug = json.dumps(DEBUG_MATRIX_SEED if seed else DEBUG_MATRIX_FULL, separators=(",", ":"))
-        expected_arch = json.dumps(ARCH_MATRIX_SEED if seed else ARCH_MATRIX_FULL, separators=(",", ":"))
         expected_image_privacy = json.dumps(image_privacy_matrix(plan), separators=(",", ":"))
         if (any(outputs.get(lane) != str(plan[lane]).lower() for lane in LANES)
                 or outputs.get("has-images") != str(plan["has_images"]).lower()
                 or outputs.get("seed-only") != str(seed).lower()
-                or outputs.get("debug-matrix") != expected_debug
-                or outputs.get("arch-matrix") != expected_arch
                 or outputs.get("image-privacy-matrix") != expected_image_privacy):
             raise PolicyError("classification outputs disagree")
     except (KeyError, TypeError, json.JSONDecodeError) as error:
@@ -506,16 +501,12 @@ def main() -> int:
             print(serialized)
             if args.output:
                 seed = is_cache_seed(plan)
-                debug_matrix = json.dumps(DEBUG_MATRIX_SEED if seed else DEBUG_MATRIX_FULL, separators=(",", ":"))
-                arch_matrix = json.dumps(ARCH_MATRIX_SEED if seed else ARCH_MATRIX_FULL, separators=(",", ":"))
                 image_privacy_mat = json.dumps(image_privacy_matrix(plan), separators=(",", ":"))
                 with args.output.open("a", encoding="utf-8") as output:
                     for lane in LANES:
                         output.write(f"{lane}={str(plan[lane]).lower()}\n")
                     output.write(f"has-images={str(plan['has_images']).lower()}\n")
                     output.write(f"seed-only={str(seed).lower()}\n")
-                    output.write(f"debug-matrix={debug_matrix}\n")
-                    output.write(f"arch-matrix={arch_matrix}\n")
                     output.write(f"image-privacy-matrix={image_privacy_mat}\n")
                     output.write(f"plan={serialized}\n")
         else:

@@ -28,8 +28,9 @@ product lane (fitting strictly within GitHub's 5-macOS concurrency cap without
 an unrelated macOS `agent-tooling` job), while pure docs, `docs/development/`
 Markdown notes (including `STATE.md`), website, or tooling merges to `main` run
 only their affected lanes without rebuilding Rust. Weekly scheduled cache-seed
-runs refresh only the 6 cache-owning Rust legs and short-circuit build/test
-steps on exact cache hits. Manual dispatch does not replace
+runs refresh only the 6 cache-owning Rust build/release legs (`rust-build-*`
+and `rust-release-*`, with zero test shards and zero archive uploads) and
+short-circuit build/test steps on exact cache hits. Manual dispatch does not replace
 PR-associated required checks. See GitHub's [event semantics](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request).
 
 The concurrency group is specific to the PR number (or branch ref for non-`main`
@@ -94,12 +95,14 @@ For pull requests:
   (`test_claude_hooks`, `test_guards`).
 - Pure product edits (`crates/`, `vendor/` outside `AGENTS.md`/`CLAUDE.md`,
   `assets/`, `.cargo/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`,
-  `deny.toml`, `typos.toml`) run the full `product` lane (formatting, locked
-  workspace tests and doctests across 3 macOS, 2 Ubuntu and 2 Arch shards,
-  strict all-target Clippy, release compilation, and both platform package
-  checks) plus mandatory `ci-tests`, without starting unrelated `agent-tooling`
-  or `website` jobs so all 5 macOS jobs fit within GitHub's 5-macOS concurrency
-  cap. Build/packaging scripts, `docs/licenses/`, workflow/repository-policy
+  `deny.toml`, `typos.toml`) run the full `product` lane (formatting, single
+  build + doctests per platform via `cargo nextest archive`, 4 macOS + 4 Ubuntu
+  + 4 Arch archived test shards, strict all-target Clippy, release compilation,
+  and both platform package checks) plus mandatory `ci-tests`, without starting
+  unrelated `agent-tooling` or `website` jobs so Wave 1 (`rust-build-macos`,
+  `rust-clippy · macos-15`, `rust-release · macos-26` = 3 slots) and Wave 2 (4
+  `macos-15` test shards + `rust-release · macos-26` = 5 slots) stay strictly
+  within GitHub's 5-macOS concurrency cap. Build/packaging scripts, `docs/licenses/`, workflow/repository-policy
   changes and unrecognized paths fail closed and run **all** lanes.
 
 Routing uses complete local Git diffs after `checkout` fetches history, avoiding
@@ -131,9 +134,10 @@ by GitHub's existing repository policy; C1 must observe a real approved fork run
 
 ### Stable gate and compatibility
 
-`Quality gate` runs with `always()` after classification, formatting, the test,
-Clippy and release platform matrices, the package transfer job that follows the
-release matrix, the Arch Linux container job, development tooling,
+`Quality gate` runs with `always()` after classification, formatting, the
+per-platform build and archived test shard jobs (`rust-build-{macos,ubuntu,arch}`
+and `rust-test-{macos,ubuntu,arch}`), Clippy and release platform matrices, the
+package transfer job that follows the Linux release matrix, development tooling,
 the image privacy scan and the Website call. It requires successful classification
 and success for each required lane and for the image privacy job, whose recorded status it prints. A skipped lane is accepted only when the recorded classification says it is
 unneeded. Failures, cancellations, unexpected skips, absent jobs, mismatched
@@ -149,16 +153,18 @@ see [the package transfer job](ci-artifacts.md#find-and-verify-a-download). Each
 `fail-fast: false` so one platform failure does not discard the other platform's
 diagnostics. A checkout/evaluator failure also leaves the gate unsuccessful.
 
-The actual platform work is named `Rust tests · <platform> · <shard>/<total>`,
-`Rust Clippy · <platform>`, `Rust release · <platform>` and, for the two Linux
-release platforms, `Package transfer · <platform>`. The test platforms are
-`macos-15` (three shards: `1/3`..`3/3`), `ubuntu-24.04` (two shards: `1/2`, `2/2`)
-and `archlinux` (two shards: `1/2`, `2/2`) under [test shards](#test-shards)
-(until November 3, 2026 tests and Clippy were one `Rust tests and Clippy · <platform>`
-job, and until November 19, 2026 each platform's tests were one `Rust tests · <platform>`
-job). `Rust formatting` checks the workspace once on Ubuntu. The aggregate cannot pass a product change unless
-the three platform matrices, the package transfer job, the Arch Linux matrix, formatting and other required lanes
-succeed; documentation changes may pass after
+The actual platform work is named `Rust build · <platform>`,
+`Rust tests · <platform> · <shard>/<total>`, `Rust Clippy · <platform>`,
+`Rust release · <platform>` and, for the two Linux release platforms,
+`Package transfer · <platform>`. The test platforms are `macos-15` (four shards:
+`1/4`..`4/4`), `ubuntu-24.04` (four shards: `1/4`..`4/4`) and `archlinux` (four
+shards: `1/4`..`4/4`) under [test shards](#test-shards) (until November 3, 2026
+tests and Clippy were one `Rust tests and Clippy · <platform>` job; until
+November 19, 2026 each platform's tests were one `Rust tests · <platform>` job;
+and until December 12, 2026 each shard compiled the workspace independently).
+`Rust formatting` checks the workspace once on Ubuntu. The aggregate cannot pass a product change unless
+the build jobs, archived test shard matrices, Clippy and release matrices, the
+package transfer job, formatting and other required lanes succeed; documentation changes may pass after
 justified skips. This avoids GitHub's [skipped-job success behavior](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks)
 silently bypassing a failed dependency.
 
@@ -368,27 +374,34 @@ scripts/gate.py full` runs the same scan when a templates directory is configure
 
 ## Parallel validation and coverage
 
-After classification, the selected jobs have no build dependencies on each other:
+After classification, build, Clippy, release, and formatting jobs start in parallel,
+and each platform's archived test shards start as soon as its single build job completes:
 
 - `Rust formatting` checks `cargo fmt --all -- --check` on Ubuntu with the pinned
   workspace toolchain. It installs no native packages and restores no target cache.
-- `Rust tests · macos-15 · 1/3`, `· 2/3`, and `· 3/3` (three shards), plus
-  `Rust tests · ubuntu-24.04 · 1/2` and `· 2/2` (two shards), each restore the
-  **debug** cache, install the
-  [pinned cargo-nextest](#test-execution-with-nextest) and run
-  `cargo nextest run --locked --workspace --lib --tests -P ci --no-fail-fast --timings
-  --partition "hash:$SHARD/$SHARDS"`: every shard builds the workspace's unit
-  and integration tests (skipping unused example targets and the 0-test binary
-  harness) and runs its hash bucket of them (see [Test shards](#test-shards)).
-  Shard 1 alone then runs `cargo test --locked --workspace --doc --timings` and,
-  on a push to `main`, saves the debug cache once its own steps have succeeded.
-  There is no package, test-name, or feature filter that removes any
-  platform-conditional tests.
+- `Rust build · macos-15`, `Rust build · ubuntu-24.04`, and `Rust build · archlinux`
+  each restore that platform's **debug** cache, install the
+  [pinned cargo-nextest](#test-execution-with-nextest), compile the workspace
+  once via `cargo nextest archive --locked --workspace --lib --tests --archive-format tar-zst`,
+  immediately run `cargo test --locked --workspace --doc --timings` while
+  `target/debug` is hot, check Linux `libdav1d` ELF linkage once on Ubuntu and
+  Arch, upload a 1-day ephemeral run bundle (`compression-level: 0`, skipped on
+  `seed-only == 'true'`), and run `setup-rust` `phase: finish` once as the
+  platform's single debug cache writer (on `main` only).
+- `Rust tests · macos-15 · 1/4`..`4/4`, `Rust tests · ubuntu-24.04 · 1/4`..`4/4`,
+  and `Rust tests · archlinux · 1/4`..`4/4` (four shards per platform) skip
+  `rustup`, Cargo cache restore, and Rust compilation completely. Each shard
+  downloads its platform's ephemeral build bundle with `digest-mismatch: error`,
+  verifies the bundled pinned `cargo-nextest` archive offline against its
+  committed SHA-256 (`scripts/ci/tools.py install-nextest --offline --direct`),
+  and runs `cargo nextest run --archive-file ... --workspace-remap "$GITHUB_WORKSPACE" -P ci --no-fail-fast --partition "hash:$SHARD/4"`
+  (see [Test shards](#test-shards)). There is no package, test-name, or feature
+  filter that removes any platform-conditional tests.
 - `Rust Clippy · macos-15` and `· ubuntu-24.04` run beside them on the same
   platforms and trigger. Each restores the same platform's **debug** cache (same
   profile, runner and environment, so the same key) and runs
   `cargo clippy --locked --workspace --all-targets --timings -- -D warnings`. It
-  never saves: it has no `finish` phase, so shard 1 of the test job remains the only writer of
+  never saves: it has no `finish` phase, so `rust-build-*` remains the only writer of
   that entry (see [Why separate test and Clippy jobs](#why-separate-test-and-clippy-jobs)).
 - `Rust release · ubuntu-24.04` and `· ubuntu-24.04-arm` (`rust-release-linux`)
   and `Rust release · macos-26` (`rust-release-macos`) are split into separate
@@ -420,13 +433,23 @@ After classification, the selected jobs have no build dependencies on each other
   downloaded bytes. It compiles nothing, restores no cache and repeats nothing:
   a failed download fails the job. The [artifact runbook](ci-artifacts.md#find-and-verify-a-download)
   describes its checks, what its green means and what a red one is.
-- `Rust tests · archlinux · 1/2` and `· 2/2` run the same nextest and doctest commands as the debug
-  jobs, in the same two shards, inside a digest-pinned Arch Linux container, against that day's Arch
-  packages, with a Rust cache keyed on the Arch packages that reach compiled
-  output. See
+- `Rust build · archlinux` and `Rust tests · archlinux · 1/4`..`4/4` compile
+  once inside the digest-pinned Arch Linux container and run the four archived
+  test shards offline against the exact signed runtime `.pkg.tar.zst` set
+  snapshotted during the build job, with a Rust cache keyed on the Arch packages
+  that reach compiled output. See
   [Arch Linux container job](#arch-linux-container-job).
+- Safe sparse checkouts and blobless clones: every Rust build, test, Clippy,
+  and release job in `quality.yml` uses `filter: blob:none` with
+  `sparse-checkout` excluding `docs/evidence/`, `docs/benchmarks/`,
+  `docs/screenshots/`, and `website/` (skipping ~182 MiB of non-code media on
+  every Rust runner), and `package-transfer` checks out only `scripts/`. The
+  `changes` job keeps a full tree checkout so classification and doc/guidance
+  checks see every tracked file. `.github/actions/setup-rust/cache.py` ignores
+  `docs/` and `website/` manifests so sparse checkouts compute identical cache
+  keys to full checkouts.
 - Only macOS optimized compilation and packaging use the standard ARM64 macOS 26
-  runner. Tests, doctests, strict Clippy and development tooling remain on macOS 15.
+  runner. Builds, tests, doctests, strict Clippy and development tooling remain on macOS 15.
   The shared `scripts/release/workflow.py select-xcode` command pre-filters
   `/Applications/Xcode*.app` via `Contents/version.plist` and verifies the
   newest installed Xcode 26.0 or later via `xcodebuild -version` before cache
@@ -437,17 +460,20 @@ After classification, the selected jobs have no build dependencies on each other
   fixtures, pinned `actionlint`, and pinned offline `zizmor v1.33.1`
   (`--offline --min-severity medium .github/workflows .github/actions`) on
   every workflow even for documentation-only changes.
-- Debug test, Clippy, and Arch Linux legs share
-  `CARGO_PROFILE_TEST_DEBUG=line-tables-only` so test compilation avoids full
-  DWARF emission while preserving file-and-line panic backtraces and unified
-  cache keys.
+- Debug build and Clippy jobs (`rust-build-{macos,ubuntu,arch}` and `rust-clippy`)
+  share `CARGO_PROFILE_TEST_DEBUG=0`. Panic `file:line` locations come from Rust
+  `#[track_caller]` location tables rather than DWARF, macOS defaults to
+  `split-debuginfo = "unpacked"` (whose `.rcgu.o` DWARF files are not included in
+  nextest archives anyway, saving ~598 MiB of macOS DWARF I/O), Linux archives
+  stay compact, and Clippy keeps the exact same debug cache key as `rust-build-*`.
 - Exact Rust cache hits (`CI_RUST_CACHE_HIT=true` exported by
   `.github/actions/setup-rust/cache.py` during restore) skip the `finish`
   cache bound/save step so repeated warm runs avoid redundant cache churn.
 - Weekly `schedule` runs use `cache_seed_plan()` (`seed-only=true`), running
-  only shard-1 debug legs (`ubuntu-24.04`, `macos-15`, `archlinux`) plus the
-  three release legs (`rust-release-linux` and `rust-release-macos`) — 6 jobs
-  and 2 macOS runner slots instead of the full suite — while skipping
+  only the 6 cache-owning Rust build/release jobs (`rust-build-macos`,
+  `rust-build-ubuntu`, `rust-build-arch`, `rust-release-linux`, and
+  `rust-release-macos`) — 0 test shards, 0 archive uploads, and 2 macOS runner
+  slots instead of the full suite — while skipping
   `ci-tests`, artifact uploads, formatting, Clippy, tooling, and website jobs.
   When a weekly seed leg gets an exact cache hit (`steps.setup.outputs.cache-hit == 'true'`),
   post-setup compile/test/package/finish steps short-circuit because the restore
@@ -455,16 +481,20 @@ After classification, the selected jobs have no build dependencies on each other
   and save normally.
 
 The existing change classifier owns selection, the setup action owns each cache's
-lifetime, and the gate owns the final result. No new cross-job build artifact or
-mutable shared target directory is introduced. Debug/release use separate fresh
+lifetime, and the gate owns the final result. Each platform's single build job
+produces one read-only 1-day ephemeral `tar-zst` nextest archive bundle consumed
+with `digest-mismatch: error` by its four test shards; no mutable shared target
+directory is introduced. Debug/release use separate fresh
 runners and matching setup/finish profiles; a finish cannot remove another lane's
-inputs. The Clippy jobs and the second test shard only read the debug entry, so they cannot race the
-first shard's save or leave it an entry without the test build.
-Package/artifact consumers must precede finish because its successful-main
-cleanup can remove the application executable. The final gate requires the
-formatter, the test, Clippy and release platform matrices and the Arch Linux matrix, in addition to
+inputs. The Clippy jobs only read the debug entry and the archived test shards do
+not touch the Rust cache at all, so `rust-build-*` remains the sole writer of
+each platform's debug cache entry.
+Package/artifact consumers (including nextest archive creation and doctests) must
+precede finish because its successful-main cleanup can remove compiled executables.
+The final gate requires the formatter, the per-platform build and archived test
+shard jobs, Clippy and release platform matrices, and `package-transfer`, in addition to
 tooling/Website according to the recorded plan. A successful test matrix cannot
-cover a failed, cancelled, missing or unexpectedly skipped Clippy or release matrix, and a test matrix
+cover a failed, cancelled, missing or unexpectedly skipped build, Clippy, or release job, and a test matrix
 is successful only when each of its [shards](#test-shards) is. Removing the transitional mirrors
 does not change that dependency or result contract.
 
@@ -694,18 +724,14 @@ GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null cargo test --locked --workspac
 ```
 
 These run every test in one go. One [shard](#test-shards)'s share is the first
-command with `--partition hash:1/2` or `--partition hash:2/2` (or `hash:1/3`..`hash:3/3`
-on macOS) added.
-
-To check that two runs executed the same tests, download each Rust test job's
-log (`gh api repos/FernandoX7/GitTurtle/actions/jobs/<job-id>/logs`) and compare them,
-one platform and one attempt at a time. Each side takes one job's log or several
-taken together, so a platform's two [shards](#test-shards) compare with an unsharded
-run or with another run's shards:
+command with `--partition hash:1/4`..`hash:4/4` added. To compare a build-once
+run with an earlier run using [`executed_tests.py`](../scripts/ci/executed_tests.py),
+pass the platform's build job log (which holds the doctests) together with all
+four test shard logs on that side:
 
 ```sh
 python3 scripts/ci/executed_tests.py compare --before cargo-test-job.log --after nextest-job.log
-python3 scripts/ci/executed_tests.py compare --before unsharded-job.log --after shard-1-job.log shard-2-job.log
+python3 scripts/ci/executed_tests.py compare --before unsharded-job.log --after build-job.log shard-1.log shard-2.log shard-3.log shard-4.log
 ```
 
 [`executed_tests.py`](../scripts/ci/executed_tests.py) reads libtest `Running` and
@@ -772,32 +798,25 @@ different. The dated
 [nextest record](benchmarks/2026-09-27-ci-nextest-tests.md) holds the hosted
 before/after durations and the test-list comparison.
 
-The Clippy matrix has two fixed OS entries and `max-parallel: 2`. The test matrix
-(`rust-debug`) runs 3 macOS 15 shards and 2 Ubuntu 24.04 shards with `max-parallel: 5`,
-the Arch Linux matrix (`rust-arch`) runs 2 shards with `max-parallel: 2`, and release
-compilation is split across `rust-release-linux` (Ubuntu 24.04 and Ubuntu 24.04 ARM,
-`max-parallel: 2`) and `rust-release-macos` (macOS 26) so `package-transfer` never
-waits for macOS. All use `fail-fast: false`.
-The test jobs, the [Arch Linux job](#arch-linux-container-job) among them, are
-bounded at 60 minutes a shard, and the Clippy and release jobs at 45. A test job's limit
-only backs up a hung step, since the profile above terminates any test after
-120 s. Unsharded, the test jobs took about 25 to 31 minutes on a normal runner, and
-[quality run 41757534359](https://github.com/FernandoX7/GitTurtle/actions/runs/41757534359)
-met a macOS runner 1.8 times slower at the median: at that pace the Arch job's
-28 minutes become about 50, inside 60 and past the earlier 45 (see
-[Why separate test and Clippy jobs](#why-separate-test-and-clippy-jobs)). The
-shards keep that limit: each still builds the whole workspace, and the limit was
-never the tests' own budget. A
-workflow policy test in `scripts/ci/tests/test_nextest.py` holds the Ubuntu and
-macOS test matrix and the Arch Linux matrix at 60 minutes. With two shards on
-each of the three test platforms, at most eleven compilation runners (four on macOS) are
-requested per Quality run, plus the independent inexpensive checks, of which
-development tooling is the fifth macOS job. Formatting is bounded
+The Clippy matrix has two fixed OS entries and `max-parallel: 2`. Each platform
+compiles once in `rust-build-macos`, `rust-build-ubuntu`, and `rust-build-arch`
+(45 minutes each), then fans out to four archived test shards (`rust-test-macos`,
+`rust-test-ubuntu`, and `rust-test-arch`, `max-parallel: 4`, 30 minutes per
+shard). Release compilation is split across `rust-release-linux` (Ubuntu 24.04
+and Ubuntu 24.04 ARM, `max-parallel: 2`, 45 minutes) and `rust-release-macos`
+(macOS 26, 45 minutes) so `package-transfer` never waits for macOS. All use
+`fail-fast: false`. A test shard's 30-minute limit only backs up a hung step,
+since the `ci` nextest profile terminates any single test after 120 s and shards
+do no Rust compilation. A workflow policy test in `scripts/ci/tests/test_nextest.py`
+holds the build jobs at 45 minutes and the test shard matrices at 30 minutes.
+Because compilation runs once per platform instead of once per shard, Wave 1 uses
+at most 3 macOS runners on a product PR (`rust-build-macos`, `rust-clippy · macos-15`,
+`rust-release · macos-26`, plus fast `agent-tooling · macos-15` when tooling changes
+= 4/5 slots) and Wave 2 runs 4 `macos-15` test shards beside `rust-release · macos-26`
+for an exact 5/5 macOS slot fit with zero queueing. Formatting is bounded
 at five minutes, policy and the final gate at five, and tooling at ten. The
-[image privacy scan](#shards) adds eight Ubuntu jobs of at most 90 minutes to every
-run. When the plan is `no-images`, `unavailable` or `no-comparison`, each ends after
-its checkout and plan; a shard with an empty slice of a scanned list ends after its
-checkout, plan and slice.
+[image privacy scan](#shards) dynamically scales from 1 to 8 Ubuntu jobs (at most
+90 minutes each) only when `has-images == 'true'`.
 GitHub may queue those jobs under the repository's existing concurrency
 limits; matrix bounds do not promise simultaneous starts. See the documented
 [matrix controls](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/run-job-variations).
@@ -807,169 +826,158 @@ may stop before artifact upload; do not claim a missing report was retained.
 
 ### Test shards
 
-Since November 19, 2026 each platform's tests run in two jobs. `rust-debug`'s
-matrix is its two platforms times two shards (`Rust tests · macos-15 · 1/2`,
-`Rust tests · macos-15 · 2/2`, `Rust tests · ubuntu-24.04 · 1/2` and
-`Rust tests · ubuntu-24.04 · 2/2`), and `rust-arch` is a matrix of its two
-(`Rust tests · archlinux · 1/2` and `Rust tests · archlinux · 2/2`). The job ids,
-and so the gate's `needs`, are unchanged.
+Since December 12, 2026 Quality uses a **Build-Once, Test-Many** architecture
+via `cargo nextest archive` (`tar-zst`). Each test platform builds once
+(`rust-build-macos`, `rust-build-ubuntu`, `rust-build-arch`) and fans out to
+four archived test shards (`Rust tests · macos-15 · 1/4`..`4/4`,
+`Rust tests · ubuntu-24.04 · 1/4`..`4/4`, and
+`Rust tests · archlinux · 1/4`..`4/4`), eliminating 7x redundant workspace
+compilation across shards (originally introduced as 2 shards/platform on
+November 19, 2026, then 3 macOS / 2 Ubuntu / 2 Arch before switching to build-once
+archives).
 
-**Why.** By November 2026 the tests themselves were the longest part of a run.
-An audit of the last 150 Quality runs on November 17, 2026 found a full
-pull-request run taking 42 minutes at the median and 54 at p95, with
-`Rust tests · macos-15` its critical path in 14 of 14 runs: 2,364 s of running
-at the median, against 1,456 s for `· ubuntu-24.04` and 1,281 s for
-`· archlinux`. In 30 sampled logs nextest's own wall time was 1,976 s on macOS,
-1,291 s on Ubuntu and 1,062 s on Arch, after a first Cargo build of 133 to 252 s
-on a cache hit. The summed per-test seconds divided by that wall time came to
-3.0 on macOS and 4.0 on Linux, the runners' core counts: the tests already use
-every core, so only more runners shorten them.
+**Why four shards (and exact 5-slot macOS proof).** Under GitHub's 5-concurrent-macOS
+runner limit ([Actions limits](https://docs.github.com/en/actions/reference/limits)),
+Wave 1 runs `rust-build-macos` + `rust-clippy · macos-15` + `rust-release · macos-26`
+(3 slots on a pure product PR, or 4/5 with fast ~35 s `agent-tooling · macos-15`).
+By the time `rust-build-macos` finishes and Wave 2 starts, `rust-clippy · macos-15`
+has already completed while `rust-release · macos-26` still holds 1 slot, leaving
+**4 macOS slots free**: 4 macOS test shards + 1 release job = **5/5 exact fit with
+zero queueing** (a 5th shard would queue behind `rust-release · macos-26`). Ubuntu
+and Arch likewise run 4 shards each on 4-core Linux runners.
 
-**Why two.** Simulated from those logs' per-test medians, a round-robin split in
-two leaves the slower shard 959 s of tests on macOS, 653 s on Ubuntu and 568 s
-on Arch. A split balanced by measured duration would give 946, 628 and 546 s, so
-nextest's own partitioning is within 5 % of the best split and needs no duration
-data. On standard runners GitHub runs at most five macOS jobs at once across an
-account's repositories on every plan below Enterprise
-([Actions limits](https://docs.github.com/en/actions/reference/limits)),
-and a full run already started four: development tooling, Clippy and the tests
-on `macos-15`, and the release build on `macos-26`. Two test shards make it
-exactly five; a third would wait in the queue. These figures are measurements of
-the unsharded jobs and a simulation from them. The hosted figures of the shards
-are recorded after their first runs.
+**What the build job does vs. what test shards do.**
+- `rust-build-{macos,ubuntu,arch}` restores the platform's debug cache, installs
+  pinned `cargo-nextest` (caching the `.tar.gz` in Cargo's cache and copying it
+  into the run bundle via `--copy-archive`), compiles the workspace once with
+  `cargo nextest archive --locked --workspace --lib --tests --archive-format tar-zst`
+  and `CARGO_PROFILE_TEST_DEBUG=0`, immediately runs `cargo test --locked --workspace --doc --timings`
+  while `target/debug` is hot, inspects Linux `libdav1d` ELF linkage once on Ubuntu
+  and Arch (`scripts/ci/libdav1d_elf.py`), uploads the 1-day ephemeral run bundle
+  with `compression-level: 0` (the archive is already zstd-compressed; uploads are
+  skipped on weekly `seed-only == 'true'` runs), and runs `setup-rust` `phase: finish`
+  as the platform's sole debug cache writer (on `main` only). On Linux, the bundle
+  also includes `gzip -1` of `$(rustup which cargo)` (~13 MiB) so
+  `crates/preview`'s offline `cargo metadata --no-deps --offline` test runs on
+  test shards without `rustup` or `rustc`; tests that spawn `gitturtle` read
+  `std::env::var_os("CARGO_BIN_EXE_gitturtle")` before falling back to `env!`.
+- `rust-test-{macos,ubuntu,arch}` skips `rustup`, Cargo cache restore, and Rust
+  compilation completely. Each shard checks out with sparse checkout (excluding
+  `docs/evidence/`, `docs/benchmarks/`, `docs/screenshots/`, `website/`),
+  downloads its platform's ephemeral run bundle with `digest-mismatch: error`,
+  verifies the bundled pinned `cargo-nextest` archive offline against its
+  committed SHA-256 (`scripts/ci/tools.py install-nextest --offline --direct`),
+  and runs `cargo nextest run --archive-file ... --workspace-remap "$GITHUB_WORKSPACE" -P ci --no-fail-fast --partition "hash:$SHARD/4"`.
+- Ubuntu test shards install only runtime GUI/Vulkan libraries (`libfontconfig1`,
+  `fontconfig`, `libfreetype6`, `libx11-6`, `libx11-xcb1`, `libxcb1`,
+  `libxkbcommon0`, `libxkbcommon-x11-0`, `libwayland-client0`, `libvulkan1`,
+  `shared-mime-info`, `ca-certificates`, `git`, `openssh-client`, `python3`) plus
+  `libdav1d-dev`, `pkg-config`, `gcc`, and `libc6-dev` (required at test runtime by
+  `crates/preview/src/avif.rs`'s `libdav1d_layouts_match_the_binding` C ABI
+  layout check), skipping `clang`, `libssl-dev`, `libzstd-dev`, `libvulkan-dev`,
+  `libwayland-dev`, `libxkbcommon-x11-dev`, `libx11-xcb-dev`, `libfontconfig-dev`,
+  and `rustup`.
 
-**The partition.** Every shard runs the same step, `cargo nextest run --locked
---workspace --lib --tests -P ci --no-fail-fast --timings --partition "hash:$SHARD/$SHARDS"`,
-with its number and total from the job's matrix (`changes.py`'s `DEBUG_MATRIX_FULL`
-with 3 macOS shards + 2 Ubuntu shards, and `ARCH_MATRIX_FULL` with 2 Arch shards).
-Hash partitioning spreads tests evenly across buckets by test name so every shard
-builds the same unit and integration test targets and each test falls in exactly one
-bucket. On weekly `schedule` cache-seed runs, `DEBUG_MATRIX_SEED` and `ARCH_MATRIX_SEED`
-run only shard 1 per platform and short-circuit post-setup build/test steps on exact
-cache hits.
-
-**What a shard builds and what only shard 1 runs.** The partition chooses among
-the built tests at run time. The same page says "By default, each job has to do
-its own build before starting a test run", and no archive passes between these
-jobs: each shard builds every test binary of the workspace. Every shard runs the
-checkout, the packed refs, the cache restore, the nextest installation, its
-slice of the tests, the summary and the diagnostics upload. Every Linux shard,
-on Ubuntu and on Arch, also prints the libdav1d link and initializer records:
-each shard's runner or container installs its own library, the two Arch
-containers upgrade separately, and the helper tests run in whichever shard the
-slice puts them, so each shard's log carries the records of the library its own
-tests met. What must happen once per platform happens in shard 1 alone
-(`if: matrix.shard == 1`): the doctest step and the setup action's `finish`
-phase. Shard 2 skips the `finish` phase, the only
-place the action registers a save, and the restore in its setup phase passes
-`save-if: false`, so like the Clippy job it can never save. Each
-platform's debug entry keeps exactly one writer, whose target directory holds
-what the unsharded job's held: the whole workspace's test build and the doctest
-build. One thing differs: on `main`, shard 1 saves when its own steps succeeded,
-even if a test in shard 2 failed. The entry holds dependency outputs keyed by
-their inputs, not test results, and the run as a whole still fails.
-
-**The cache key** does not see the shard. [`cache.py`](../.github/actions/setup-rust/cache.py)
+**The cache key** does not see any shard. [`cache.py`](../.github/actions/setup-rust/cache.py)
 keys an entry on the profile, the container name, the tracked build inputs
-(`vendor/`, the setup action, manifests, the lockfile, build scripts, the
-toolchain file and Cargo configuration), the platform's native inputs (on Ubuntu
-the packages a build reads, not the image's inventory: [Ubuntu native
-key](#ubuntu-native-key)), `rustc -vV` and the compiler-flag environment. The job's name, its matrix and the
-workflow file are not among them, and rust-cache takes that key as its
-`shared-key` in place of its job-based one. The shard number reaches only the
-tests step's own environment (`SHARD` and `SHARDS`). Both shards of a platform
-therefore compute the key of that platform's Clippy job and restore the entry
-`main` saved. On Arch the two shards upgrade their containers separately: if
-Arch publishes a keyed package between their starts, they build against
-different versions and one misses the cache, and each still runs its own share
-of the same test list.
+(`vendor/`, the setup action, manifests outside `docs/` and `website/`, the
+lockfile, build scripts, the toolchain file and Cargo configuration), the
+platform's native inputs (on Ubuntu the packages a build reads, not the image's
+inventory: [Ubuntu native key](#ubuntu-native-key)), `rustc -vV` and the
+compiler-flag environment (`CARGO_PROFILE_TEST_DEBUG=0`). `rust-build-*` and
+`rust-clippy` therefore compute the exact same debug key per platform, and
+`rust-build-*` is the sole cache writer on `main`.
 
-**Results.** `Quality gate` still needs `rust-debug` and `rust-arch` and reads
-one result for each ([`gate`](../scripts/ci/changes.py)). As for the
-[image privacy shards](#shards), a matrix's result is `success` only when every
-one of its jobs succeeded, so a failed, cancelled or timed-out shard fails the
-gate exactly as a failed test job did. Neither job has `continue-on-error`,
-`include` or `exclude`, and `fail-fast: false` lets the other shards finish and
-keep their diagnostics. The policy tests in
-[`test_nextest.py`](../scripts/ci/tests/test_nextest.py) hold those, the six leg
-names, the partition's form and total, what shard 1 alone runs, the libdav1d
-records in every Linux shard, the artifact name and the 60-minute limit. The
-[release preflight](releases.md#source-package-and-privilege-boundaries) requires
-the four macOS and Ubuntu shards by name.
+**Results.** `Quality gate` needs `rust-build-{macos,ubuntu,arch}` and
+`rust-test-{macos,ubuntu,arch}` and reads one result for each
+([`gate`](../scripts/ci/changes.py)). A matrix's result is `success` only when
+every shard succeeded, so a failed, cancelled or timed-out build job or test
+shard fails the gate. None of the jobs has `continue-on-error`, and
+`fail-fast: false` lets surviving shards finish and retain diagnostics. Policy
+tests in [`test_nextest.py`](../scripts/ci/tests/test_nextest.py) enforce the
+build/test job topology, `digest-mismatch: error`, offline nextest verification,
+hardened Arch offline installation, `CARGO_PROFILE_TEST_DEBUG=0`, sparse checkout,
+and timeout limits. The [release preflight](releases.md#source-package-and-privilege-boundaries)
+requires both macOS/Ubuntu build jobs and all eight macOS/Ubuntu test shards by name.
 
-**Diagnostics.** Two shards of one platform share the job id, the OS and the
-architecture, and the upload action refuses a name already taken in the run, so
-a test job's artifact is named
-`ci-diagnostics-<job>-<OS>-<architecture>-shard-<n>-<run>-<attempt>`. The `tests`
-measurement and log are per shard; the `doctests` measurement and the cache
-budget record are in shard 1's artifact only. A shard's nextest log also lists
-the other shard's tests: "Tests not in the current bucket are marked skipped."
-A `SKIP` line in one shard's log therefore does not by itself mean an ignored
-test.
+**Diagnostics.** Build artifacts are named
+`ci-diagnostics-rust-build-<os>-<OS>-<arch>-<run>-<attempt>` (containing build
+timings, doctests, `libdav1d` records on Linux, and cache budget records). Test
+shard artifacts are named
+`ci-diagnostics-rust-test-<os>-<OS>-<arch>-shard-<n>-<run>-<attempt>`
+(containing per-shard `tests` measurements and logs). A shard's nextest log lists
+other shards' tests as `SKIP`; a `SKIP` line in one shard's log does not by
+itself mean an ignored test.
 
 ### Arch Linux container job
 
-`Rust tests · archlinux · 1/2` and `· 2/2` build the workspace and run its tests on Arch Linux, a
-rolling release that picks up new compilers, glibc and native libraries before
-Ubuntu does. The job (`rust-arch`) runs on `ubuntu-24.04` inside the official
-`archlinux:base-devel` image whenever the classification requests the product lane,
-and the final gate requires it like the other Rust jobs. It runs the Ubuntu and
-macOS test jobs' commands unchanged, in its [two shards](#test-shards): the
-[pinned cargo-nextest](#test-execution-with-nextest) with
-`cargo nextest run --locked --workspace --lib --tests -P ci --no-fail-fast --timings --partition "hash:$SHARD/$SHARDS"`, then
-in shard 1 `cargo test --locked --workspace --doc --timings`, after the same
-`git pack-refs --all --no-prune`. Each shard is its own container and upgrades and
-installs its own packages. Clippy, release compilation and packaging stay on
-the Ubuntu and macOS jobs, and no display or desktop session is involved.
+`Rust build · archlinux` compiles the workspace once on Arch Linux, a rolling
+release that picks up new compilers, glibc and native libraries before Ubuntu
+does, and `Rust tests · archlinux · 1/4`..`4/4` execute the four archived test
+shards offline against the exact same signed Arch runtime packages. Both run on
+`ubuntu-24.04` inside the digest-pinned `archlinux:base-devel` container whenever
+classification requests the product lane. Clippy, release compilation and
+packaging stay on Ubuntu and macOS, and no display or desktop session is involved.
 
-Steps, in order:
+Steps in `rust-build-arch`:
 
-1. As root, first check that the image's pacman requires trusted package signatures
-   (`pacman-conf SigLevel` includes `PackageRequired` and none of `PackageNever`,
-   `PackageOptional` or `PackageTrustAll`, globally and in any repository that sets its
-   own level), because package install scripts run as root. Then `pacman -Sy
-   archlinux-keyring` and `pacman -Su` with the build and
-   test packages: `base-devel clang cmake git openssh python rustup ca-certificates`
-   plus the GPUI native libraries (`fontconfig freetype2 wayland libxkbcommon
-   libxkbcommon-x11 libx11 libxcb vulkan-icd-loader vulkan-headers openssl zstd`)
-   and `dav1d`, the system AV1 decoder that `dav1d-sys` links, the Arch
-   counterparts of the Ubuntu jobs' packages, and `shared-mime-info`, the
-   MIME database GIO types files with: without it `gio` types every file
-   `application/octet-stream` and the real-GIO check in `system_preview::launch`
-   fails, naming the missing database. It checks the libraries' `pkg-config`
-   modules and prints the installed versions of the main packages. Git must be installed
-   before checkout, which otherwise downloads a tarball without `.git`.
-2. As root, create a `builder` account with the UID that owns `RUNNER_TEMP` (the
-   hosted runner's account, so the account can write `HOME` and the step command
-   files), and check that it holds no effective capabilities. Every later `run`
-   step executes as `builder` through the job's default shell (`setpriv --reuid
-   --regid --init-groups`); only the package, account and ownership steps name the
-   root shell. The container starts as root, and root ignores file permissions:
-   the preference and theme export tests that expect a write into a read-only
-   folder to be refused would fail, and the discard test that needs an unreadable
-   file skips itself for root.
-3. Point `GIT_CONFIG_GLOBAL` at a fresh file under `RUNNER_TEMP`, as the other
-   Rust jobs do (with `GIT_CONFIG_NOSYSTEM=1`), and keep `RUSTUP_HOME` under
-   `RUNNER_TEMP`. The setup action sets `CARGO_HOME` to its own isolated root.
-4. Check out with `persist-credentials: false`, then `chown -R builder` the
-   workspace. Checkout runs as root and adds only the workspace path as
-   `safe.directory`, in that isolated file; after the `chown`, `builder` owns the
-   repository, so its own Git commands and `crates/app/build.rs` pass Git's
-   ownership check without the exception.
-5. `rustup toolchain install` reads `rust-toolchain.toml`, so the job builds with the
-   same Rust 1.99.0 as the other runners.
-6. Call the [setup action](#bounded-rust-dependency-caching) with `profile: debug`,
-   `vendor-reuse: true`, `container: archlinux` and `run-as: builder`, which keys
-   and restores the cache (below), then install nextest and run the shard's tests. In
-   shard 1 only, after the doctests, the action's `finish` phase bounds the payload and,
-   on a push to `main` only, registers the save.
+1. As root, verify pacman's configured signature enforcement (`pacman-conf SigLevel`
+   includes `PackageRequired` and none of `PackageNever`, `PackageOptional` or
+   `PackageTrustAll`, globally and in every repository). Run a clean two-step
+   installation:
+   - First, `pacman -Sy archlinux-keyring` followed by `pacman -Su` with the
+     runtime + `libdav1d` header/compiler packages (`base-devel git openssh python
+     ca-certificates fontconfig freetype2 wayland libxkbcommon libxkbcommon-x11
+     libx11 libxcb vulkan-icd-loader openssl zstd dav1d shared-mime-info`),
+     recording `pacman -Q > runtime-packages.txt` and snapshotting every
+     downloaded `.pkg.tar.zst` and its sibling `.sig` from `/var/cache/pacman/pkg/`.
+   - Second, install build-only packages (`clang cmake rustup vulkan-headers`),
+     which automatically leaves all ~14 build-only packages (`clang`, `clang-libs`,
+     `cmake`, `compiler-rt`, `cppdap`, `hicolor-icon-theme`, `jsoncpp`, `libuv`,
+     `llvm`, `llvm-libs`, `llvm-lit`, `rhash`, `rustup`, `vulkan-headers`) out
+     of the runtime bundle with no hardcoded blocklist to drift.
+2. Create an unprivileged `builder` account matching `RUNNER_TEMP`'s UID with
+   zero effective capabilities; every subsequent step runs as `builder` via
+   `setpriv --reuid --regid --init-groups` so permission-sensitive tests run
+   without root privileges.
+3. Isolate `GIT_CONFIG_GLOBAL` and `RUSTUP_HOME` under `RUNNER_TEMP`, sparse-checkout
+   the repo (`persist-credentials: false`), `chown -R builder`, install the pinned
+   Rust toolchain from `rust-toolchain.toml`, call `setup-rust` (`profile: debug`,
+   `vendor-reuse: true`, `container: archlinux`, `run-as: builder`), install pinned
+   `cargo-nextest` (`--copy-archive`), build the `tar-zst` nextest archive once,
+   run workspace doctests, verify `libdav1d` ELF linkage, upload the 1-day
+   ephemeral bundle (`compression-level: 0`, skipped on `seed-only == 'true'`),
+   and run `setup-rust` `phase: finish` on `main`.
 
-The job keeps the workflow's `contents: read` permission, reads no secret and uses
-only the pinned `actions/checkout` and `actions/upload-artifact` and the setup
-action, whose one third-party action is the pinned `Swatinem/rust-cache`. Its measurements
-and sanitized logs go into the same three-day diagnostics artifacts as the other
-jobs, one per shard (`ci-diagnostics-rust-arch-Linux-X64-shard-<n>-…`), including a
-`rust-toolchain` measurement.
+Steps in `rust-test-arch` (4 shards, zero network calls, zero rolling-ABI drift):
+
+1. Download the run's Arch bundle with `digest-mismatch: error`.
+2. As root, fail closed on the offline package directory (installing `git` before
+   checkout):
+   - Assert every `.pkg.tar.zst` has a sibling `.sig` file, every `.sig` matches
+     a `.pkg.tar.zst`, and no unexpected files exist.
+   - Generate a strict pacman config forcing
+     `LocalFileSigLevel = PackageRequired PackageTrustedOnly` (default pacman
+     uses `PackageOptional PackageTrustedOnly`, which would silently install
+     unsigned local packages as root) and verify with
+     `pacman-conf --config ... LocalFileSigLevel`.
+   - Install `archlinux-keyring-*.pkg.tar.zst` first via `pacman --config ... -U --noconfirm`
+     so key rotations are imported cleanly, then install the remaining signed
+     runtime packages offline via `pacman --config ... -U --noconfirm`.
+   - Verify `diff -u runtime-packages.txt <(pacman -Q)` matches bit-for-bit and
+     check runtime `pkg-config` modules (including `dav1d`).
+3. Create the unprivileged `builder` account (`setpriv` with zero effective
+   capabilities), isolate `GIT_CONFIG_GLOBAL`, sparse-checkout the repo,
+   `chown -R builder`, unpack the bundled `cargo` binary for `crates/preview`'s
+   offline metadata test, verify the bundled `cargo-nextest` archive offline
+   against its committed SHA-256 (`tools.py install-nextest --offline --direct`),
+   and run `cargo nextest run --archive-file ... --workspace-remap "$GITHUB_WORKSPACE" -P ci --no-fail-fast --partition "hash:$SHARD/4"`.
+
+The jobs keep the workflow's `contents: read` permission, read no secret and use
+only pinned `actions/checkout`, `actions/upload-artifact`, `actions/download-artifact`,
+and `setup-rust`. Diagnostics upload to
+`ci-diagnostics-rust-build-arch-Linux-X64-<run>-<attempt>` and
+`ci-diagnostics-rust-test-arch-Linux-X64-shard-<n>-<run>-<attempt>`.
 
 **Image pin.** The image is pinned by the digest of its multi-platform index,
 `archlinux:base-devel@sha256:4ae23828f35c51930f5c86bb48832100e371907cd9762bd1a1ff5dcee6dae062`.
@@ -1886,12 +1894,14 @@ writes a cache, including the [Arch Linux container job](#arch-linux-container-j
 `setup` phase before validation and its matching `finish` phase **after every
 consumer of `target`**, including package construction and installation checks.
 Finish may remove compiled outputs to bound a successful main cache. Keep future
-binary/artifact consumers before that boundary. The Clippy jobs and the second
-[test shard](#test-shards) call `setup` only:
-they restore their platform's debug entry and never save, so the test job's first shard stays its
-only writer. Every test shard always runs its slice of the locked workspace tests with nextest, and
-the first then runs the doctests; the Clippy job always runs strict all-target Clippy; the separate
-release job always runs locked optimized compilation, regardless of a cache hit.
+binary/artifact consumers before that boundary. The Clippy jobs call `setup` only
+(they restore their platform's debug entry and never save), and the archived
+[test shards](#test-shards) do not call `setup-rust` at all, so each platform's
+`rust-build-*` job stays its sole debug cache writer. Every build job always
+produces the workspace nextest archive and runs doctests (except warm weekly
+cache-seed runs), every test shard runs its slice of the archived workspace tests,
+the Clippy job always runs strict all-target Clippy, and the separate release job
+always runs locked optimized compilation, regardless of a cache hit.
 Formatting has no compilation cache or native setup.
 
 ### Tool choice and compatible reuse
@@ -1944,8 +1954,9 @@ compatibility is unchanged.
 
 Kept outputs alone would still rebuild. Cargo treats a path package as dirty when
 any source listed in its dep-info is newer than that dep-info, and checkout gives
-every file the current time. Quality's five compilation jobs (`rust-debug`,
-`rust-clippy`, `rust-release-linux`, `rust-release-macos` and `rust-arch`) therefore pass the action's `vendor-reuse: true` input, and setup rewinds every tracked file under
+every file the current time. Quality's six compilation jobs (`rust-build-macos`,
+`rust-build-ubuntu`, `rust-build-arch`, `rust-clippy`, `rust-release-linux`, and
+`rust-release-macos`) therefore pass the action's `vendor-reuse: true` input, and setup rewinds every tracked file under
 `vendor/`, and each directory up to `vendor/` (a build script may watch a
 directory), to one fixed time: Cargo's own deterministic registry timestamp,
 2006-07-24. It runs in the prepare step, after the key is computed and before the

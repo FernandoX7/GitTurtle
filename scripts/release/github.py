@@ -221,11 +221,16 @@ def quality_evidence(api, commit, run_id):
         raise Error("Quality run is not a successful trusted main run for the exact source")
     attempt = positive(run.get("run_attempt"))
     jobs = api.pages(prefix + f"/attempts/{attempt}/jobs", "jobs")
-    # macOS tests run in three shards and Ubuntu tests in two; a run that lacks
-    # one, or in which one did not succeed, did not run that platform's whole suite.
+    # macOS and Ubuntu build once (running doctests) and execute tests across
+    # four archived shards each; a run missing any build or shard did not run
+    # that platform's whole suite.
     required = {"Quality gate", "Rust formatting",
-                "Rust tests · macos-15 · 1/3", "Rust tests · macos-15 · 2/3", "Rust tests · macos-15 · 3/3",
-                "Rust tests · ubuntu-24.04 · 1/2", "Rust tests · ubuntu-24.04 · 2/2",
+                "Rust build · macos-15",
+                "Rust tests · macos-15 · 1/4", "Rust tests · macos-15 · 2/4",
+                "Rust tests · macos-15 · 3/4", "Rust tests · macos-15 · 4/4",
+                "Rust build · ubuntu-24.04",
+                "Rust tests · ubuntu-24.04 · 1/4", "Rust tests · ubuntu-24.04 · 2/4",
+                "Rust tests · ubuntu-24.04 · 3/4", "Rust tests · ubuntu-24.04 · 4/4",
                 "Rust Clippy · macos-15", "Rust Clippy · ubuntu-24.04",
                 "Rust release · macos-26", "Rust release · ubuntu-24.04",
                 "Rust release · ubuntu-24.04-arm"}
@@ -273,6 +278,21 @@ def file_record(path):
 def asset_equal(api, actual, expected):
     return (actual.get("name") == expected["name"] and actual.get("size") == expected["bytes"]
             and actual.get("state") == "uploaded" and api.download_digest(actual) == expected["sha256"])
+
+
+def asset_listing_matches_verified(listed, verified, expected):
+    """Confirm a draft asset still matches the immutable asset verified at upload."""
+    if (positive(listed.get("id")) != positive(verified.get("id"))
+            or listed.get("name") != expected["name"]
+            or listed.get("size") != expected["bytes"]
+            or listed.get("state") != "uploaded"):
+        return False
+    if "updated_at" in listed and "updated_at" in verified and listed["updated_at"] != verified["updated_at"]:
+        return False
+    digest = listed.get("digest")
+    if isinstance(digest, str) and digest.startswith("sha256:") and digest != f"sha256:{expected['sha256']}":
+        return False
+    return True
 
 
 def publish(api, context, directory, report_path):
@@ -351,12 +371,15 @@ def publish(api, context, directory, report_path):
             raise Error("Draft creation returned inconsistent metadata; inspect before retry")
         record("draft-created", release_id=release_id)
         remote_identity(api, identity)
+        verified_assets = {}
         for item in records:
             report["operations"].append({"asset": item["name"], "state": "upload-uncertain"})
             record("upload-uncertain")
             uploaded = api.upload(release_id, directory / item["name"])
             if not asset_equal(api, uploaded, item):
                 raise Error("Uploaded asset could not be verified; draft left for inspection")
+            positive(uploaded.get("id"))
+            verified_assets[item["name"]] = uploaded
             report["operations"][-1]["state"] = "verified"
             record("asset-verified")
         remote_identity(api, identity)
@@ -366,7 +389,10 @@ def publish(api, context, directory, report_path):
         actual = api.pages(prefix + f"/{release_id}/assets")
         by_name = {item.get("name"): item for item in actual}
         if (len(by_name) != len(actual) or set(by_name) != {item["name"] for item in records}
-                or not all(asset_equal(api, by_name[item["name"]], item) for item in records)):
+                or not all(
+                    asset_listing_matches_verified(by_name[item["name"]], verified_assets[item["name"]], item)
+                    for item in records
+                )):
             raise Error("Final remote asset set does not match the approved assembly")
         verify_checks(api, context)
         remote_identity(api, identity)

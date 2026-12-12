@@ -175,9 +175,9 @@
     },
     {
       "name": "ci_macos_test_shards",
-      "source": "scripts/ci/changes.py",
+      "source": ".github/workflows/quality.yml",
       "kind": "regex_int",
-      "pattern": "\"os\":\\s*\"macos-15\"[^\\n]*\"shards\":\\s*(\\d+)",
+      "pattern": "Rust tests · macos-15 · \\$\\{\\{ matrix\\.shard \\}\\}/(\\d+)",
       "docs": [
         { "path": "docs/ci.md", "pattern": "Rust tests · macos-15 · 1/{value}" },
         { "path": "docs/releases.md", "pattern": "Rust tests · macos-15 · 1/{value}" }
@@ -185,12 +185,21 @@
     },
     {
       "name": "ci_ubuntu_test_shards",
-      "source": "scripts/ci/changes.py",
+      "source": ".github/workflows/quality.yml",
       "kind": "regex_int",
-      "pattern": "\"os\":\\s*\"ubuntu-24\\.04\"[^\\n]*\"shards\":\\s*(\\d+)",
+      "pattern": "Rust tests · ubuntu-24\\.04 · \\$\\{\\{ matrix\\.shard \\}\\}/(\\d+)",
       "docs": [
         { "path": "docs/ci.md", "pattern": "Rust tests · ubuntu-24\\.04 · 1/{value}" },
         { "path": "docs/releases.md", "pattern": "Rust tests · ubuntu-24\\.04 · 1/{value}" }
+      ]
+    },
+    {
+      "name": "ci_arch_test_shards",
+      "source": ".github/workflows/quality.yml",
+      "kind": "regex_int",
+      "pattern": "Rust tests · archlinux · \\$\\{\\{ matrix\\.shard \\}\\}/(\\d+)",
+      "docs": [
+        { "path": "docs/ci.md", "pattern": "Rust tests · archlinux · 1/{value}" }
       ]
     },
     {

@@ -1429,7 +1429,8 @@ class QualityUploadTests(unittest.TestCase):
                        "max-parallel:", "defaults:"):
             self.assertNotIn(absent, transfer, absent)
         self.assertEqual([own["uses"] for own, _ in steps if "uses" in own], [self.CHECKOUT, self.DOWNLOAD, self.UPLOAD])
-        self.assertEqual(steps[0], ({"uses": self.CHECKOUT, "with": None}, ["persist-credentials: false"]))
+        self.assertEqual(steps[0], ({"uses": self.CHECKOUT, "with": None},
+                                    ["persist-credentials: false", "filter: blob:none", "sparse-checkout: scripts"]))
 
     def test_the_later_jobs_steps_follow_the_plan_which_alone_reads_what_was_handed_on(self):
         transfer, steps = self.job("package-transfer")
@@ -1467,9 +1468,18 @@ class QualityUploadTests(unittest.TestCase):
         self.assertEqual(inputs, ["artifact-ids: ${{ steps.plan.outputs.artifact-id }}",
                                   "path: ${{ runner.temp }}/ci-package-download", "merge-multiple: true",
                                   "digest-mismatch: error"])
-        # The release jobs download nothing, and nothing else in the workflow downloads an artifact.
+        # The release jobs download nothing, and only package-transfer plus the three
+        # archive test shard matrices download run artifacts (every one enforcing digest-mismatch: error).
         self.assertEqual([own for own, _ in release_steps + macos_steps if "download-artifact" in own.get("uses", "")], [])
-        self.assertEqual(len(re.findall(r"^[^#\n]*download-artifact", workflow, re.M)), 1)
+        self.assertEqual(len(re.findall(r"^[^#\n]*download-artifact", transfer, re.M)), 1)
+        all_blocks = re.split(r"^  ([a-z][a-z0-9-]*):\n", workflow.split("\njobs:\n", 1)[1], flags=re.M)
+        by_job = dict(zip(all_blocks[1::2], all_blocks[2::2]))
+        downloading = sorted(name for name, body in by_job.items() if re.search(r"^[^#\n]*download-artifact", body, re.M))
+        self.assertEqual(downloading, ["package-transfer", "rust-test-arch", "rust-test-macos", "rust-test-ubuntu"])
+        for name in downloading:
+            dl_steps = [(o, inp) for o, inp in self.job(name)[1] if "download-artifact" in o.get("uses", "")]
+            self.assertEqual(len(dl_steps), 1, name)
+            self.assertIn("digest-mismatch: error", dl_steps[0][1], name)
         # In the release and transfer jobs together nothing tolerates a failure, waits or repeats a step.
         for name, job, read in (("rust-release-linux", release, release_steps),
                                 ("rust-release-macos", macos_release, macos_steps),

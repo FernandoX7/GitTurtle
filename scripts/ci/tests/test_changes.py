@@ -58,8 +58,6 @@ def needs_for(plan):
             "plan": json.dumps(plan),
             "has-images": str(plan["has_images"]).lower(),
             "seed-only": str(seed).lower(),
-            "debug-matrix": json.dumps(changes.DEBUG_MATRIX_SEED if seed else changes.DEBUG_MATRIX_FULL, separators=(",", ":")),
-            "arch-matrix": json.dumps(changes.ARCH_MATRIX_SEED if seed else changes.ARCH_MATRIX_FULL, separators=(",", ":")),
             "image-privacy-matrix": json.dumps(changes.image_privacy_matrix(plan), separators=(",", ":")),
             **{lane: str(plan[lane]).lower() for lane in changes.LANES}}},
         "ci-tests": {"result": "success", "outputs": {}},
@@ -216,9 +214,10 @@ class GateTests(unittest.TestCase):
                                 if case["name"].startswith("package-transfer ")), ["cancelled", "failure", "skipped"])
 
     def test_required_lanes_pass_and_justified_skips_pass(self):
-        jobs = ["rust-format", "rust-debug", "rust-clippy", "rust-release-linux", "rust-release-macos",
-                "package-transfer", "rust-arch", "agent-tooling", "website"]
-        lanes = {"product": jobs[:7], "tooling": jobs[7:8], "website": jobs[8:]}
+        jobs = ["rust-format", "rust-build-macos", "rust-test-macos", "rust-build-ubuntu", "rust-test-ubuntu",
+                "rust-build-arch", "rust-test-arch", "rust-clippy", "rust-release-linux", "rust-release-macos",
+                "package-transfer", "agent-tooling", "website"]
+        lanes = {"product": jobs[:11], "tooling": jobs[11:12], "website": jobs[12:]}
         for paths, required in [([b"docs/user-guide.md"], set()), ([b"website/check.py"], {"website"}),
                                 ([b"scripts/ci/executed_tests.py"], {"tooling"}),
                                 ([b"scripts/ci/metrics.py"], {"product", "tooling", "website"}),
@@ -226,10 +225,10 @@ class GateTests(unittest.TestCase):
             with self.subTest(paths=paths):
                 results = {job: "success" if lane in required else "skipped" for job in jobs
                            for lane, members in lanes.items() if job in members}
-                # Thirteen lines when the product lane ran (ci-tests + 9 jobs + 2 packages + privacy); eleven otherwise.
+                # Seventeen lines when the product lane ran (ci-tests + 13 jobs + 2 packages + privacy); fifteen otherwise.
                 lines = changes.gate(needs_for(changes.classify_paths(paths)))
                 self.assertEqual(lines, expected_lines(results, privacy_line=changes.PRIVACY_RESULTS["no-images"]))
-                self.assertEqual(len(lines), 13 if "product" in required else 11)
+                self.assertEqual(len(lines), 17 if "product" in required else 15)
 
     def test_required_failure_cancellation_and_skip_each_fail(self):
         baseline = needs_for(changes.full_plan("full"))
@@ -243,7 +242,9 @@ class GateTests(unittest.TestCase):
 
     def test_unneeded_failure_is_not_silently_ignored(self):
         baseline = needs_for(changes.classify_paths([b"README.md"]))
-        for job in ["rust-clippy", "rust-release-linux", "rust-release-macos", "package-transfer", "rust-arch"]:
+        for job in ["rust-build-macos", "rust-test-macos", "rust-build-ubuntu", "rust-test-ubuntu",
+                    "rust-build-arch", "rust-test-arch", "rust-clippy", "rust-release-linux",
+                    "rust-release-macos", "package-transfer"]:
             for result in ["failure", "cancelled"]:
                 with self.subTest(job=job, result=result):
                     needs = copy.deepcopy(baseline)
@@ -262,9 +263,11 @@ class GateTests(unittest.TestCase):
         self.assertIn("\n    if: needs.changes.outputs.seed-only != 'true'\n", "\n" + jobs[changes.CI_TESTS_JOB])
         self.assertIn("      image-privacy-matrix: ${{ steps.classify.outputs.image-privacy-matrix }}\n",
                       jobs["changes"])
+        seed_skipped = ("rust-format", "rust-test-macos", "rust-test-ubuntu", "rust-test-arch",
+                        "rust-clippy", "package-transfer")
         for job, lane in changes.JOBS.items():
             with self.subTest(job=job):
-                if job in ("rust-format", "rust-clippy", "package-transfer"):
+                if job in seed_skipped:
                     self.assertIn(
                         f"\n    if: needs.changes.outputs.{lane} == 'true' && needs.changes.outputs.seed-only != 'true'\n",
                         "\n" + jobs[job],
@@ -283,7 +286,7 @@ class GateTests(unittest.TestCase):
         lines = changes.gate(needs)
         self.assertEqual(lines, expected_lines({job: "success" for job in changes.JOBS},
                                                privacy_line=changes.PRIVACY_RESULTS["no-images"]))
-        self.assertEqual(len(lines), 13)
+        self.assertEqual(len(lines), 17)
 
     def test_each_linux_package_is_judged_as_the_pair_of_its_release_leg_and_the_later_job(self):
         baseline = needs_for(changes.full_plan("full"))
@@ -342,9 +345,9 @@ class GateTests(unittest.TestCase):
             changes.gate(skipped)
         # Where no lane asked for the product jobs, the two still stand or fall together.
         unasked = needs_for(changes.classify_paths([b"README.md"]))
-        self.assertEqual(changes.gate(unasked)[4:7], ["rust-release-linux: not needed by classification",
-                                                      "rust-release-macos: not needed by classification",
-                                                      "package-transfer: not needed by classification"])
+        self.assertEqual(changes.gate(unasked)[9:12], ["rust-release-linux: not needed by classification",
+                                                       "rust-release-macos: not needed by classification",
+                                                       "package-transfer: not needed by classification"])
         for ran in ("rust-release-linux", "package-transfer"):
             with self.subTest(ran=ran):
                 needs = {**unasked, ran: packaged()[ran]}
@@ -453,7 +456,7 @@ class GateTests(unittest.TestCase):
     def test_gate_cli_reports_actual_exit_status(self):
         good = needs_for(changes.full_plan("full"))
         bad = copy.deepcopy(good)
-        bad["rust-debug"]["result"] = "skipped"
+        bad["rust-test-macos"]["result"] = "skipped"
         for needs, expected in [(good, 0), (bad, 1), ({}, 1)]:
             completed = subprocess.run([sys.executable, str(SCRIPT), "gate"],
                                        env={**os.environ, "NEEDS_JSON": json.dumps(needs)},
@@ -537,22 +540,15 @@ class GitComparisonTests(unittest.TestCase):
         non_seed["ci-tests"] = {"result": "skipped", "outputs": {}}
         with self.assertRaisesRegex(changes.PolicyError, "ci-tests: required result was not successful"):
             changes.gate(non_seed)
-        self.assertEqual(len(changes.DEBUG_MATRIX_SEED["include"]), 2)
-        self.assertEqual(len(changes.ARCH_MATRIX_SEED["include"]), 1)
-        self.assertTrue(all(item["shard"] == 1 for item in changes.DEBUG_MATRIX_SEED["include"]))
-        self.assertTrue(all(item["shard"] == 1 for item in changes.ARCH_MATRIX_SEED["include"]))
-        # A non-seed plan paired with seed-only flag or seed matrices must fail the gate.
+        self.assertEqual(changes.CACHE_SEED_JOBS,
+                         frozenset({"rust-build-macos", "rust-build-ubuntu", "rust-build-arch",
+                                    "rust-release-linux", "rust-release-macos"}))
+        # A non-seed plan paired with seed-only flag must fail the gate.
         full = needs_for(changes.full_plan("main-full-validation"))
-        for key, value in (
-            ("seed-only", "true"),
-            ("debug-matrix", json.dumps(changes.DEBUG_MATRIX_SEED, separators=(",", ":"))),
-            ("arch-matrix", json.dumps(changes.ARCH_MATRIX_SEED, separators=(",", ":"))),
-        ):
-            with self.subTest(key=key):
-                tampered = copy.deepcopy(full)
-                tampered["changes"]["outputs"][key] = value
-                with self.assertRaisesRegex(changes.PolicyError, "classification outputs disagree"):
-                    changes.gate(tampered)
+        tampered = copy.deepcopy(full)
+        tampered["changes"]["outputs"]["seed-only"] = "true"
+        with self.assertRaisesRegex(changes.PolicyError, "classification outputs disagree"):
+            changes.gate(tampered)
 
     def test_a_pull_request_that_changes_the_collector_runs_every_lane(self):
         self.write("scripts/ci/metrics.py", "collector\n")
@@ -650,7 +646,7 @@ class GitComparisonTests(unittest.TestCase):
         self.assertEqual(output["has-images"], "false")
         self.assertEqual(output["seed-only"], "false")
         self.assertEqual(output["image-privacy-matrix"], '{"include":[{"shard":1,"shards":1}]}')
-        self.assertEqual(len(output), 9)
+        self.assertEqual(len(output), 7)
         self.assertNotIn("guide.md", result.stdout)
         parsed = changes.validate_plan(json.loads(output["plan"]))
         self.assertEqual(parsed["image_count"], 0)

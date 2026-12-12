@@ -659,5 +659,57 @@ class TerminalTests(Comparison):
             self.assertPrintable(errors.getvalue())
 
 
+class BuildOnceTestManyTests(Comparison):
+    """A rust-build-* doctest log combined with four rust-test-* shard logs reconciles cleanly."""
+
+    def test_build_doctest_log_plus_four_archive_shards_match_unsharded_run(self):
+        tests = [
+            "gitturtle-core history::tests::pages",
+            "gitturtle-core history::tests::search",
+            "gitturtle-preview avif::tests::libdav1d_layouts_match_the_binding",
+            "gitturtle-theme omarchy::tests::contrast",
+        ]
+        before = nextest_log([(t, 1) for t in tests]) + "\n" + DOCTESTS
+        after = {"rust-build-ubuntu.log": DOCTESTS}
+        for shard in range(4):
+            after[f"rust-test-ubuntu-{shard + 1}.log"] = nextest_log([
+                (t, 1 if idx == shard else 0) for idx, t in enumerate(tests)
+            ])
+        status, result = self.compare(after, before=before)
+        self.assertEqual((status, result["unreconciled"]), (0, []))
+        self.assertNoDifference(result)
+        self.assertEqual(result["before"]["executed"], 5)
+        self.assertEqual(result["after"]["executed"], 5)
+        self.assertEqual(result["after"]["tests_run"], 4)
+
+    def test_starting_line_with_skipped_binaries_reconciles_across_four_shards(self):
+        tests = [
+            "gitturtle-core history::tests::pages",
+            "gitturtle-core history::tests::search",
+            "gitturtle-preview avif::tests::libdav1d_layouts_match_the_binding",
+            "gitturtle-theme omarchy::tests::contrast",
+        ]
+        # Archived 4-shard runs skip binaries whose tests all land in other shards,
+        # printing `Starting N tests across M binaries (K tests and B binaries skipped)`.
+        before = nextest_log([(t, 1) for t in tests]).replace(
+            "Starting 4 tests across 1 binary",
+            "Starting 4 tests across 3 binaries (2 binaries skipped)",
+        )
+        after = {}
+        for shard in range(4):
+            raw = nextest_log([(t, 1 if idx == shard else 0) for idx, t in enumerate(tests)])
+            suffix = "3 tests and 1 binary skipped" if shard == 0 else f"3 tests and {shard + 1} binaries skipped"
+            after[f"shard-{shard + 1}.log"] = raw.replace("3 tests skipped", suffix)
+        status, result = self.compare(after, before=before)
+        self.assertEqual((status, result["unreconciled"]), (0, []))
+        self.assertNoDifference(result)
+        self.assertEqual((result["before"]["executed"], result["after"]["executed"]), (4, 4))
+        # Singular forms also reconcile cleanly.
+        single = nextest_log([(tests[0], 1), (tests[1], 0)]).replace(
+            "1 test skipped", "1 test and 1 binary skipped"
+        )
+        self.assertEqual(extract(single)["problems"], [])
+
+
 if __name__ == "__main__":
     unittest.main()
