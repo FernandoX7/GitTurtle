@@ -651,7 +651,10 @@ mod helper {
     use super::fixtures;
     use super::pdf_helper::{HELPER_FLAG, exit};
 
-    const BINARY: &str = env!("CARGO_BIN_EXE_gitturtle");
+    fn binary() -> std::ffi::OsString {
+        std::env::var_os("CARGO_BIN_EXE_gitturtle")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_gitturtle").into())
+    }
 
     fn version() -> String {
         PROTOCOL_VERSION.to_string()
@@ -663,7 +666,7 @@ mod helper {
 
     /// The binary as a helper of this process, with no environment.
     fn helper(parent: &str) -> Command {
-        let mut command = Command::new(BINARY);
+        let mut command = Command::new(binary());
         command
             .args([HELPER_FLAG, &version(), parent])
             .env_clear()
@@ -1032,13 +1035,11 @@ mod helper {
         // helper `/dev/null` there, which ends at once. Once the helper is
         // gone, the shell writes its exit code to its error output.
         let mut shell = Command::new("/bin/sh")
-            .args([
-                "-c",
-                r#"exec 3<&0; "$0" "$1" "$2" $$ <&3 3<&- & echo $!; wait $!; echo $? >&2"#,
-                BINARY,
-                HELPER_FLAG,
-                &version(),
-            ])
+            .arg("-c")
+            .arg(r#"exec 3<&0; "$0" "$1" "$2" $$ <&3 3<&- & echo $!; wait $!; echo $? >&2"#)
+            .arg(binary())
+            .arg(HELPER_FLAG)
+            .arg(version())
             .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1117,7 +1118,7 @@ mod helper {
             (&version, ""),
         ];
         for (version, parent) in cases {
-            let mut child = Command::new(BINARY)
+            let mut child = Command::new(binary())
                 .args([HELPER_FLAG, version, parent])
                 .env_clear()
                 .stdin(Stdio::piped())
@@ -1150,7 +1151,7 @@ mod helper {
         for form in forms {
             // No display, so the app path stops with its headless message
             // instead of opening a window.
-            let output = Command::new(BINARY)
+            let output = Command::new(binary())
                 .args(form)
                 .env_clear()
                 .env("ZED_HEADLESS", "1")
@@ -1775,7 +1776,10 @@ mod hostile {
     use super::fixtures::{assemble, page, stream};
     use super::pdf_helper::{Client, Failure, HELPER_FLAG, HelperCommand, Slots};
 
-    const BINARY: &str = env!("CARGO_BIN_EXE_gitturtle");
+    fn binary() -> std::ffi::OsString {
+        std::env::var_os("CARGO_BIN_EXE_gitturtle")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_gitturtle").into())
+    }
     /// Shorter than the app's 10 s so the endless inputs end sooner; the
     /// helper's CPU limit and alarm stay later than either.
     const DEADLINE: Duration = Duration::from_secs(3);
@@ -1795,7 +1799,7 @@ mod hostile {
 
     fn render(pdf: &[u8]) -> (Result<PageReply, Failure>, Duration) {
         let command = HelperCommand::new(
-            BINARY,
+            binary(),
             [
                 HELPER_FLAG.to_string(),
                 PROTOCOL_VERSION.to_string(),
@@ -2021,7 +2025,7 @@ mod hostile {
         std::fs::write(&input_path, &req).unwrap();
         let file = std::fs::File::open(&input_path).unwrap();
 
-        let output = std::process::Command::new(BINARY)
+        let output = std::process::Command::new(binary())
             .args([
                 HELPER_FLAG,
                 &PROTOCOL_VERSION.to_string(),

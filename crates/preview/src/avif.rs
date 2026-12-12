@@ -1567,7 +1567,8 @@ mod tests {
     /// It resolves nothing, so it reaches no network and writes no lock file.
     fn cargo_package(directory: &Path) -> serde_json::Value {
         let directory = directory.canonicalize().unwrap();
-        let output = Command::new(env!("CARGO"))
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| env!("CARGO").into());
+        let output = Command::new(cargo)
             .args([
                 "metadata",
                 "--no-deps",

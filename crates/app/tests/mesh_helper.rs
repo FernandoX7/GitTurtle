@@ -11,14 +11,16 @@ use gitturtle::{
 };
 use gitturtle_preview::pdf_helper::{MeshErrorKind, PROTOCOL_VERSION};
 
+fn binary() -> std::ffi::OsString {
+    std::env::var_os("CARGO_BIN_EXE_gitturtle")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_gitturtle").into())
+}
+
 fn real_client() -> Client<'static> {
     let slots: &'static Slots = Box::leak(Box::new(Slots::new(2)));
     let version = PROTOCOL_VERSION.to_string();
     let parent = std::process::id().to_string();
-    let command = HelperCommand::new(
-        env!("CARGO_BIN_EXE_gitturtle"),
-        [HELPER_FLAG, &version, &parent],
-    );
+    let command = HelperCommand::new(binary(), [HELPER_FLAG, &version, &parent]);
     Client::with(Runner::with(command, DEADLINE, slots))
 }
 
