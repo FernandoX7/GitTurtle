@@ -25,13 +25,13 @@ LANES = ("product", "tooling", "website")
 # matrix cannot compensate for the later job that downloads and verifies what
 # its Linux legs uploaded.
 JOBS = {"rust-format": "product", "rust-debug": "product", "rust-clippy": "product",
-        "rust-release": "product", "package-transfer": "product", "rust-arch": "product",
-        "agent-tooling": "tooling", "website": "website"}
+        "rust-release-linux": "product", "rust-release-macos": "product", "package-transfer": "product",
+        "rust-arch": "product", "agent-tooling": "tooling", "website": "website"}
 # Weekly schedule refreshes only the 6 cache-owning Rust legs (2 macOS slots
-# instead of 6: macos-15 debug shard 1 + macos-26 release, plus Ubuntu/Arch
+# instead of 5: macos-15 debug shard 1 + macos-26 release, plus Ubuntu/Arch
 # shard 1 and Linux release legs) without re-running formatting, Clippy,
-# shards 2/3, website, tooling, or package-transfer on an already-green main.
-CACHE_SEED_JOBS = frozenset({"rust-debug", "rust-arch", "rust-release"})
+# ci-tests, shards 2/3, website, tooling, or package-transfer on an already-green main.
+CACHE_SEED_JOBS = frozenset({"rust-debug", "rust-arch", "rust-release-linux", "rust-release-macos"})
 DEBUG_MATRIX_FULL = {"include": [
     {"os": "macos-15", "shard": 1, "shards": 3},
     {"os": "macos-15", "shard": 2, "shards": 3},
@@ -57,7 +57,7 @@ CI_TESTS_JOB = "ci-tests"
 # `<label>-transfer` (scripts/ci/packages.py writes both). A package counts only
 # as one of these pairs, each with the line the gate prints for it. The labels
 # are those of the platforms packages.py uploads; a test holds them equal.
-RELEASE_JOB, TRANSFER_JOB = "rust-release", "package-transfer"
+RELEASE_JOB, TRANSFER_JOB = "rust-release-linux", "package-transfer"
 TRANSFER_LABELS = ("linux-x86_64", "linux-aarch64")
 TRANSFER_PAIRS = {
     ("true", "verified"): "uploaded by its release leg; downloaded and verified by the later job",
@@ -139,20 +139,30 @@ def classify_paths(paths: list[bytes], *, has_images: bool | None = None) -> dic
         # Linux Rust test shards run this ELF inspector directly.
         if path == "scripts/ci/libdav1d_elf.py":
             return full_plan("elf-link-check", has_images=images)
-        if path == ".github/copilot-instructions.md":
+        if path in (".github/copilot-instructions.md", ".github/workflows/release.yml"):
             selected.add("tooling")
             continue
         if path.startswith(".github/"):
             return full_plan("workflow-or-repository-policy", has_images=images)
-        # Development guidance, hooks, tooling scripts and dev helpers are
-        # validated by the guidance check and the tooling suite.
+        if path in ("scripts/release/sync-release-docs.py", "scripts/release/prepare-post-release.py"):
+            selected.update(("tooling", "website"))
+            continue
+        # Development guidance, hooks, tooling scripts, post-release packaging
+        # metadata, and non-markdown development controller files are validated
+        # by the guidance check and the tooling suite. Keep packaging/flatpak/**,
+        # scripts/release/updater-config.json, and scripts/package-*.sh in
+        # full_plan() below.
         if (path.startswith(("scripts/ci/", "scripts/dev/", "scripts/native_qa/",
-                             ".agents/", ".codex/", ".claude/", ".githooks/",
-                             "docs/development/"))
+                             ".agents/", ".codex/", ".claude/", ".githooks/"))
+                or (path.startswith("docs/development/")
+                    and PurePosixPath(path).suffix not in DOC_SUFFIXES)
                 or path in ("scripts/check-agent-guidance.py", "scripts/check-docs-sync.py",
                             "docs/doc-manifest.json",
                             "scripts/gate.py", "scripts/test_gate.py",
-                            "scripts/test_claude_rm_hook.py")
+                            "scripts/test_claude_rm_hook.py",
+                            "packaging/homebrew/gitturtle.rb",
+                            "packaging/aur/gitturtle-bin/PKGBUILD",
+                            "packaging/aur/gitturtle-bin/.SRCINFO")
                 or parts[-1] in ("AGENTS.md", "CLAUDE.md", "GEMINI.md")):
             selected.add("tooling")
         elif path.startswith("website/"):
@@ -292,12 +302,11 @@ def classify_checkout(repository: Path, event_name: str, event: dict, checkout_s
             paths = compared_paths(repository, comparisons)
             non_deleted = compared_paths(repository, comparisons, "d")
             classified = classify_paths(paths, has_images=paths_have_images(non_deleted))
-            if classified["product"]:
-                # Any code, manifest, workflow, or unrecognized change on main
-                # runs full validation and refreshes trusted main caches.
-                return full_plan("main-full-validation", has_images=classified["has_images"])
-            # Pure docs/records/website/tooling merges on main leave the built
-            # product and Rust cache keys unchanged; run only affected lanes.
+            # Preserve classified lanes on main pushes so pure product merges
+            # stay within GitHub's 5-macOS concurrency cap (3 debug shards +
+            # Clippy + release-macos) instead of adding an unrelated macOS
+            # agent-tooling job. Workflows, packaging scripts, and unknown
+            # inputs already fail closed to full_plan() in classify_paths().
             return classified
         else:
             raise PolicyError("unsupported-event")
@@ -378,9 +387,13 @@ def gate(needs: object) -> list[str]:
     except (KeyError, TypeError, json.JSONDecodeError) as error:
         raise PolicyError("missing or malformed classification outputs") from error
     ci_tests = needs[CI_TESTS_JOB]
-    if not isinstance(ci_tests, dict) or ci_tests.get("result") != "success":
-        raise PolicyError(f"{CI_TESTS_JOB}: required result was not successful ({ci_tests.get('result') if isinstance(ci_tests, dict) else None!r})")
-    results = [f"{CI_TESTS_JOB}: success"]
+    ci_tests_result = ci_tests.get("result") if isinstance(ci_tests, dict) else None
+    if ci_tests_result == "success":
+        results = [f"{CI_TESTS_JOB}: success"]
+    elif ci_tests_result == "skipped" and seed:
+        results = [f"{CI_TESTS_JOB}: not needed by classification"]
+    else:
+        raise PolicyError(f"{CI_TESTS_JOB}: required result was not successful ({ci_tests_result!r})")
     for job, lane in JOBS.items():
         entry = needs[job]
         result = entry.get("result") if isinstance(entry, dict) else None

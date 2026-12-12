@@ -286,9 +286,11 @@ class Deadlines(HelperFixture):
                 if "scripts/ci/apt_install.py" in job or "uses: ./.github/actions/setup-rust" in job:
                     (minutes,) = re.findall(r"^    timeout-minutes: (\d+)$", job, re.MULTILINE)
                     limits[f"{name} {job.strip().split(':', 1)[0]}"] = int(minutes)
-        self.assertEqual(limits, {"quality.yml rust-debug": 60, "quality.yml rust-clippy": 45, "quality.yml rust-release": 45,
+        self.assertEqual(limits, {"quality.yml rust-debug": 60, "quality.yml rust-clippy": 45,
+                                  "quality.yml rust-release-linux": 45, "quality.yml rust-release-macos": 45,
                                   "quality.yml rust-arch": 60, "quality.yml image-privacy": 90,
-                                  "quality.yml package-transfer": 30, "release.yml build": 60})
+                                  "quality.yml package-transfer": 30,
+                                  "release.yml build-linux": 60, "release.yml build-macos": 60})
         for job, minutes in limits.items():
             with self.subTest(job=job):
                 self.assertLess(deadlines, 60 * minutes)

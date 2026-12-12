@@ -102,6 +102,7 @@ jobs:
         run: python3 scripts/ci/changes.py classify --output "$GITHUB_OUTPUT"
   ci-tests:
     needs: changes
+    if: needs.changes.outputs.seed-only != 'true'
     name: CI unit tests · ubuntu-24.04
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -225,6 +226,7 @@ jobs:
       - name: Give the checkout the Git files the app build watches
         run: git pack-refs --all --no-prune
       - name: Prepare Rust and restore bounded dependencies
+        id: setup
         uses: ./.github/actions/setup-rust
         with:
           profile: debug
@@ -233,33 +235,35 @@ jobs:
       # in that entry: a restored job verifies it and makes no request
       # (docs/ci.md#the-nextest-archive-in-the-debug-entry).
       - name: Install pinned, checksum-verified cargo-nextest
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
         run: python3 scripts/ci/metrics.py measure --name nextest-install --directory "$RUNNER_TEMP/ci-metrics" -- python3 scripts/ci/tools.py install-nextest --directory "$RUNNER_TEMP/cargo-nextest" --path-file "$GITHUB_PATH" --archive-cache "$CI_RUST_CACHE_TOOL_ARCHIVES"
       # These phases share one cold debug build. nextest builds and runs the
-      # same unit and integration tests as `cargo test` with the ci profile in
-      # .config/nextest.toml; it cannot run doctests, so Cargo runs them next.
-      # The doctest step keeps Cargo's default selection so it reuses that
-      # build: `--doc` alone drops the bin-only dependencies and rebuilds every
-      # shared proc-macro dependency. Only doctest names contain "(line ".
-      # The partition chooses among the built tests at run time, so every shard
-      # builds the same targets. What must happen once per platform happens in
-      # shard 1 alone: the doctests and the finish phase, which leaves each
-      # platform's debug cache entry its single writer.
+      # workspace's unit and integration tests (`--lib --tests`) with the ci
+      # profile in .config/nextest.toml; it cannot run doctests, so Cargo runs
+      # `--doc` next without rebuilding shared dependencies. Hash partitioning
+      # spreads tests evenly across shards, so every shard builds the same
+      # targets. What must happen once per platform happens in shard 1 alone:
+      # the doctests and the finish phase, which leaves each platform's debug
+      # cache entry its single writer. On a warm weekly cache-seed run, the
+      # exact restore already refreshed GitHub's LRU timer, so post-setup build
+      # and test steps short-circuit.
       - name: Locked workspace tests with nextest
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
         env:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ matrix.shards }}
-        run: python3 scripts/ci/metrics.py measure --name tests --directory "$RUNNER_TEMP/ci-metrics" -- cargo nextest run --locked --workspace -P ci --no-fail-fast --timings --partition "slice:$SHARD/$SHARDS"
+        run: python3 scripts/ci/metrics.py measure --name tests --directory "$RUNNER_TEMP/ci-metrics" -- cargo nextest run --locked --workspace --lib --tests -P ci --no-fail-fast --timings --partition "hash:$SHARD/$SHARDS"
       - name: Print the libdav1d link and initializers
         # Requirement 15 of the AVIF and JPEG 2000 security review on Linux
         # shards: reads ELF dynamic tags, dav1d_* dynsym entries, and
         # libdav1d's DT_INIT / .init_array initializers.
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && (needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true')
         run: python3 scripts/ci/libdav1d_elf.py
       - name: Locked workspace doctests
-        if: matrix.shard == 1
-        run: python3 scripts/ci/metrics.py measure --name doctests --directory "$RUNNER_TEMP/ci-metrics" -- cargo test --locked --workspace --timings -- "(line "
+        if: matrix.shard == 1 && (needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true')
+        run: python3 scripts/ci/metrics.py measure --name doctests --directory "$RUNNER_TEMP/ci-metrics" -- cargo test --locked --workspace --doc --timings
       - name: Prepare bounded successful-main debug cache save
-        if: matrix.shard == 1
+        if: matrix.shard == 1 && (needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true')
         uses: ./.github/actions/setup-rust
         with:
           phase: finish
@@ -333,7 +337,7 @@ jobs:
           if-no-files-found: warn
           include-hidden-files: false
 
-  rust-release:
+  rust-release-linux:
     needs: changes
     if: needs.changes.outputs.product == 'true'
     name: Rust release · ${{ matrix.os }}
@@ -341,15 +345,13 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      # Every leg at once, as in the other matrices: the legs share no runner,
-      # cache entry or artifact name.
-      max-parallel: 3
+      # Every Linux leg at once, decoupled from macOS so package-transfer
+      # starts as soon as both Linux release legs finish.
+      max-parallel: 2
       matrix:
         # Each leg compiles for its own runner, so `target` is that runner's
         # host triple: the Linux packager packages only its machine's own.
         include:
-          - os: macos-26
-            target: aarch64-apple-darwin
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
           - os: ubuntu-24.04-arm
@@ -376,27 +378,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Select installed Xcode 26 or later before cache identity
-        if: runner.os == 'macOS'
-        run: python3 scripts/release/workflow.py select-xcode
       - name: Prepare Rust and restore bounded dependencies
+        id: setup
         uses: ./.github/actions/setup-rust
         with:
           profile: release
           vendor-reuse: true
       - name: Install declared package target
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
         env:
           PACKAGE_TARGET: ${{ matrix.target }}
         run: rustup target add "$PACKAGE_TARGET"
       - name: Locked release compilation
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
         env:
           PACKAGE_TARGET: ${{ matrix.target }}
         run: python3 scripts/ci/metrics.py measure --name release --directory "$RUNNER_TEMP/ci-metrics" -- cargo build --release --locked -p gitturtle --target "$PACKAGE_TARGET" --timings
-      - name: Download and SHA-256-verify pinned Sparkle 2.10.1 archive
-        if: runner.os == 'macOS'
-        run: python3 scripts/release/macos_bundle.py fetch-sparkle --cache-dir "$RUNNER_TEMP/sparkle-2.10.1" --github-env "$GITHUB_ENV"
       - name: Package the exact optimized executable and enforce complete notices
         id: package
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
         env:
           PACKAGE_TARGET: ${{ matrix.target }}
           PACKAGE_REVISION: ${{ github.sha }}
@@ -440,11 +440,89 @@ jobs:
       # All target/TRIPLE/release consumers must precede cache finish:
       # successful main jobs may clean outputs to keep the retained cache bounded.
       - name: Prepare bounded successful-main cache save
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
         uses: ./.github/actions/setup-rust
         with:
           phase: finish
           profile: release
           target: ${{ matrix.target }}
+      - name: Summarize CI measurements
+        if: always()
+        run: python3 scripts/ci/metrics.py summary --directory "$RUNNER_TEMP/ci-metrics" >> "$GITHUB_STEP_SUMMARY"
+      - name: Preserve CI measurements and sanitized diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-diagnostics-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-metrics/
+          retention-days: 3
+          if-no-files-found: warn
+          include-hidden-files: false
+
+  rust-release-macos:
+    needs: changes
+    if: needs.changes.outputs.product == 'true'
+    name: Rust release · macos-26
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: 1
+      GIT_CONFIG_NOSYSTEM: 1
+    steps:
+      - name: Isolate CI Git configuration
+        run: printf 'GIT_CONFIG_GLOBAL=%s/gitturtle-ci-gitconfig\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select installed Xcode 26 or later before cache identity
+        run: python3 scripts/release/workflow.py select-xcode
+      - name: Prepare Rust and restore bounded dependencies
+        id: setup
+        uses: ./.github/actions/setup-rust
+        with:
+          profile: release
+          vendor-reuse: true
+      - name: Install declared package target
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
+        env:
+          PACKAGE_TARGET: aarch64-apple-darwin
+        run: rustup target add "$PACKAGE_TARGET"
+      - name: Locked release compilation
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
+        env:
+          PACKAGE_TARGET: aarch64-apple-darwin
+        run: python3 scripts/ci/metrics.py measure --name release --directory "$RUNNER_TEMP/ci-metrics" -- cargo build --release --locked -p gitturtle --target "$PACKAGE_TARGET" --timings
+      - name: Download and SHA-256-verify pinned Sparkle 2.10.1 archive
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
+        run: python3 scripts/release/macos_bundle.py fetch-sparkle --cache-dir "$RUNNER_TEMP/sparkle-2.10.1" --github-env "$GITHUB_ENV"
+      - name: Package the exact optimized executable and enforce complete notices
+        id: package
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
+        env:
+          PACKAGE_TARGET: aarch64-apple-darwin
+          PACKAGE_REVISION: ${{ github.sha }}
+          PACKAGE_EVENT: ${{ github.event_name }}
+          PACKAGE_RUN_ID: ${{ github.run_id }}
+          PACKAGE_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          # The summary reads root JSON files as command measurements. Keep
+          # package reports nested; the diagnostics upload retains both kinds.
+          mkdir -p "$RUNNER_TEMP/ci-metrics/reports"
+          python3 scripts/ci/metrics.py measure --name package --directory "$RUNNER_TEMP/ci-metrics" -- \
+            python3 scripts/ci/packages.py prepare --target "$PACKAGE_TARGET" --revision "$PACKAGE_REVISION" \
+              --event "$PACKAGE_EVENT" --run-id "$PACKAGE_RUN_ID" --attempt "$PACKAGE_ATTEMPT" \
+              --directory "$RUNNER_TEMP/ci-package" --output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY" \
+              --report "$RUNNER_TEMP/ci-metrics/reports/package-prepared.json"
+      # All target/TRIPLE/release consumers must precede cache finish:
+      # successful main jobs may clean outputs to keep the retained cache bounded.
+      - name: Prepare bounded successful-main cache save
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
+        uses: ./.github/actions/setup-rust
+        with:
+          phase: finish
+          profile: release
+          target: aarch64-apple-darwin
       - name: Summarize CI measurements
         if: always()
         run: python3 scripts/ci/metrics.py summary --directory "$RUNNER_TEMP/ci-metrics" >> "$GITHUB_STEP_SUMMARY"
@@ -578,6 +656,7 @@ jobs:
           cargo --version
       # After the toolchain, whose `rustc -vV` is part of the key.
       - name: Prepare Rust and restore bounded dependencies
+        id: setup
         uses: ./.github/actions/setup-rust
         with:
           profile: debug
@@ -585,24 +664,27 @@ jobs:
           container: archlinux
           run-as: builder
       - name: Install pinned, checksum-verified cargo-nextest
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
         run: python3 scripts/ci/metrics.py measure --name nextest-install --directory "$RUNNER_TEMP/ci-metrics" -- python3 scripts/ci/tools.py install-nextest --directory "$RUNNER_TEMP/cargo-nextest" --path-file "$GITHUB_PATH" --archive-cache "$CI_RUST_CACHE_TOOL_ARCHIVES"
-      # The same two phases as rust-debug, which explains the doctest filter,
+      # The same two phases as rust-debug, which explains the doctest command,
       # the partition and what shard 1 alone runs.
       - name: Locked workspace tests with nextest
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
         env:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ matrix.shards }}
-        run: python3 scripts/ci/metrics.py measure --name tests --directory "$RUNNER_TEMP/ci-metrics" -- cargo nextest run --locked --workspace -P ci --no-fail-fast --timings --partition "slice:$SHARD/$SHARDS"
+        run: python3 scripts/ci/metrics.py measure --name tests --directory "$RUNNER_TEMP/ci-metrics" -- cargo nextest run --locked --workspace --lib --tests -P ci --no-fail-fast --timings --partition "hash:$SHARD/$SHARDS"
       - name: Print the libdav1d link and initializers
         # The same records as in rust-debug, for Arch's libdav1d, in every
         # shard: the two containers upgrade separately, so each prints the
         # library its own tests met.
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
         run: python3 scripts/ci/libdav1d_elf.py
       - name: Locked workspace doctests
-        if: matrix.shard == 1
-        run: python3 scripts/ci/metrics.py measure --name doctests --directory "$RUNNER_TEMP/ci-metrics" -- cargo test --locked --workspace --timings -- "(line "
+        if: matrix.shard == 1 && (needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true')
+        run: python3 scripts/ci/metrics.py measure --name doctests --directory "$RUNNER_TEMP/ci-metrics" -- cargo test --locked --workspace --doc --timings
       - name: Prepare bounded successful-main debug cache save
-        if: matrix.shard == 1
+        if: matrix.shard == 1 && (needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true')
         uses: ./.github/actions/setup-rust
         with:
           phase: finish
@@ -708,7 +790,7 @@ jobs:
   # its result and, for each Linux label, the pair of the release leg's answer
   # and this job's word (docs/ci-artifacts.md).
   package-transfer:
-    needs: [changes, rust-release]
+    needs: [changes, rust-release-linux]
     if: needs.changes.outputs.product == 'true' && needs.changes.outputs.seed-only != 'true'
     name: Package transfer · ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
@@ -742,7 +824,7 @@ jobs:
       - name: Read what the release leg handed on and refuse anything malformed
         id: plan
         env:
-          RELEASE_OUTPUTS_JSON: ${{ toJSON(needs.rust-release.outputs) }}
+          RELEASE_OUTPUTS_JSON: ${{ toJSON(needs.rust-release-linux.outputs) }}
           PACKAGE_TARGET: ${{ matrix.target }}
         run: python3 scripts/ci/packages.py plan --target "$PACKAGE_TARGET" --output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
       # The four libraries the executable links beside the C and GCC runtime,
@@ -804,7 +886,7 @@ jobs:
   quality:
     name: Quality gate
     if: always()
-    needs: [changes, ci-tests, agent-tooling, rust-format, rust-debug, rust-clippy, rust-release, package-transfer, rust-arch, image-privacy, website]
+    needs: [changes, ci-tests, agent-tooling, rust-format, rust-debug, rust-clippy, rust-release-linux, rust-release-macos, package-transfer, rust-arch, image-privacy, website]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

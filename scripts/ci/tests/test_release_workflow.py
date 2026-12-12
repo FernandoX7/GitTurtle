@@ -1357,6 +1357,75 @@ class XcodeSelection(unittest.TestCase):
             selected = str(applications / "Xcode_26.6.app/Contents/Developer")
             self.assertEqual(output.read_text(), "DEVELOPER_DIR=" + selected + "\n")
 
+    def test_plist_prefilter_skips_old_xcode_and_runs_xcodebuild_only_on_selected_candidate(self):
+        import plistlib
+
+        with tempfile.TemporaryDirectory() as directory:
+            applications = Path(directory)
+            installs = [
+                ("Xcode_15.4.app", "15.4"),
+                ("Xcode_16.4.app", "16.4"),
+                ("Xcode_26.1.app", "26.1"),
+                ("Xcode_26.3.app", "26.3"),
+                ("Xcode_26.6.app", "26.6"),
+                ("Xcode_26.7_beta.app", "26.7"),
+            ]
+            for name, ver in installs:
+                app = applications / name
+                (app / "Contents/Developer").mkdir(parents=True)
+                (app / "Contents/version.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": ver}))
+            output = applications / "job-environment"
+            probed = []
+
+            def fake_run(_argv, *, env, **_kwargs):
+                probed.append(Path(env["DEVELOPER_DIR"]).parent.parent.name)
+                return (0, "Xcode 26.6\nBuild version 17F113\n")
+
+            with patch.object(release.packages, "run", side_effect=fake_run):
+                release.select_xcode(applications=applications, environ={"GITHUB_ENV": str(output)})
+            self.assertEqual(probed, ["Xcode_26.6.app"])
+            self.assertEqual(
+                output.read_text(),
+                f"DEVELOPER_DIR={applications / 'Xcode_26.6.app/Contents/Developer'}\n",
+            )
+
+    def test_plist_prefilter_falls_back_on_broken_top_candidate_and_malformed_plist(self):
+        import plistlib
+
+        with tempfile.TemporaryDirectory() as directory:
+            applications = Path(directory)
+            for name, raw in (
+                ("Xcode_16.4.app", plistlib.dumps({"CFBundleShortVersionString": "16.4"})),
+                ("Xcode_26.6.app", plistlib.dumps({"CFBundleShortVersionString": "26.6"})),
+                ("Xcode_26.3.app", plistlib.dumps({"CFBundleShortVersionString": "26.3"})),
+                ("Xcode_broken_plist.app", b"not a plist"),
+            ):
+                app = applications / name
+                (app / "Contents/Developer").mkdir(parents=True)
+                (app / "Contents/version.plist").write_bytes(raw)
+            output = applications / "job-environment"
+            probed = []
+            answers = {
+                "Xcode_26.6.app": (1, "broken install\n"),
+                "Xcode_26.3.app": (0, "Xcode 26.3\nBuild version 17C529\n"),
+                "Xcode_broken_plist.app": (0, "Xcode 16.2\nBuild version 16C5032a\n"),
+            }
+
+            def fake_run(_argv, *, env, **_kwargs):
+                app_name = Path(env["DEVELOPER_DIR"]).parent.parent.name
+                probed.append(app_name)
+                return answers[app_name]
+
+            with patch.object(release.packages, "run", side_effect=fake_run):
+                release.select_xcode(applications=applications, environ={"GITHUB_ENV": str(output)})
+            # Xcode_16.4.app was skipped via plistlib; Xcode_26.6 failed so 26.3 was verified;
+            # Xcode_broken_plist had an unparseable plist so it was safely probed via fallback.
+            self.assertEqual(probed, ["Xcode_26.6.app", "Xcode_26.3.app", "Xcode_broken_plist.app"])
+            self.assertEqual(
+                output.read_text(),
+                f"DEVELOPER_DIR={applications / 'Xcode_26.3.app/Contents/Developer'}\n",
+            )
+
     def test_missing_or_older_xcode_never_exports_the_path(self):
         with tempfile.TemporaryDirectory() as directory:
             applications = Path(directory)
@@ -2421,6 +2490,28 @@ class UpdateFeedWorkflowTests(Fixture):
         self.assertTrue(context_assignments)
         for expr in context_assignments:
             self.assertRegex(expr.strip(), r"^\$\{\{\s*vars\.GITTURTLE_[A-Z_]*CONTEXT\s*\}\}$")
+
+    def test_release_workflow_decouples_linux_and_macos_builds_and_avoids_devnull_gitconfig(self):
+        text = (release.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        self.assertNotIn("GIT_CONFIG_GLOBAL: /dev/null", text)
+        build_linux = text.split("\n  build-linux:\n", 1)[1].split("\n  build-macos:\n", 1)[0]
+        build_macos = text.split("\n  build-macos:\n", 1)[1].split("\n  sign:\n", 1)[0]
+        sign_job = text.split("\n  sign:\n", 1)[1].split("\n  sign-sparkle:\n", 1)[0]
+        linux_sign = text.split("\n  sign-linux-updates:\n", 1)[1].split("\n  sign-apt:\n", 1)[0]
+        apt_sign = text.split("\n  sign-apt:\n", 1)[1].split("\n  assemble:\n", 1)[0]
+        assemble_job = text.split("\n  assemble:\n", 1)[1].split("\n  publish:\n", 1)[0]
+
+        for name, block in (("build-linux", build_linux), ("build-macos", build_macos)):
+            self.assertIn('GIT_CONFIG_GLOBAL=%s/gitturtle-ci-gitconfig', block, name)
+            self.assertNotIn("vendor-reuse", block, name)
+        self.assertIn("if: needs.context.outputs.linux == 'true'", build_linux)
+        self.assertIn("if: needs.context.outputs.macos == 'true'", build_macos)
+        self.assertIn("needs: [context, build-macos]", sign_job)
+        self.assertIn("needs: [context, build-linux]", linux_sign)
+        self.assertIn("needs: [context, build-linux]", apt_sign)
+        self.assertIn("needs: [context, build-linux, build-macos, sign, sign-sparkle, sign-linux-updates, sign-apt]", assemble_job)
+        self.assertIn("needs.build-linux.result == 'success' || (needs.build-linux.result == 'skipped' && needs.context.outputs.linux != 'true')", assemble_job)
+        self.assertIn("needs.build-macos.result == 'success' || (needs.build-macos.result == 'skipped' && needs.context.outputs.macos != 'true')", assemble_job)
 
 
 if __name__ == "__main__":

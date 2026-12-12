@@ -1255,14 +1255,16 @@ class QualityUploadTests(unittest.TestCase):
     that downloads the upload once and verifies it. Read as text (no YAML dependency); comments are not read."""
 
     ELIGIBLE = "steps.package.outputs.eligible == 'true'"
+    WARM_SEED_SKIP = "needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'"
     PLANNED = "steps.plan.outputs.verify == 'true'"
     # A step's own `outcome` is its result; `failure()` lets a step run once an earlier one has failed.
     DOWNLOAD_FAILED = "failure() && steps.download.outcome == 'failure'"
     CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"
     UPLOAD = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2"
     DOWNLOAD = "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2"
-    RELEASE_LEGS = [("macos-26", "aarch64-apple-darwin"), ("ubuntu-24.04", "x86_64-unknown-linux-gnu"),
-                    ("ubuntu-24.04-arm", "aarch64-unknown-linux-gnu")]
+    LINUX_RELEASE_LEGS = [("ubuntu-24.04", "x86_64-unknown-linux-gnu"),
+                          ("ubuntu-24.04-arm", "aarch64-unknown-linux-gnu")]
+    RELEASE_LEGS = [("macos-26", "aarch64-apple-darwin"), *LINUX_RELEASE_LEGS]
     TRANSFER_STEPS = ["uses: checkout", "Read what the release leg handed on and refuse anything malformed",
                       "Install the runtime libraries and the desktop-entry tools",
                       "Download the release leg's exact artifact from Actions", "Say what a failed download is",
@@ -1310,7 +1312,7 @@ class QualityUploadTests(unittest.TestCase):
         return [tuple(line.strip().split(": ", 1)) for line in block.splitlines()]
 
     def test_only_prepare_decides_the_upload_and_the_hand_off_and_the_summary_states_the_real_retention(self):
-        release, steps = self.job("rust-release")
+        release, steps = self.job("rust-release-linux")
         gated = [(own, lines) for own, lines in steps if "outputs.eligible" in own.get("if", "")]
         self.assertEqual(release.count("eligible =="), len(gated))
         # The upload, then the hand-off of its ID: nothing else in the job reads the answer.
@@ -1325,49 +1327,57 @@ class QualityUploadTests(unittest.TestCase):
                                   f"retention-days: {packages.UPLOAD_RETENTION_DAYS}", "compression-level: 0",
                                   "if-no-files-found: error", "include-hidden-files: false"])
         self.assertEqual(packages.UPLOAD_RETENTION_DAYS, 7)
-        # No run-time input reaches the decision: neither job reads a workflow input or a repository variable.
-        for name in ("rust-release", "package-transfer"):
+        # No run-time input reaches the decision: none of the release/transfer jobs reads a workflow input or repo variable.
+        for name in ("rust-release-linux", "rust-release-macos", "package-transfer"):
             for override in ("inputs.", "vars.", "github.event.inputs"):
                 self.assertNotIn(override, self.job(name)[0])
-        package, = (lines for own, lines in steps if own.get("id") == "package")
-        self.assertEqual(sorted(set(re.findall(r"--[a-z-]+", " ".join(package).split("packages.py prepare", 1)[1]))),
-                         ["--attempt", "--directory", "--event", "--output", "--report", "--revision", "--run-id",
-                          "--summary", "--target"])
+        for name in ("rust-release-linux", "rust-release-macos"):
+            package, = (lines for own, lines in self.job(name)[1] if own.get("id") == "package")
+            self.assertEqual(sorted(set(re.findall(r"--[a-z-]+", " ".join(package).split("packages.py prepare", 1)[1]))),
+                             ["--attempt", "--directory", "--event", "--output", "--report", "--revision", "--run-id",
+                              "--summary", "--target"])
 
     def test_every_declared_target_has_one_release_leg_on_its_own_architecture(self):
-        release, steps = self.job("rust-release")
-        self.assertIn("\n    name: Rust release · ${{ matrix.os }}\n    runs-on: ${{ matrix.os }}\n", "\n" + release)
-        legs = re.findall(r"^          - os: (\S+)\n            target: (\S+)$", release, re.M)
-        self.assertEqual(legs, self.RELEASE_LEGS)
+        linux_release, linux_steps = self.job("rust-release-linux")
+        macos_release, macos_steps = self.job("rust-release-macos")
+        self.assertIn("\n    name: Rust release · ${{ matrix.os }}\n    runs-on: ${{ matrix.os }}\n", "\n" + linux_release)
+        self.assertIn("\n    name: Rust release · macos-26\n    runs-on: macos-26\n", "\n" + macos_release)
+        linux_legs = re.findall(r"^          - os: (\S+)\n            target: (\S+)$", linux_release, re.M)
+        self.assertEqual(linux_legs, self.LINUX_RELEASE_LEGS)
+        legs = [("macos-26", "aarch64-apple-darwin"), *linux_legs]
         # The names the release preflight requires of a Quality run.
         self.assertEqual([f"Rust release · {runner}" for runner, _ in legs],
                          ["Rust release · macos-26", "Rust release · ubuntu-24.04", "Rust release · ubuntu-24.04-arm"])
         # One leg per declared target: none is packaged twice and none is left out.
         self.assertEqual(sorted(target for _, target in legs), sorted(packages.TARGETS))
-        # A failed leg keeps the others' results, and no leg waits for another.
-        self.assertIn("\n      fail-fast: false\n", release)
-        self.assertEqual(re.findall(r"^      max-parallel: (\d+)$", release, re.M), [str(len(legs))])
-        # Each leg installs, builds, packages and hands on its own matrix target, and bounds that target's cache.
-        self.assertEqual(release.count("PACKAGE_TARGET: ${{ matrix.target }}"), 4)
-        self.assertEqual(re.findall(r"^          target: (.*)$", release, re.M), ["${{ matrix.target }}"])
-        # Nothing but the Xcode selection depends on the runner, so the AArch64 Linux leg skips no step that
-        # the x86-64 one runs: the same setup, build, strict notices, package, upload and hand-off.
-        self.assertEqual(sorted({own["if"] for own, _ in steps if "if" in own}),
-                         ["always()", "runner.os == 'macOS'", self.ELIGIBLE])
+        # A failed Linux leg keeps the other's result, and neither waits for macOS.
+        self.assertIn("\n      fail-fast: false\n", linux_release)
+        self.assertEqual(re.findall(r"^      max-parallel: (\d+)$", linux_release, re.M), [str(len(linux_legs))])
+        # Each Linux leg installs, builds, packages and hands on its own matrix target, and bounds that target's cache.
+        self.assertEqual(linux_release.count("PACKAGE_TARGET: ${{ matrix.target }}"), 4)
+        self.assertEqual(re.findall(r"^          target: (.*)$", linux_release, re.M), ["${{ matrix.target }}"])
+        self.assertEqual(macos_release.count("PACKAGE_TARGET: aarch64-apple-darwin"), 3)
+        self.assertEqual(re.findall(r"^          target: (.*)$", macos_release, re.M), ["aarch64-apple-darwin"])
+        # Both Linux legs run identical steps; post-setup steps short-circuit on warm weekly cache-seed runs.
+        self.assertEqual(sorted({own["if"] for own, _ in linux_steps if "if" in own}),
+                         ["always()", self.WARM_SEED_SKIP, self.ELIGIBLE])
+        self.assertEqual(sorted({own["if"] for own, _ in macos_steps if "if" in own}),
+                         ["always()", self.WARM_SEED_SKIP])
         # Neither job tells its legs apart in an expression: a per-target value is written by packages.py
         # under the target's label, from the target the leg passes it.
         selectors = ("runner.arch ==", "runner.arch !=", "matrix.os ==", "matrix.os !=", "matrix.target ==",
-                     "matrix.target !=", "contains(matrix.", "startsWith(matrix.")
-        for name, barred in (("rust-release", selectors), ("package-transfer", (*selectors, "runner.os ==", "runner.os !="))):
-            for selector in barred:
+                     "matrix.target !=", "contains(matrix.", "startsWith(matrix.", "runner.os ==", "runner.os !=")
+        for name in ("rust-release-linux", "rust-release-macos", "package-transfer"):
+            for selector in selectors:
                 self.assertNotIn(selector, self.job(name)[0], name)
         # The two Linux legs share a job id and an OS: only the architecture keeps their diagnostics apart.
-        self.assertEqual(re.findall(r"^          name: (ci-diagnostics-.*)$", release, re.M),
-                         ["ci-diagnostics-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-"
-                          "${{ github.run_id }}-${{ github.run_attempt }}"])
+        for name, job_text in (("rust-release-linux", linux_release), ("rust-release-macos", macos_release)):
+            self.assertEqual(re.findall(r"^          name: (ci-diagnostics-.*)$", job_text, re.M),
+                             ["ci-diagnostics-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-"
+                              "${{ github.run_id }}-${{ github.run_attempt }}"], name)
 
     def test_a_release_leg_hands_on_its_own_labels_three_outputs_through_the_helper_alone(self):
-        release, steps = self.job("rust-release")
+        release, steps = self.job("rust-release-linux")
         labels = list(self.uploading().values())
         self.assertEqual(labels, ["linux-x86_64", "linux-aarch64"])
         # Six outputs: an answer and a provenance digest from `prepare`, an artifact ID from the hand-off.
@@ -1385,20 +1395,21 @@ class QualityUploadTests(unittest.TestCase):
         self.assertEqual(lines, ["PACKAGE_TARGET: ${{ matrix.target }}",
                                  "PACKAGE_ARTIFACT_ID: ${{ steps.uploaded.outputs.artifact-id }}"])
         # No step's script holds an expression: every value reaches a command through `env`.
-        for name, count in (("rust-release", 8), ("package-transfer", 5)):
+        for name, count in (("rust-release-linux", 6), ("rust-release-macos", 7), ("package-transfer", 5)):
             scripts = self.scripts(name)
             self.assertEqual(len(scripts), count, name)
             for script in scripts:
                 self.assertNotIn("${{", script)
                 self.assertRegex(script, r"\A(?:python3 scripts/|printf |rustup |mkdir )")
-        self.assertEqual([own["id"] for own, _ in steps if "id" in own], ["package", "uploaded", "handoff"])
+        self.assertEqual([own["id"] for own, _ in steps if "id" in own], ["setup", "package", "uploaded", "handoff"])
 
     def test_the_later_job_is_the_uploading_release_legs_and_nothing_it_does_not_need(self):
         transfer, steps = self.job("package-transfer")
-        # Everything above its outputs: it needs the release job, follows the product lane as that job does,
-        # runs each leg on the label in its name, and its matrix is two `include` entries and nothing else.
+        # Everything above its outputs: it needs only the Linux release job (decoupled from macOS),
+        # follows the product lane as that job does, runs each leg on the label in its name,
+        # and its matrix is two `include` entries and nothing else.
         self.assertEqual(transfer.split("    outputs:\n", 1)[0],
-                         "    needs: [changes, rust-release]\n"
+                         "    needs: [changes, rust-release-linux]\n"
                          "    if: needs.changes.outputs.product == 'true' && needs.changes.outputs.seed-only != 'true'\n"
                          "    name: Package transfer · ${{ matrix.os }}\n    runs-on: ${{ matrix.os }}\n"
                          "    timeout-minutes: 30\n    strategy:\n      fail-fast: false\n      matrix:\n        include:\n"
@@ -1407,8 +1418,8 @@ class QualityUploadTests(unittest.TestCase):
         # A leg for each release leg whose platform uploads its package, on the label that built it.
         legs = re.findall(r"^          - os: (\S+)\n            target: (\S+)$", transfer, re.M)
         self.assertEqual(legs, [(runner, target) for runner, target in self.RELEASE_LEGS if target in self.uploading()])
-        self.assertEqual(self.RELEASE_LEGS, re.findall(r"^          - os: (\S+)\n            target: (\S+)$",
-                                                       self.job("rust-release")[0], re.M))
+        self.assertEqual(self.LINUX_RELEASE_LEGS, re.findall(r"^          - os: (\S+)\n            target: (\S+)$",
+                                                             self.job("rust-release-linux")[0], re.M))
         # Its word under each label: the verification's, else the plan's for a held package.
         self.assertEqual(self.outputs(transfer), [
             (f"{label}-transfer", f"${{{{ steps.verify.outputs.{label}-transfer || steps.plan.outputs.{label}-transfer }}}}")
@@ -1430,12 +1441,12 @@ class QualityUploadTests(unittest.TestCase):
         for function, count in (("failure()", 1), ("always()", 2), ("cancelled()", 0), ("success()", 0)):
             self.assertEqual(transfer.count(function), count, function)
         # The plan is the first step after the checkout, so it refuses before the download action runs. It
-        # reads the release job's outputs and its own target through the environment and nothing else.
+        # reads the Linux release job's outputs and its own target through the environment and nothing else.
         own, lines = steps[1]
         self.assertEqual(own, {"name": self.TRANSFER_STEPS[1], "id": "plan", "env": None,
                                "run": 'python3 scripts/ci/packages.py plan --target "$PACKAGE_TARGET" '
                                       '--output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"'})
-        self.assertEqual(lines, [f"{packages.RELEASE_OUTPUTS}: ${{{{ toJSON(needs.rust-release.outputs) }}}}",
+        self.assertEqual(lines, [f"{packages.RELEASE_OUTPUTS}: ${{{{ toJSON(needs.rust-release-linux.outputs) }}}}",
                                  "PACKAGE_TARGET: ${{ matrix.target }}"])
         # No other step reads the release job: what the later steps take is the plan's validated output.
         body = transfer.split("\n    steps:\n", 1)[1]
@@ -1445,7 +1456,9 @@ class QualityUploadTests(unittest.TestCase):
 
     def test_the_artifact_is_downloaded_once_by_the_validated_id_and_no_failure_is_tolerated_or_waited_on(self):
         workflow = (packages.ROOT / ".github/workflows/quality.yml").read_text(encoding="utf-8")
-        (release, release_steps), (transfer, steps) = self.job("rust-release"), self.job("package-transfer")
+        (release, release_steps), (macos_release, macos_steps), (transfer, steps) = (
+            self.job("rust-release-linux"), self.job("rust-release-macos"), self.job("package-transfer")
+        )
         downloads = [(own, inputs) for own, inputs in steps if "download-artifact" in own.get("uses", "")]
         (own, inputs), = downloads
         self.assertEqual(own, {"name": self.TRANSFER_STEPS[3], "id": "download", "if": self.PLANNED, "uses": self.DOWNLOAD,
@@ -1454,11 +1467,13 @@ class QualityUploadTests(unittest.TestCase):
         self.assertEqual(inputs, ["artifact-ids: ${{ steps.plan.outputs.artifact-id }}",
                                   "path: ${{ runner.temp }}/ci-package-download", "merge-multiple: true",
                                   "digest-mismatch: error"])
-        # The release job downloads nothing, and nothing else in the workflow downloads an artifact.
-        self.assertEqual([own for own, _ in release_steps if "download-artifact" in own.get("uses", "")], [])
+        # The release jobs download nothing, and nothing else in the workflow downloads an artifact.
+        self.assertEqual([own for own, _ in release_steps + macos_steps if "download-artifact" in own.get("uses", "")], [])
         self.assertEqual(len(re.findall(r"^[^#\n]*download-artifact", workflow, re.M)), 1)
-        # In the two jobs together nothing tolerates a failure, waits or repeats a step.
-        for name, job, read in (("rust-release", release, release_steps), ("package-transfer", transfer, steps)):
+        # In the release and transfer jobs together nothing tolerates a failure, waits or repeats a step.
+        for name, job, read in (("rust-release-linux", release, release_steps),
+                                ("rust-release-macos", macos_release, macos_steps),
+                                ("package-transfer", transfer, steps)):
             with self.subTest(job=name):
                 self.assertNotIn("continue-on-error", job)
                 self.assertNotRegex(job, r"\bsleep\b")
@@ -1483,7 +1498,7 @@ class QualityUploadTests(unittest.TestCase):
         self.assertEqual(steps[names.index(self.TRANSFER_STEPS[3])][0]["id"], "download")
 
     def test_the_full_verification_runs_in_the_later_job_under_the_collector_with_the_jobs_own_identity(self):
-        (release, release_steps), (transfer, steps) = self.job("rust-release"), self.job("package-transfer")
+        (release, release_steps), (transfer, steps) = self.job("rust-release-linux"), self.job("package-transfer")
         own, lines = steps[self.named(steps).index("Verify downloaded bytes and installation")]
         self.assertEqual(own, {"name": "Verify downloaded bytes and installation", "id": "verify", "if": self.PLANNED,
                                "env": None, "run": "|"})

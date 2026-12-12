@@ -22,10 +22,14 @@ synchronized PR, pushes to `main`, weekly scheduled cache-seed runs on `main`,
 and explicit `workflow_dispatch`. Branch pushes do not also start Quality. A
 branch without a PR can use manual dispatch. PR runs test GitHub's generated
 **merge commit**, including its interaction with the base; they do not claim a
-separate branch-head build. Main/manual runs test the selected checkout. Product
-merges to `main`, scheduled cache seeds and manual dispatch request all lanes,
-while pure docs/records/website/tooling merges to `main` run only their
-affected lanes without rebuilding Rust. Manual dispatch does not replace
+separate branch-head build. Main/manual runs test the selected checkout. Manual dispatch requests all lanes;
+pushes to `main` preserve the classified lanes so pure product merges run the
+product lane (fitting strictly within GitHub's 5-macOS concurrency cap without
+an unrelated macOS `agent-tooling` job), while pure docs, `docs/development/`
+Markdown notes (including `STATE.md`), website, or tooling merges to `main` run
+only their affected lanes without rebuilding Rust. Weekly scheduled cache-seed
+runs refresh only the 6 cache-owning Rust legs and short-circuit build/test
+steps on exact cache hits. Manual dispatch does not replace
 PR-associated required checks. See GitHub's [event semantics](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request).
 
 The concurrency group is specific to the PR number (or branch ref for non-`main`
@@ -53,19 +57,29 @@ job results.
 For pull requests:
 
 - Documentation and documentation images under `docs/` (excluding packaged
-  notices under `docs/licenses/`), benchmark data files under `docs/benchmarks/`,
-  pure crate/AUR Markdown docs (`crates/app/docs/*.md`,
+  notices under `docs/licenses/`), including non-tooling Markdown notes under
+  `docs/development/` such as `docs/development/STATE.md`, benchmark data files
+  under `docs/benchmarks/`, pure crate/AUR Markdown docs (`crates/app/docs/*.md`,
   `crates/git-core/README.md`, `packaging/aur/README.md`), and the listed
   top-level contributor/design documents use the mandatory inexpensive checks.
 - `website/` changes also call Website's existing Python input check and JavaScript
   syntax check. Website is a reusable validation workflow with separate manual
   dispatch; Quality owns its PR/main triggers, avoiding another duplicate run.
-- CI helpers, `scripts/dev/` helpers, development-controller files, agent guides
-  and development contracts also run the macOS and Ubuntu development-tooling
-  matrix (Linux skips `ci-tests` because the parallel `CI policy tests` job
-  already runs it). Five CI helpers are run by the product jobs themselves and
-  select **all** lanes instead, so a change of one exercises the jobs that run it
-  before it reaches main: `scripts/ci/packages.py` (package delivery),
+- CI helpers, `scripts/dev/` helpers, non-Markdown development-controller files
+  under `docs/development/` (such as `tasks.json`), agent guides,
+  `.github/workflows/release.yml`, and post-release packaging metadata
+  (`packaging/homebrew/gitturtle.rb`, `packaging/aur/gitturtle-bin/PKGBUILD`,
+  `packaging/aur/gitturtle-bin/.SRCINFO`) route to the macOS and Ubuntu
+  development-tooling matrix (Linux skips `ci-tests` because the parallel
+  `CI unit tests` job already runs it). Post-release doc-sync scripts
+  (`scripts/release/sync-release-docs.py`,
+  `scripts/release/prepare-post-release.py`) route to `tooling` and `website`.
+  `packaging/flatpak/**`, `scripts/release/updater-config.json`,
+  `scripts/release/workflow.py`, `scripts/release/macos_bundle.py`, and
+  `scripts/package-*.sh` remain in the full plan. Five CI helpers are run by
+  the product jobs themselves and select **all** lanes instead, so a change of
+  one exercises the jobs that run it before it reaches main:
+  `scripts/ci/packages.py` (package delivery),
   `scripts/ci/tools.py` (the pinned nextest installer),
   `scripts/ci/apt_install.py`
   ([package installation on Ubuntu](#package-installation-on-ubuntu), which only
@@ -92,10 +106,12 @@ Routing uses complete local Git diffs after `checkout` fetches history, avoiding
 GitHub path-filter/API changed-file limits. PR classification checks the observed
 merge parents against event base/head identities, compares the merge-base to the
 PR head and also the base to the exercised merge tree. Main pushes validate the
-event's before/after identities, run full coverage (including packages and cache
-saves) whenever `product` is true or `before` is absent, and skip the Rust
-product rebuild when a `main` merge touches only docs, records, website or
-development tooling. A deleted or moved product file still requests product
+event's before/after identities, preserve the classified lanes (running full
+validation whenever `before` is absent or a full-plan path changed, and running
+only the `product` lane on pure product merges so all 5 macOS jobs fit within
+GitHub's 5-macOS concurrency cap while still seeding main caches), and skip the
+Rust product rebuild when a `main` merge touches only docs, `STATE.md`, website
+or development tooling. A deleted or moved product file still requests product
 coverage: `--no-renames` reports both sides of moves, including deletions.
 Missing objects, stale/malformed event data, empty comparisons, unknown events,
 ambiguous paths or comparisons above 10,000 paths/4 MiB select full validation.
@@ -295,7 +311,8 @@ four statuses ([`gate`](../scripts/ci/changes.py)):
   failed the gate in Quality 41900575513, and one test job cancelled at its
   time limit did in Quality 41757534359.
 
-The release matrix and the package transfer matrix rest on the same rule about
+The Linux release matrix (`rust-release-linux`) and the package transfer matrix
+rest on the same rule about
 outputs and rely on it differently: no two legs set the same name. Each Linux
 release leg sets three outputs under its own package label
 (`linux-x86_64-eligible`, `-provenance-sha256` and `-artifact-id`, and the same
@@ -304,7 +321,7 @@ leaves the other label's outputs empty. Since an empty value sets nothing, the
 job's outputs hold every leg's own values in whatever order the legs end.
 `scripts/ci/packages.py` writes each name from the target the leg passes it;
 no expression in the workflow tells one leg from another. The gate reads the
-pairs from `needs.rust-release.outputs` and `needs.package-transfer.outputs`.
+pairs from `needs.rust-release-linux.outputs` and `needs.package-transfer.outputs`.
 In the first two hosted runs, Quality 44855240815 (the pull request's own) and
 44857735574 (`main`'s on its merge), both of November 21, 2026, each transfer
 leg's plan step received all six release outputs, three for each label, and
@@ -351,25 +368,26 @@ After classification, the selected jobs have no build dependencies on each other
   `Rust tests · ubuntu-24.04 · 1/2` and `· 2/2` (two shards), each restore the
   **debug** cache, install the
   [pinned cargo-nextest](#test-execution-with-nextest) and run
-  `cargo nextest run --locked --workspace -P ci --no-fail-fast --timings
-  --partition slice:<shard>/<total>`: every shard builds the whole workspace's
-  tests and runs its slice of them (see [Test shards](#test-shards)). Shard 1
-  alone then runs `cargo test --locked --workspace --timings -- "(line "` and,
+  `cargo nextest run --locked --workspace --lib --tests -P ci --no-fail-fast --timings
+  --partition "hash:$SHARD/$SHARDS"`: every shard builds the workspace's unit
+  and integration tests (skipping unused example targets and the 0-test binary
+  harness) and runs its hash bucket of them (see [Test shards](#test-shards)).
+  Shard 1 alone then runs `cargo test --locked --workspace --doc --timings` and,
   on a push to `main`, saves the debug cache once its own steps have succeeded.
-  nextest builds the same targets as Cargo's default
-  [test selection](https://doc.rust-lang.org/cargo/commands/cargo-test.html) and
-  runs its unit and integration tests; the doctest step runs the rest of that
-  selection. There is no package, test-name, target or feature filter that removes
-  the existing platform-conditional tests.
+  There is no package, test-name, or feature filter that removes any
+  platform-conditional tests.
 - `Rust Clippy · macos-15` and `· ubuntu-24.04` run beside them on the same
   platforms and trigger. Each restores the same platform's **debug** cache (same
   profile, runner and environment, so the same key) and runs
   `cargo clippy --locked --workspace --all-targets --timings -- -D warnings`. It
   never saves: it has no `finish` phase, so shard 1 of the test job remains the only writer of
   that entry (see [Why separate test and Clippy jobs](#why-separate-test-and-clippy-jobs)).
-- `Rust release · macos-26`, `· ubuntu-24.04` and `· ubuntu-24.04-arm` each restore
-  the **release** cache
-  and build `gitturtle` with `--release --locked --timings` and an explicit platform
+- `Rust release · ubuntu-24.04` and `· ubuntu-24.04-arm` (`rust-release-linux`)
+  and `Rust release · macos-26` (`rust-release-macos`) are split into separate
+  workflow jobs (preserving the exact rendered job names required by
+  `scripts/release/github.py`) so Linux downstream work never waits on macOS.
+  Each restores the **release** cache
+  and builds `gitturtle` with `--release --locked --timings` and an explicit platform
   target. Each job packages that executable without rebuilding it. Linux checks
   archive extraction, isolated installation, installed bytes, notices, desktop
   entry, dynamic libraries and the expected no-display launch failure; macOS
@@ -383,10 +401,9 @@ After classification, the selected jobs have no build dependencies on each other
   checks continue; other collection or verification errors fail the job. See the
   [artifact runbook](ci-artifacts.md) for exact gates and evidence requirements.
   These checks do not establish an interactive native desktop or notarized build.
-- `Package transfer · ubuntu-24.04` and `· ubuntu-24.04-arm` need the release
-  job, so they start only when all three release legs have succeeded (a failed
-  leg, the macOS one included, skips both, and the gate is then red), each on
-  the runner
+- `Package transfer · ubuntu-24.04` and `· ubuntu-24.04-arm` need only
+  `rust-release-linux`, so they start as soon as both Linux release legs succeed
+  without waiting for `macos-26`, each on the runner
   label its package was built on. A leg first refuses anything malformed in what
   its release leg handed on, then installs the runtime libraries the executable
   names and the desktop-entry tools through the
@@ -394,9 +411,7 @@ After classification, the selected jobs have no build dependencies on each other
   by that exact ID and runs the full payload and install verification on the
   downloaded bytes. It compiles nothing, restores no cache and repeats nothing:
   a failed download fails the job. The [artifact runbook](ci-artifacts.md#find-and-verify-a-download)
-  describes its checks, what its green means and what a red one is. No hosted
-  run of this job is recorded here yet: its first is the run of the pull
-  request that adds it.
+  describes its checks, what its green means and what a red one is.
 - `Rust tests · archlinux · 1/2` and `· 2/2` run the same nextest and doctest commands as the debug
   jobs, in the same two shards, inside a digest-pinned Arch Linux container, against that day's Arch
   packages, with a Rust cache keyed on the Arch packages that reach compiled
@@ -404,14 +419,10 @@ After classification, the selected jobs have no build dependencies on each other
   [Arch Linux container job](#arch-linux-container-job).
 - Only macOS optimized compilation and packaging use the standard ARM64 macOS 26
   runner. Tests, doctests, strict Clippy and development tooling remain on macOS 15.
-  The shared `scripts/release/workflow.py select-xcode` command requires installed
-  Xcode 26.3 build 17C529 before cache identity; missing or changed tools fail without
-  falling back. This bounded workaround follows the retained
-  [Apple-tool observations](benchmarks/2026-09-15-ci.md#icon-compiler-environment).
-  It removes macOS 15 optimized-package execution from CI; continued macOS 15 tests
-  do not establish compatibility of a package built on macOS 26. The new OS build
-  changes the existing native cache identity, so earlier cache timings cannot be
-  reused as warm evidence. Full hosted package validation remains required.
+  The shared `scripts/release/workflow.py select-xcode` command pre-filters
+  `/Applications/Xcode*.app` via `Contents/version.plist` and verifies the
+  newest installed Xcode 26.0 or later via `xcodebuild -version` before cache
+  identity; missing or older toolchains fail without falling back.
 - Development-tooling checks still cover both OSes; Website remains reusable.
   The mandatory `changes` job runs `scripts/dev/check_invariants.py` (crate
   boundary, `Command::new("git")`, and UI-thread I/O checks), all CI helper
@@ -426,10 +437,14 @@ After classification, the selected jobs have no build dependencies on each other
   `.github/actions/setup-rust/cache.py` during restore) skip the `finish`
   cache bound/save step so repeated warm runs avoid redundant cache churn.
 - Weekly `schedule` runs use `cache_seed_plan()` (`seed-only=true`), running
-  only shard-1 debug legs (`ubuntu-24.04`, `macos-15`, `archlinux`) plus all
-  three release legs (`ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-26`) — 6 jobs
-  and 2 macOS runner slots instead of the full 15-job suite — while skipping
-  artifact uploads, formatting, Clippy, tooling, and website jobs.
+  only shard-1 debug legs (`ubuntu-24.04`, `macos-15`, `archlinux`) plus the
+  three release legs (`rust-release-linux` and `rust-release-macos`) — 6 jobs
+  and 2 macOS runner slots instead of the full suite — while skipping
+  `ci-tests`, artifact uploads, formatting, Clippy, tooling, and website jobs.
+  When a weekly seed leg gets an exact cache hit (`steps.setup.outputs.cache-hit == 'true'`),
+  post-setup compile/test/package/finish steps short-circuit because the restore
+  already refreshed GitHub's 7-day LRU timer; cold or rolled-image Sundays build
+  and save normally.
 
 The existing change classifier owns selection, the setup action owns each cache's
 lifetime, and the gate owns the final result. No new cross-job build artifact or
@@ -1922,8 +1937,8 @@ compatibility is unchanged.
 
 Kept outputs alone would still rebuild. Cargo treats a path package as dirty when
 any source listed in its dep-info is newer than that dep-info, and checkout gives
-every file the current time. Quality's four compilation jobs (`rust-debug`,
-`rust-clippy`, `rust-release` and `rust-arch`) therefore pass the action's `vendor-reuse: true` input, and setup rewinds every tracked file under
+every file the current time. Quality's five compilation jobs (`rust-debug`,
+`rust-clippy`, `rust-release-linux`, `rust-release-macos` and `rust-arch`) therefore pass the action's `vendor-reuse: true` input, and setup rewinds every tracked file under
 `vendor/`, and each directory up to `vendor/` (a build script may watch a
 directory), to one fixed time: Cargo's own deterministic registry timestamp,
 2006-07-24. It runs in the prepare step, after the key is computed and before the
@@ -1956,25 +1971,40 @@ hashes:
   optimized compilation and packaging. These never restore one another's payload.
   The earlier combined `debug-release` identity is not used by the split workflow.
 - Actual bytes of all tracked Cargo manifests/lockfiles, toolchain files,
-  `build.rs` files, root Cargo configuration, the setup action and every tracked
-  vendor file. A vendor C/Rust source edit invalidates without needing a manifest
+  `build.rs` files, root Cargo configuration (plus an untracked
+  `.cargo/config` / `.cargo/config.toml` guard), the setup action and every tracked
+  vendor file. Workspace member `version` fields in workspace manifests and
+  path-only workspace `Cargo.lock` entries are normalized so release version
+  bumps reuse dependency caches while vendored and registry crate versions
+  remain strictly keyed. A vendor C/Rust source edit invalidates without needing a manifest
   edit. Ordinary application Rust source edits reuse compatible dependency caches.
-- The platform's native inputs. On Ubuntu: the version of every installed package
-  in the dependency closure of the build packages the action installs, the file
+- The platform's native inputs. On Ubuntu: `direct` mode hashes direct
+  ABI-relevant compiler, linker, C runtime, and linked `-dev` packages
+  (`UBUNTU_KEYED_PACKAGES` plus each package's exact-version `=` direct runtime
+  dependency, avoiding unrelated recursive runtime packages like `python3.12`,
+  `libicu74`, `libsqlite3-0`, and `libexpat1`), the file
   and version behind each build tool name on `PATH`, pkg-config's built-in path
   with the `.pc` files outside dpkg's directories, the `.pc` files of the
-  directories a `PKG_CONFIG` variable names, what it resolves two names no
-  build package ships to, and the top-level names of `/usr/local/include` and
+  directories a `PKG_CONFIG` variable names, any unsupplied pkg-config probes,
+  and the top-level names of `/usr/local/include` and
   `/usr/local/lib` ([Ubuntu native key](#ubuntu-native-key)); the rest of the hosted image's
   inventory is not keyed. On macOS: the Xcode version, SDK version/build, selected
-  Clang and OS build, so a hosted-image update there still gives a new key. The
+  Clang and OS `productVersion` major.minor (so patch-level runner image rollouts
+  share the cache while Xcode/SDK/Clang/OS-minor changes invalidate). The
   Arch container keys its listed packages' pacman versions
   ([Arch cache](#arch-linux-container-job)). Each covers native ABI/SDK changes.
 - The active compiler's full `rustc -vV` and the target triple it reports as
   `host` (each keyed job compiles for its host), and the build settings in the
-  environment, by name and value ([flags identity](#flags-identity)). Upstream's
-  own key hashes the same compiler and much of the same environment; these are
-  in the local key too, so the helper's tests can show each one invalidates.
+  environment, by name and value ([flags identity](#flags-identity)). Because
+  `CI_RUST_CACHE_KEY` is a strict superset of `Swatinem/rust-cache`'s
+  environment hash (including `RUSTC_WORKSPACE_WRAPPER`,
+  `CARGO_ENCODED_RUSTDOCFLAGS`, `RUSTC_FORCE_RUSTC_VERSION`, `LDFLAGS_*`, and
+  `CARGO_{UNSTABLE,PATCH,SOURCE,ENV,REGISTRIES}_*`) while excluding
+  `RUST_BACKTRACE`, both `Swatinem/rust-cache` steps pass
+  `add-rust-environment-hash-key: false` so `release.yml` reuses `quality.yml`
+  release caches. Payload accounting and selective eviction in `cache.py`
+  support Cargo 1.100+ V2 `build/<pkg>/<hash>/{out,fingerprint,run}` layouts
+  without truncating hyphenated crate names, with clean V1 fallback.
 
 The raw manifest/lock digest is part of the compatibility prefix; unlike upstream's
 broader fallback, this deliberately does not restore an older dependency graph.
@@ -2467,10 +2497,12 @@ be the one `rust-toolchain.toml` selects, so a `RUSTUP_TOOLCHAIN` that names
 another fails the step before anything is uninstalled. A name is checked against
 a pattern before it reaches a command line. The Arch container job uninstalls
 nothing: its fresh `RUSTUP_HOME` holds only the toolchain the job installed, and
-the check keeps that true. How the pinned toolchain is installed does not change,
-and neither does any input of the restore action: `add-rust-environment-hash-key`
-stays on, since turning it off would drop the environment and lockfile hashes
-with the toolchains. The helper's own `toolchain` part still keys the active
+the check keeps that true. The helper's `toolchains` step still keeps `rustup` limited to the single
+pinned toolchain installed via `rustup toolchain install --no-self-update`,
+while both `Swatinem/rust-cache` steps pass `add-rust-environment-hash-key: false`
+because `CI_RUST_CACHE_KEY` covers the complete compiler, lockfile, untracked
+`.cargo/config*`, and environment flag superset without splitting `release.yml`
+on `RUST_BACKTRACE`. The helper's own `toolchain` part still keys the active
 compiler's whole `rustc -vV` and its host triple.
 
 **What it gives up.** After the step the image's default is gone: a `rustc` or

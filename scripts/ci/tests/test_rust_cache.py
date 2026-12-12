@@ -490,12 +490,12 @@ class CacheFixture(unittest.TestCase):
                     [step for step in steps if "phase: finish" in step])
 
         quality_setup, quality_finish = setup_steps("quality.yml")
-        # The Ubuntu and macOS tests, their Clippy, their release builds and Arch.
-        self.assertEqual(len(quality_setup), 4)
+        # The Ubuntu and macOS tests, their Clippy, split Linux/macOS release builds, and Arch.
+        self.assertEqual(len(quality_setup), 5)
         self.assertTrue(all("vendor-reuse: true" in step for step in quality_setup))
         self.assertFalse(any("vendor-reuse" in step for step in quality_finish))
         release_setup, _ = setup_steps("release.yml")
-        self.assertTrue(release_setup)
+        self.assertEqual(len(release_setup), 2)
         for workflow in sorted((ROOT / ".github/workflows").glob("*.yml")):
             if workflow.name != "quality.yml":
                 with self.subTest(workflow=workflow.name):
@@ -1244,8 +1244,12 @@ class CacheFixture(unittest.TestCase):
                 (install,) = [step.split("\n      #")[0] for step in steps if "install-nextest" in step]
                 self.assertEqual([line.split(" -- ", 1)[1] for line in re.findall(r"^        run: (.*)$", install, re.M)], [command])
                 # Anonymous, as before: no token, secret or variable of the step's own.
-                for unwanted in ("env:", "secrets.", "github.token", "GITHUB_TOKEN", "if:"):
+                for unwanted in ("env:", "secrets.", "github.token", "GITHUB_TOKEN"):
                     self.assertNotIn(unwanted, install)
+                self.assertEqual(
+                    re.findall(r"^        if: (.*)$", install, re.M),
+                    ["needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'"],
+                )
                 # After the setup phase that restores the entry and exports the directory, in a profile that keys the pin.
                 setups = [index for index, step in enumerate(steps) if "uses: ./.github/actions/setup-rust" in step]
                 position = next(index for index, step in enumerate(steps) if "install-nextest" in step)
@@ -3311,8 +3315,9 @@ class UbuntuKeyPreconditions(unittest.TestCase):
 
     def test_no_job_installs_packages_after_the_setup_action_took_its_snapshot(self):
         workflows = {name: (ROOT / ".github/workflows" / name).read_text() for name in ("quality.yml", "release.yml")}
-        self.assertEqual(sorted(setup_jobs(workflows["quality.yml"])), ["rust-arch", "rust-clippy", "rust-debug", "rust-release"])
-        self.assertEqual(sorted(setup_jobs(workflows["release.yml"])), ["build"])
+        self.assertEqual(sorted(setup_jobs(workflows["quality.yml"])),
+                         ["rust-arch", "rust-clippy", "rust-debug", "rust-release-linux", "rust-release-macos"])
+        self.assertEqual(sorted(setup_jobs(workflows["release.yml"])), ["build-linux", "build-macos"])
         for name, text in workflows.items():
             with self.subTest(workflow=name):
                 self.assertEqual(later_installs(text), [], "a job that uses the setup action installs packages itself: "

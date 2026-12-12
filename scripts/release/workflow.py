@@ -13,6 +13,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import signal
@@ -197,46 +198,97 @@ def preflight(args):
     print("Source preflight passed; package, signing and publication evidence remain separate.")
 
 
+def _xcode_plist_version(app_path):
+    """Read (major, minor, patch) from Contents/version.plist when present and valid, else None."""
+    plist_path = app_path / "Contents/version.plist"
+    try:
+        if plist_path.is_symlink() or not plist_path.is_file():
+            return None
+        raw = plist_path.read_bytes()
+        if len(raw) > 64 * 1024:
+            return None
+        data = plistlib.loads(raw)
+    except (OSError, plistlib.InvalidFileException, ValueError, TypeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    short_version = data.get("CFBundleShortVersionString")
+    if not isinstance(short_version, str):
+        return None
+    match = re.fullmatch(r"(\d+)\.(\d+)(?:\.(\d+))?", short_version.strip())
+    if not match:
+        return None
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3) or 0))
+
+
+def _probe_xcode(developer, env):
+    """Verify one Xcode installation via xcodebuild -version; return (key, developer, ver, build) or None."""
+    status, text = packages.run(
+        ["/usr/bin/xcodebuild", "-version"],
+        env={**env, "DEVELOPER_DIR": str(developer)},
+        allowed=tuple(range(256)),
+        timeout=20,
+    )
+    if status != 0:
+        return None
+    lines = [line.strip() for line in text.strip().splitlines() if line.strip()]
+    if len(lines) != 2:
+        return None
+    version_match = re.fullmatch(r"Xcode (\d+)\.(\d+)(?:\.(\d+))?", lines[0])
+    build_match = re.fullmatch(r"Build version ([A-Za-z0-9]+)", lines[1])
+    if not version_match or not build_match:
+        return None
+    major = int(version_match.group(1))
+    minor = int(version_match.group(2))
+    patch = int(version_match.group(3) or 0)
+    if major < 26:
+        return None
+    return ((major, minor, patch, developer.parent.parent.name), developer, lines[0], lines[1])
+
+
 def select_xcode(_args=None, _context=None, *, applications=Path("/Applications"), environ=None):
     """Select the newest installed Xcode 26.0 or later for Quality and release jobs.
+
+    Pre-filters /Applications/Xcode*.app via Contents/version.plist so older
+    Xcode installations (< 26) and lower-version candidates do not incur
+    repeated xcodebuild -version startups, while always verifying the selected
+    installation via xcodebuild -version and falling back cleanly when
+    version.plist is absent or unreadable.
 
     The selected toolchain applies through DEVELOPER_DIR; no shared host setting
     or developer directory is changed. Exact observed version and build are
     recorded in stdout for provenance; older or unverified installations fail.
     """
     env = os.environ if environ is None else environ
-    candidates = sorted(
-        path / "Contents/Developer"
+    apps = sorted(
+        path
         for path in applications.glob("Xcode*.app")
         if (path / "Contents/Developer").is_dir()
         and not any(char in str(path) for char in "\r\n")
         and not any(tag in path.name.lower() for tag in ("beta", "rc"))
     )
+    plist_candidates = []
+    unparsed_candidates = []
+    for app in apps:
+        developer = app / "Contents/Developer"
+        plist_ver = _xcode_plist_version(app)
+        if plist_ver is None:
+            unparsed_candidates.append(developer)
+        elif plist_ver[0] >= 26:
+            plist_candidates.append(((*plist_ver, app.name), developer))
+    plist_candidates.sort(key=lambda item: item[0], reverse=True)
     best = None
-    for developer in candidates:
-        status, text = packages.run(
-            ["/usr/bin/xcodebuild", "-version"],
-            env={**env, "DEVELOPER_DIR": str(developer)},
-            allowed=tuple(range(256)),
-            timeout=20,
-        )
-        if status != 0:
-            continue
-        lines = [line.strip() for line in text.strip().splitlines() if line.strip()]
-        if len(lines) != 2:
-            continue
-        version_match = re.fullmatch(r"Xcode (\d+)\.(\d+)(?:\.(\d+))?", lines[0])
-        build_match = re.fullmatch(r"Build version ([A-Za-z0-9]+)", lines[1])
-        if not version_match or not build_match:
-            continue
-        major = int(version_match.group(1))
-        minor = int(version_match.group(2))
-        patch = int(version_match.group(3) or 0)
-        if major < 26:
-            continue
-        key = (major, minor, patch, developer.parent.parent.name)
-        if best is None or key > best[0]:
-            best = (key, developer, lines[0], lines[1])
+    for index, (_plist_key, developer) in enumerate(plist_candidates):
+        verified = _probe_xcode(developer, env)
+        if verified is not None and (best is None or verified[0] > best[0]):
+            best = verified
+        if best is not None and index + 1 < len(plist_candidates):
+            if best[0] >= plist_candidates[index + 1][0]:
+                break
+    for developer in unparsed_candidates:
+        verified = _probe_xcode(developer, env)
+        if verified is not None and (best is None or verified[0] > best[0]):
+            best = verified
     if best is None:
         raise Error("CI requires installed Xcode 26.0 or later; none verified")
     _key, selected, version_line, build_line = best

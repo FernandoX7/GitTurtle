@@ -1,7 +1,8 @@
 # CI package downloads
 
-Quality builds one optimized executable per declared native target, each in its
-own leg of the `rust-release` matrix and on a runner of its own architecture:
+Quality builds one optimized executable per declared native target, split across
+`rust-release-linux` (Ubuntu x86-64 and ARM64) and `rust-release-macos` (ARM64
+macOS 26) so Linux package transfer starts without waiting on macOS:
 
 | Job | Runner | Target | Package label |
 | --- | --- | --- | --- |

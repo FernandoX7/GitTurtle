@@ -77,7 +77,7 @@ UPLOAD_RETENTION_DAYS = 7
 # the number that was written.
 ARTIFACT_ID = re.compile(r"[1-9][0-9]{0,14}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
-# The variable that carries `toJSON(needs.rust-release.outputs)` to `plan`.
+# The variable that carries `toJSON(needs.rust-release-linux.outputs)` to `plan`.
 RELEASE_OUTPUTS = "RELEASE_OUTPUTS_JSON"
 MAX_OUTPUTS = 64 * 1024
 # The later job's two answers, which the Quality gate pairs with `eligible`.

@@ -174,8 +174,9 @@ TEST_LEGS = {
 }
 TEST_AXES = {"rust-debug": ["include"], "rust-arch": ["shard", "shards"]}
 PARTITIONED_TESTS = ('python3 scripts/ci/metrics.py measure --name tests --directory "$RUNNER_TEMP/ci-metrics" -- '
-                     'cargo nextest run --locked --workspace -P ci --no-fail-fast --timings '
-                     '--partition "slice:$SHARD/$SHARDS"')
+                     'cargo nextest run --locked --workspace --lib --tests -P ci --no-fail-fast --timings '
+                     '--partition "hash:$SHARD/$SHARDS"')
+WARM_SEED_SKIP = "needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'"
 SHARD_ARTIFACT = ("ci-diagnostics-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-shard-${{ matrix.shard }}-"
                   "${{ github.run_id }}-${{ github.run_attempt }}")
 
@@ -480,17 +481,17 @@ class WorkflowPolicyTests(unittest.TestCase):
         # Clippy has its own job, so the test job's path is the build and the tests.
         self.assertNotIn("cargo clippy", job)
         self.assertTrue(steps[index["tests"]].rstrip().endswith(PARTITIONED_TESTS))
-        # Default selection reuses the nextest build; the filter matches only
-        # doctest names (`src/lib.rs - item (line 3)`), never a test path.
+        # `--doc` runs doctests directly without compiling examples or re-invoking test binaries.
         self.assertTrue(steps[index["doctests"]].rstrip().endswith(
-            '-- cargo test --locked --workspace --timings -- "(line "'))
+            '-- cargo test --locked --workspace --doc --timings'))
         self.assertIn('--path-file "$GITHUB_PATH"', steps[index["install"]])
         # The only other Cargo test invocation in the job runs doctests.
         self.assertEqual(job.count("cargo test "), 1)
-        # Every shard installs nextest and runs its tests; only shard 1 runs the doctests.
+        # Every shard installs nextest and runs its tests (short-circuiting warm seed runs);
+        # only shard 1 runs the doctests.
         for name in ("install", "tests"):
-            self.assertNotIn("\n        if:", steps[index[name]])
-        self.assertIn("\n        if: matrix.shard == 1\n", steps[index["doctests"]])
+            self.assertIn(f"\n        if: {WARM_SEED_SKIP}\n", steps[index[name]])
+        self.assertIn(f"\n        if: matrix.shard == 1 && ({WARM_SEED_SKIP})\n", steps[index["doctests"]])
         self.assertNotIn("permissions:", job)
 
     def test_clippy_runs_beside_the_tests_and_only_restores_their_debug_cache(self):
@@ -554,7 +555,7 @@ class WorkflowPolicyTests(unittest.TestCase):
                 self.assertEqual(re.findall(r"^        run: (.*)$", tests, re.M), [PARTITIONED_TESTS])
                 self.assertIn("\n        env:\n          SHARD: ${{ matrix.shard }}\n"
                               "          SHARDS: ${{ matrix.shards }}\n        run: ", tests)
-                self.assertNotIn("\n        if:", tests)
+                self.assertIn(f"\n        if: {WARM_SEED_SKIP}\n", tests)
                 self.assertEqual((job.count("--partition"), job.count("cargo nextest ")), (1, 1))
                 # For every platform, shards cover exactly 1..=total without gaps.
                 entries = matrix_include_entries(job)
@@ -585,20 +586,25 @@ class WorkflowPolicyTests(unittest.TestCase):
     def test_shard_1_alone_runs_the_doctests_and_the_cache_save_and_every_linux_shard_the_libdav1d_records(self):
         # A condition without a status function also requires every earlier
         # step to have succeeded, so the save still follows shard 1's tests.
-        once = {"Locked workspace doctests": "matrix.shard == 1",
-                "Prepare bounded successful-main debug cache save": "matrix.shard == 1"}
+        # Warm weekly cache-seed runs short-circuit post-setup build/test/finish steps.
+        warm_gated = {"Install pinned, checksum-verified cargo-nextest": WARM_SEED_SKIP,
+                      "Locked workspace tests with nextest": WARM_SEED_SKIP}
+        once = {"Locked workspace doctests": f"matrix.shard == 1 && ({WARM_SEED_SKIP})",
+                "Prepare bounded successful-main debug cache save": f"matrix.shard == 1 && ({WARM_SEED_SKIP})"}
         always = {"Summarize CI measurements": "always()",
                   "Preserve CI measurements and sanitized diagnostics": "always()"}
         # Each shard's runner or container installs its own libdav1d, and the
-        # helper tests run in whichever shard the slice puts them: a shard
+        # helper tests run in whichever shard the partition puts them: a shard
         # condition would leave a log without the records of the library its
-        # tests met. Only the macOS legs skip the step; the Arch job has none.
-        records = {"rust-debug": {"Print the libdav1d link and initializers": "runner.os == 'Linux'"}, "rust-arch": {}}
+        # tests met. Only the macOS legs skip the step; Arch skips only on warm seed.
+        records = {
+            "rust-debug": {"Print the libdav1d link and initializers": f"runner.os == 'Linux' && ({WARM_SEED_SKIP})"},
+            "rust-arch": {"Print the libdav1d link and initializers": WARM_SEED_SKIP},
+        }
         for name in TEST_LEGS:
             with self.subTest(job=name):
                 job, steps = quality_job_steps(name)
-                # Every other step, the tests among them, runs in every shard.
-                self.assertEqual(step_conditions(steps), {**records[name], **once, **always})
+                self.assertEqual(step_conditions(steps), {**warm_gated, **records[name], **once, **always})
                 index = step_index(steps, {"records": "scripts/ci/libdav1d_elf.py", "doctests": "--name doctests ",
                                            "finish": "phase: finish"})
                 self.assertEqual([steps[position].split("\n", 1)[0] for position in index.values()],
