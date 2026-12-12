@@ -357,6 +357,68 @@ class MacosDeltaTests(unittest.TestCase):
         self.assertEqual(m3["deltas"], [])
         self.assertEqual(len(m3["warnings"]), 1)
 
+    def test_parallel_deltas_run_concurrently_with_deterministic_order_and_partial_failure(self):
+        import threading
+        import time
+
+        c1, c2, c3, c4 = ("1" * 40, "2" * 40, "3" * 40, "4" * 40)
+        z1 = _make_full_macos_zip(self.root, version="0.1.4", build=5, commit=c1, public_key=self.pub, sparkle_exec_extra=b"a" * 10, locales=("en", "fr"))
+        z2 = _make_full_macos_zip(self.root, version="0.1.5", build=6, commit=c2, public_key=self.pub, sparkle_exec_extra=b"b" * 20, locales=("de", "en"))
+        z3 = _make_full_macos_zip(self.root, version="0.1.6", build=7, commit=c3, public_key=self.pub, sparkle_exec_extra=b"c" * 30, locales=("en",))
+        z4 = _make_full_macos_zip(self.root, version="0.1.7", build=8, commit=c4, public_key=self.pub, main_extra=b"M" * 65536)
+
+        appcast = self._build_signed_appcast([
+            ("0.1.4", 5, c1, z1),
+            ("0.1.5", 6, c2, z2),
+            ("0.1.6", 7, c3, z3),
+        ])
+        by_url = {
+            update_feed.canonical_github_download_url("0.1.4", z1.name): z1,
+            update_feed.canonical_github_download_url("0.1.5", z2.name): z2,
+            update_feed.canonical_github_download_url("0.1.6", z3.name): z3,
+        }
+        # Barrier(3) only releases if all 3 candidates execute concurrently!
+        barrier = threading.Barrier(3, timeout=5.0)
+
+        def concurrent_download(url: str, dest: Path, *, expected_length: int) -> None:
+            barrier.wait()
+            if "0.1.6" in url:
+                # Finish 0.1.6 slower than 0.1.4 to prove deterministic output ordering.
+                time.sleep(0.05)
+            if "0.1.5" in url:
+                raw = bytearray(by_url[url].read_bytes())
+                raw[64] ^= 0xFF
+                dest.write_bytes(bytes(raw))
+            else:
+                shutil.copyfile(by_url[url], dest)
+
+        def fake_binary_delta(_bin: Path, argv: list[str], _cwd: Path) -> None:
+            if argv[0] == "create":
+                Path(argv[4]).write_bytes(b"DELTA4:" + str(argv[3]).encode("utf-8"))
+            elif argv[0] == "apply":
+                src_new = Path(Path(argv[3]).read_bytes()[len(b"DELTA4:"):].decode("utf-8"))
+                shutil.copytree(src_new, Path(argv[2]), symlinks=True)
+
+        out = self.root / "deltas-parallel"
+        manifest = macos_deltas.generate_macos_deltas(
+            version="0.1.7", build=8, commit=c4,
+            new_zip_path=z4, appcast_path=appcast, output_dir=out,
+            binary_delta_bin=self.fake_bd, public_keys=[self.pub],
+            downloader=concurrent_download, extractor=_portable_zip_extractor,
+            verify_native_fn=lambda _app: None, run_binary_delta_fn=fake_binary_delta,
+        )
+        # Exact deterministic order [0.1.6, 0.1.4] despite 0.1.4 finishing first and 0.1.5 failing!
+        self.assertEqual([d["from_version"] for d in manifest["deltas"]], ["0.1.6", "0.1.4"])
+        self.assertEqual(len(manifest["warnings"]), 1)
+        self.assertIn("v0.1.5", manifest["warnings"][0])
+        self.assertIn("EdDSA signature verification", manifest["warnings"][0])
+        # Zero leftover .partial files in output_dir.
+        self.assertEqual(sorted(p.name for p in out.iterdir()), [
+            "GitTurtle-0.1.7-from-0.1.4-aarch64-apple-darwin.delta",
+            "GitTurtle-0.1.7-from-0.1.6-aarch64-apple-darwin.delta",
+            "deltas-manifest.json",
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()
