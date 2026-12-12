@@ -103,7 +103,7 @@ trusted-ref policy. It never creates or moves a tag.
      patches with fail-closed fallback to full `.zip`), `gitturtle-linux-signing`
      (`GITTURTLE_LINUX_SIGNING_CONTEXT`, `LINUX_MINISIGN_PRIVATE_KEY`,
      `LINUX_MINISIGN_KEY_PASSWORD`, on `ubuntu-24.04`, using pinned
-     `minisign 2.0.0` `-S -H` prehashed `ED` signatures; `sign-linux-updates`
+     `minisign 2.0.1` `-S -H` prehashed `ED` signatures; `sign-linux-updates`
      validates each full Linux receipt including `.deb*`, but signs strictly
      the two `.tar.gz` archives and `linux.json` — never `.deb` packages), and
      `gitturtle-apt-signing` (`GITTURTLE_APT_SIGNING_CONTEXT`,
@@ -564,8 +564,8 @@ post-`build-info.json` signing order, and prehashed `ED` signatures on
 `sign-linux`), with pure-stdlib RFC 8032 prime-order public-key verification in
 [`scripts/release/_ed25519.py`](../scripts/release/_ed25519.py) and committed
 public keys in [`scripts/release/updater-config.json`](../scripts/release/updater-config.json).
-When generating a new Linux minisign keypair with `minisign 2.0.0`, always pass
-`-E` (`minisign -G -E`) because `2.0.0` defaults to SLH-DSA otherwise.
+When generating a new Linux minisign keypair with `minisign 2.0.1`, always pass
+`-E` (`minisign -G -E`) because `2.0.x` defaults to SLH-DSA otherwise.
 
 The signing helper performs these sequential state transitions (two distinct
 `notarytool` submissions with zero blind retries so **both** the outer `.dmg`

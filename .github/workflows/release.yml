@@ -96,21 +96,21 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
-      - name: Check locked dependency advisories and licenses with cargo-deny 0.21.0
+      - name: Check locked dependency advisories and licenses with cargo-deny 0.22.3
         run: |
-          deny_dir="$RUNNER_TEMP/cargo-deny-0.21.0"
+          deny_dir="$RUNNER_TEMP/cargo-deny-0.22.3"
           mkdir -p "$deny_dir"
           curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' \
             --connect-timeout 15 --max-time 60 \
             --write-out '%{onerror}%{stderr}::error::cargo-deny download failed at %{urle.host}: %{errormsg} (curl exit %{exitcode})\n' \
-            https://github.com/EmbarkStudios/cargo-deny/releases/download/0.21.0/cargo-deny-0.21.0-x86_64-unknown-linux-musl.tar.gz \
+            https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz \
             --output "$deny_dir/cargo-deny.tar.gz"
-          printf '%s  %s\n' 'a2170b854ff697e79e39c4c538981c9c1bdd803addbae6719a4cb66b4585a903' \
+          printf '%s  %s\n' 'f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c' \
             "$deny_dir/cargo-deny.tar.gz" | sha256sum --check --status || {
             echo "::error::cargo-deny archive's SHA-256 is not the pinned one"
             exit 1
           }
-          tar -xzf "$deny_dir/cargo-deny.tar.gz" -C "$deny_dir" --strip-components=1 cargo-deny-0.21.0-x86_64-unknown-linux-musl/cargo-deny
+          tar -xzf "$deny_dir/cargo-deny.tar.gz" -C "$deny_dir" --strip-components=1 cargo-deny-0.22.3-x86_64-unknown-linux-musl/cargo-deny
           "$deny_dir/cargo-deny" --version
           "$deny_dir/cargo-deny" --locked check
       - name: Validate exact tag, source, workflow trust and full Quality results
@@ -575,19 +575,19 @@ jobs:
         run: |
           umask 077
           python3 scripts/release/workflow.py sign-linux-input --directory "$RUNNER_TEMP/release-linux-inputs"
-      - name: Download and SHA-256-verify pinned minisign 2.0.0 binary
+      - name: Download and SHA-256-verify pinned minisign 2.0.1 binary
         run: |
           umask 077
-          ms_dir="$RUNNER_TEMP/minisign-2.0.0"
+          ms_dir="$RUNNER_TEMP/minisign-2.0.1"
           mkdir -p "$ms_dir"
           curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' \
             --connect-timeout 15 --max-time 60 \
             --write-out '%{onerror}%{stderr}::error::minisign download failed at %{urle.host}: %{errormsg} (curl exit %{exitcode})\n' \
-            https://github.com/jedisct1/minisign/releases/download/2.0.0/minisign-2.0.0-linux.tar.gz \
+            https://github.com/jedisct1/minisign/releases/download/2.0.1/minisign-2.0.1-linux.tar.gz \
             --output "$ms_dir/minisign.tar.gz"
-          printf '%s  %s\n' '4bd0249e44dd9859f90da0b01eff8b837b34f3986bc77db35310ad370790e14f' \
+          printf '%s  %s\n' 'a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d' \
             "$ms_dir/minisign.tar.gz" | sha256sum --check --status || {
-            echo "::error::minisign-2.0.0-linux.tar.gz SHA-256 is not the pinned one"
+            echo "::error::minisign-2.0.1-linux.tar.gz SHA-256 is not the pinned one"
             exit 1
           }
           tar -xzf "$ms_dir/minisign.tar.gz" -C "$ms_dir" --strip-components=2 minisign-linux/x86_64/minisign
@@ -625,7 +625,7 @@ jobs:
             --expected-x86-64-sha256 "$X86_SHA256" \
             --aarch64 "$ARM_ARCHIVE" \
             --expected-aarch64-sha256 "$ARM_SHA256" \
-            --minisign "$RUNNER_TEMP/minisign-2.0.0/minisign" \
+            --minisign "$RUNNER_TEMP/minisign-2.0.1/minisign" \
             --output-dir "$RUNNER_TEMP/linux-feed-out" \
             ${extra_args[@]+"${extra_args[@]}"}
       - name: Independently self-verify signed Linux manifest without secret access
@@ -647,7 +647,7 @@ jobs:
       - name: Clean temporary Linux signing workspaces
         if: always()
         run: |
-          rm -rf "$RUNNER_TEMP/minisign-2.0.0" "$RUNNER_TEMP/linux-feed-out"
+          rm -rf "$RUNNER_TEMP/minisign-2.0.1" "$RUNNER_TEMP/linux-feed-out"
           find /tmp -maxdepth 1 -name 'gitturtle-linux-sign-*' -user "$(id -u)" -exec rm -rf {} + 2>/dev/null || true
           if [ -n "${TMPDIR:-}" ] && [ -d "${TMPDIR}" ] && [ "${TMPDIR%/}" != "/tmp" ]; then
             find "${TMPDIR}" -maxdepth 1 -name 'gitturtle-linux-sign-*' -user "$(id -u)" -exec rm -rf {} + 2>/dev/null || true
