@@ -86,7 +86,6 @@ gpui_linux = { package = "gpui-pre-linux", version = "=0.3.12" }
 rustix = { version = "1.1", features = ["net", "stdio", "thread"] }
 
 [dev-dependencies]
-gitturtle = { path = ".", features = ["test-support"] }
 gpui-kit = { version = "=0.10.0", features = ["test-support"] }
 # A stand-in LFS download plan: the tests cannot run Git LFS to prepare one.
 gitturtle-core = { path = "../git-core", features = ["test-support"] }
@@ -99,6 +98,10 @@ gitturtle-updater = { path = "../updater", features = ["test-support"] }
 accesskit_consumer = "=0.38.0"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+# Integration tests under crates/app/tests/ are Linux-only and exercise test-support
+# helpers on the library crate; scoping this self-dev-dep to Linux avoids compiling
+# the app library twice on macOS.
+gitturtle = { path = ".", features = ["test-support"] }
 # The toolkit's Linux text system, already in the graph through gpui-kit; the
 # bundled code font test loads it without system fonts.
 gpui-pre-wgpu = "=0.3.12"
@@ -114,3 +117,4 @@ path = "src/lib.rs"
 name = "gitturtle"
 path = "src/main.rs"
 doc = false
+test = false

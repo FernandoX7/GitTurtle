@@ -232,7 +232,7 @@ class FilterTests(unittest.TestCase):
         self.assertIn("website-check", by_name)
         self.assertIn("scripts/dev", by_name["dev-tooling-tests"].argv)
         self.assertIn("scripts/test_gate.py", by_name["gate-tests"].argv)
-        self.assertEqual(by_name["doctests"].argv, ["cargo", "test", "--locked", "--workspace", "--", "(line "])
+        self.assertEqual(by_name["doctests"].argv, ["cargo", "test", "--locked", "--workspace", "--doc"])
         with patch.dict(os.environ, {"RUSTUP_TOOLCHAIN": "stable"}):
             self.assertNotIn("RUSTUP_TOOLCHAIN", gate.base_env())
 

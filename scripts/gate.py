@@ -904,14 +904,14 @@ def build_stages(
     if tier == "fast":
         return isolate_test_stages(stages, scratch)
 
-    # Match CI's doctest filter: keeping default target selection reuses the
-    # workspace test build instead of recompiling proc-macro deps for `--doc`.
+    # Match CI's doctest step: `--doc` directly targets doctests without
+    # compiling example targets or re-invoking unit/integration test binaries.
     stages.append(
         Stage(
             "doctests",
-            ["cargo", "test", "--locked", "--workspace", "--", "(line "],
+            ["cargo", "test", "--locked", "--workspace", "--doc"],
             kind="cargo-test",
-            reproduce='cargo test --locked --workspace -- "(line "',
+            reproduce="cargo test --locked --workspace --doc",
         )
     )
     stages.append(
