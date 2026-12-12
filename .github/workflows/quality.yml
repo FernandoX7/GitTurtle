@@ -38,6 +38,7 @@ jobs:
       seed-only: ${{ steps.classify.outputs.seed-only }}
       debug-matrix: ${{ steps.classify.outputs.debug-matrix }}
       arch-matrix: ${{ steps.classify.outputs.arch-matrix }}
+      image-privacy-matrix: ${{ steps.classify.outputs.image-privacy-matrix }}
       plan: ${{ steps.classify.outputs.plan }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -710,27 +711,27 @@ jobs:
   # that exist only in the optional NATIVE_QA_PRIVACY_TEMPLATES secret. GitHub
   # withholds secrets from fork pull requests; those runs, and a repository
   # without the secret, record "unavailable" with a notice instead of a pass.
-  # The matching is brute force (image pixels times template pixels), so eight
-  # shards each make the same plan and scan every eighth image of its list;
-  # image_privacy.py's `slice` refuses any other shard number or job count. A
-  # matrix job's output is the last shard's to set it, so every shard reports a
-  # status that is true of the whole list once all eight succeed, and Quality
-  # gate needs this job's result to be success: a failed, cancelled or timed
-  # out shard fails the gate (docs/ci.md#image-privacy-scan).
+  # `changes` sizes the shard matrix dynamically (1 shard for <= 8 changed
+  # images, scaling up to 8 shards on large screenshot PRs or fallback) and
+  # image_privacy.py's `slice` verifies both `strategy.job-total` and
+  # `matrix.shards` fail-closed so no slice can be dropped. A matrix job's
+  # output is the last shard's to set it, so every shard reports a status that
+  # is true of the whole list once all shards succeed, and Quality gate needs
+  # this job's result to be success: a failed, cancelled or timed out shard
+  # fails the gate (docs/ci.md#image-privacy-scan).
   image-privacy:
     needs: changes
     if: needs.changes.outputs.has-images == 'true'
-    name: Image privacy · ${{ matrix.shard }}/8
+    name: Image privacy · ${{ matrix.shard }}/${{ matrix.shards }}
     runs-on: ubuntu-24.04
     # One 45-minute job was cancelled before it finished 735 images (quality
-    # run 43781503794); eight shards of 90 minutes give a list sixteen times
-    # that runner time. The templates' size, and so the real cost, is not
-    # known outside the secret.
+    # run 43781503794); up to eight shards of 90 minutes give large PRs sixteen
+    # times that runner time alongside the two-sided Cauchy-Schwarz C engine.
+    # The templates' size, and so the real cost, is not known outside the secret.
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+      matrix: ${{ fromJSON(needs.changes.outputs.image-privacy-matrix) }}
     outputs:
       status: ${{ steps.scan.outputs.status || steps.slice.outputs.status || steps.plan.outputs.status }}
     steps:
@@ -738,21 +739,23 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+          filter: blob:none
       - name: List added or changed images
         id: plan
         env:
           TEMPLATES_CONFIGURED: ${{ secrets.NATIVE_QA_PRIVACY_TEMPLATES != '' }}
         run: python3 scripts/ci/image_privacy.py plan --list "$RUNNER_TEMP/image-privacy/images" --output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
-      # strategy.job-total is the matrix's real job count, so a matrix edited to
-      # fewer jobs than the script's eight slices is refused instead of leaving
-      # slices unscanned. An empty slice records "scanned" here, without the secret.
+      # strategy.job-total is the matrix's real job count; checking it against
+      # both matrix.shards and the planned image count refuses any dropped shard.
+      # An empty slice records "scanned" here, without the secret.
       - name: Take this shard's slice of the list
         id: slice
         if: steps.plan.outputs.status == 'scan'
         env:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
-        run: python3 scripts/ci/image_privacy.py slice --list "$RUNNER_TEMP/image-privacy/images" --slice "$RUNNER_TEMP/image-privacy/slice" --shard "$SHARD" --shards "$SHARDS" --output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+          EXPECTED_SHARDS: ${{ matrix.shards }}
+        run: python3 scripts/ci/image_privacy.py slice --list "$RUNNER_TEMP/image-privacy/images" --slice "$RUNNER_TEMP/image-privacy/slice" --shard "$SHARD" --shards "$SHARDS" --expected-shards "$EXPECTED_SHARDS" --output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
       # The Ubuntu archive's signed package; the scan's C engine uses the runner's compiler.
       # The helper reads the image's own Ubuntu source file alone, as the setup
       # action's install step does, and runs each apt command once under its deadline.

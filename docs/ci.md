@@ -241,8 +241,8 @@ frames fails as unscannable rather than being sampled. A match
 fails the job and therefore `Quality gate`. The job records one of four statuses,
 and the gate prints it:
 
-- `scanned`: every added or changed image was scanned and none matched (by all
-  eight [shards](#shards) together).
+- `scanned`: every added or changed image was scanned and none matched (across
+  all active [shards](#shards) together).
 - `no-images`: the event adds or changes no raster image.
 - `unavailable`: the secret is absent, which is always the case for a fork pull
   request. The job emits a `::notice::` and a step-summary line saying the images
@@ -252,23 +252,31 @@ and the gate prints it:
 
 #### Shards
 
-The matching is brute force: its cost is the images' pixels times the templates'
-pixels. As one 45-minute job it was cancelled before it finished the 735 images
-(477 megapixels) of a pull request, printing nothing, so `Quality gate` failed
+As one unpruned 45-minute job, the scanner was cancelled before it finished the
+735 images (477 megapixels) of a pull request, printing nothing, so
+`Quality gate` failed
 ([Quality 43781503794](https://github.com/FernandoX7/GitTurtle/actions/runs/43781503794)).
-The job is therefore a matrix of eight shards, `Image privacy · 1/8` to
-`Image privacy · 8/8`, with `fail-fast: false` and 90 minutes each. Every shard
-checks out the same commit and makes the same plan; `image_privacy.py slice`
-then gives it every eighth image of the sorted list, counted from its own
-number. The slices are a pure function of the list, the number and the count:
-each image is in exactly one of them, and a directory of large frames spreads
-over all eight. `slice` is told the shard's number and the matrix's real job
-count (`strategy.job-total`) and refuses a number outside 1 to 8, a count other
-than 8, an empty list, and a list that is not sorted and unique, so a matrix
-edited to fewer jobs fails instead of leaving slices that no job scans. The
-shards change which runner scans an image and nothing else: the comparisons,
-suffixes, name refusal, animation-frame rule, templates, threshold, engine and
-`--redacted` are the same, and no image is scanned twice.
+The C engine (`scripts/native_qa/ncc.c`) now uses row-energy-sorted two-sided
+Cauchy-Schwarz exact pruning (preserving both positive and inverted dark-mode
+negative-polarity matches) with pthread parallelism across templates/strips,
+while `changes` sizes the `image-privacy` shard matrix dynamically via
+`image-privacy-matrix`: `1` shard for `<= 8` changed images, scaling by
+`ceil(images / 8)` up to `8` shards (`Image privacy · 1/N` to
+`Image privacy · N/N`, with `fail-fast: false` and 90 minutes each, and
+failing closed to `8` shards whenever comparison fails). Each shard uses a
+blobless `fetch-depth: 0` checkout (`filter: blob:none`), makes the same plan,
+and `image_privacy.py slice` gives it every `N`-th image of the sorted list,
+counted from its own number. The slices are a pure function of the list, the
+number and the count: each image is in exactly one of them, and a directory of
+large frames spreads evenly across shards. `slice` receives the shard number,
+the matrix's real job count (`strategy.job-total`), and the declared shard
+count (`matrix.shards`); it refuses a number outside `1..8`, a mismatch between
+`strategy.job-total` and `matrix.shards`, fewer shards than required for the
+planned image count, an empty list, or a list that is not sorted and unique, so
+a matrix edited to drop shards fails closed. The shards change which runner
+scans an image and nothing else: the comparisons, suffixes, name refusal,
+animation-frame rule, templates, threshold, engine and `--redacted` are the
+same, and no image is scanned twice.
 
 A shard whose slice is empty, which happens when fewer than eight images are
 listed, records `scanned` in the slice step and runs neither the Pillow

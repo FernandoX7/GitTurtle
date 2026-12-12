@@ -1648,6 +1648,17 @@ class Trust(unittest.TestCase):
                     for key, value in entry.items():
                         rendered = rendered.replace(f"${{{{ matrix.{key} }}}}", str(value))
                     names.append(rendered)
+            elif "matrix: ${{ fromJSON(needs.changes.outputs.image-privacy-matrix) }}" in block:
+                import importlib.util as _iu
+                _spec = _iu.spec_from_file_location("ci_changes_check", ROOT / "scripts/ci/changes.py")
+                _mod = _iu.module_from_spec(_spec)
+                _spec.loader.exec_module(_mod)
+                names = []
+                for entry in _mod.image_privacy_matrix(_mod.full_plan("release-check"))["include"]:
+                    rendered = name.group(1)
+                    for key, value in entry.items():
+                        rendered = rendered.replace(f"${{{{ matrix.{key} }}}}", str(value))
+                    names.append(rendered)
             elif "        include:\n" in block:
                 inc_block = re.split(r"\n    [a-z]", block.split("        include:\n", 1)[1], maxsplit=1)[0]
                 entries = []

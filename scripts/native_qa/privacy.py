@@ -109,20 +109,54 @@ def cache_dir() -> Path:
     return root / "gitturtle-native-qa"
 
 
+HELPER_FLAG_SETS: tuple[tuple[str, ...], ...] = (
+    ("-O3", "-march=native", "-ffast-math", "-pthread"),
+    ("-O3", "-pthread"),
+)
+
+
+def _helper_compiler() -> str | None:
+    return os.environ.get("CC") or shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+
+
+def _helper_binary_path(source_bytes: bytes, compiler: str, flags: tuple[str, ...]) -> Path:
+    digest = hashlib.sha256()
+    digest.update(source_bytes)
+    digest.update(b"\0")
+    digest.update(compiler.encode("utf-8", errors="surrogateescape"))
+    digest.update(b"\0")
+    digest.update(" ".join(flags).encode("ascii"))
+    return cache_dir() / f"ncc-{digest.hexdigest()[:16]}"
+
+
 def helper(build: bool = True) -> Path | None:
-    """The compiled `ncc` for this source digest, built on first use; None without a compiler."""
-    digest = hashlib.sha256(SOURCE.read_bytes()).hexdigest()[:16]
-    binary = cache_dir() / f"ncc-{digest}"
-    if binary.is_file() and os.access(binary, os.X_OK):
-        return binary
-    compiler = os.environ.get("CC") or shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
-    if not build or not compiler:
+    """The compiled `ncc` for this source, compiler and flags, built on first use; None without a compiler."""
+    compiler = _helper_compiler()
+    if not compiler:
         return None
-    binary.parent.mkdir(parents=True, exist_ok=True)
-    partial = binary.with_name(f"{binary.name}.{os.getpid()}.partial")
-    subprocess.run([compiler, "-O2", "-o", str(partial), str(SOURCE), "-lm"], check=True)
-    os.replace(partial, binary)
-    return binary
+    source_bytes = SOURCE.read_bytes()
+    for flags in HELPER_FLAG_SETS:
+        binary = _helper_binary_path(source_bytes, compiler, flags)
+        if binary.is_file() and os.access(binary, os.X_OK):
+            return binary
+    if not build:
+        return None
+    last_completed = None
+    last_command: list[str] = []
+    for flags in HELPER_FLAG_SETS:
+        binary = _helper_binary_path(source_bytes, compiler, flags)
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        partial = binary.with_name(f"{binary.name}.{os.getpid()}.partial")
+        command = [compiler, *flags, "-o", str(partial), str(SOURCE), "-lm"]
+        completed = subprocess.run(command, capture_output=True, text=True, check=False)
+        if completed.returncode == 0:
+            os.replace(partial, binary)
+            return binary
+        partial.unlink(missing_ok=True)
+        last_completed, last_command = completed, command
+    raise subprocess.CalledProcessError(
+        last_completed.returncode, last_command, output=last_completed.stdout, stderr=last_completed.stderr
+    )
 
 
 def parse_ncc_output(text: str, names: list[str]) -> dict:
@@ -141,12 +175,17 @@ def parse_ncc_output(text: str, names: list[str]) -> dict:
     return results
 
 
-def ncc_c(binary: Path, frame: bytes, width: int, height: int, templates: dict, threshold: float) -> dict:
+def ncc_c(binary: Path, frame: bytes, width: int, height: int, templates: dict, threshold: float,
+          threads: int = 1) -> dict:
     names = list(templates)
+    worker_threads = max(1, int(threads))
     with tempfile.TemporaryDirectory(prefix="gitturtle-privacy-") as scratch:
         scratch = Path(scratch)
         (scratch / "frame.raw").write_bytes(frame)
-        argv = [str(binary), str(scratch / "frame.raw"), str(width), str(height), str(threshold)]
+        argv = [str(binary)]
+        if worker_threads > 1:
+            argv += ["--threads", str(worker_threads)]
+        argv += [str(scratch / "frame.raw"), str(width), str(height), str(threshold)]
         for index, name in enumerate(names):
             data, tw, th = templates[name]
             (scratch / f"{index}.raw").write_bytes(data)
@@ -159,13 +198,13 @@ def ncc_c(binary: Path, frame: bytes, width: int, height: int, templates: dict, 
 
 
 def match(frame: bytes, width: int, height: int, templates: dict, threshold: float = THRESHOLD,
-          engine: str = "auto") -> tuple[dict, str]:
+          engine: str = "auto", threads: int = 1) -> tuple[dict, str]:
     """Per template name: best |ncc|, where, its sign and the hits at or above `threshold`."""
     binary = helper(build=engine != "python") if engine in ("auto", "c") else None
     if engine == "c" and binary is None:
         raise SystemExit("no C compiler for the ncc helper; use --engine python")
     if binary is not None:
-        return ncc_c(binary, frame, width, height, templates, threshold), "c"
+        return ncc_c(binary, frame, width, height, templates, threshold, threads=threads), "c"
     if engine == "auto":
         print("warning: no C compiler; the pure-Python engine takes minutes per frame", file=sys.stderr)
     return {name: ncc_python(frame, width, height, data, tw, th, threshold)
@@ -310,6 +349,15 @@ def frame_paths(paths: list[Path]) -> list[Path]:
     return found
 
 
+def threads_per_image(jobs: int, image_count: int) -> tuple[int, int]:
+    """(worker_images, ncc_threads) keeping total concurrent threads bounded by max(1, jobs)."""
+    total = max(1, int(jobs))
+    if image_count <= 0:
+        return 1, 1
+    workers = min(total, image_count)
+    return workers, max(1, total // workers)
+
+
 def scan_each(frames: list[Path], templates: dict, threshold: float = THRESHOLD, engine: str = "auto",
               jobs: int = 1):
     """Each image and its result, in order, yielded when that image's scan and every earlier one have ended:
@@ -324,6 +372,9 @@ def scan_each(frames: list[Path], templates: dict, threshold: float = THRESHOLD,
     """
     from PIL import Image, ImageSequence
 
+    paths = frame_paths(frames)
+    workers, ncc_threads = threads_per_image(jobs, len(paths))
+
     def one(path: Path) -> tuple[str, dict]:
         merged, hits, used, magnified = {}, 0, "python", set()
         with Image.open(path) as image:
@@ -336,7 +387,7 @@ def scan_each(frames: list[Path], templates: dict, threshold: float = THRESHOLD,
                 magnified.update(factor for factor, _ in reductions)
                 for picture, scale in [(shade, 1), *((small, factor) for factor, small in reductions)]:
                     data, width, height = gray(picture)
-                    results, used = match(data, width, height, templates, threshold, engine)
+                    results, used = match(data, width, height, templates, threshold, engine, ncc_threads)
                     hits += sum(result["hits"] for result in results.values())
                     for name, result in results.items():
                         if scale > 1:
@@ -350,8 +401,8 @@ def scan_each(frames: list[Path], templates: dict, threshold: float = THRESHOLD,
 
     if engine in ("auto", "c"):
         helper()  # build once, before worker threads race for the same partial file
-    with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
-        yield from pool.map(one, frame_paths(frames))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        yield from pool.map(one, paths)
 
 
 def scan(frames: list[Path], templates: dict, threshold: float = THRESHOLD, engine: str = "auto",

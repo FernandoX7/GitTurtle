@@ -60,6 +60,7 @@ def needs_for(plan):
             "seed-only": str(seed).lower(),
             "debug-matrix": json.dumps(changes.DEBUG_MATRIX_SEED if seed else changes.DEBUG_MATRIX_FULL, separators=(",", ":")),
             "arch-matrix": json.dumps(changes.ARCH_MATRIX_SEED if seed else changes.ARCH_MATRIX_FULL, separators=(",", ":")),
+            "image-privacy-matrix": json.dumps(changes.image_privacy_matrix(plan), separators=(",", ":")),
             **{lane: str(plan[lane]).lower() for lane in changes.LANES}}},
         "ci-tests": {"result": "success", "outputs": {}},
         **{job: {"result": "success" if plan[lane] else "skipped", "outputs": {}}
@@ -94,7 +95,7 @@ class ClassificationTests(unittest.TestCase):
         # Only the Rust jobs' setup, the Image privacy job and the package transfer job run
         # it, so the tooling lane alone would let a change of it reach main unexercised.
         plan = changes.classify_paths([b"scripts/ci/apt_install.py"])
-        self.assertEqual(plan, changes.full_plan("package-installation-helper", has_images=False))
+        self.assertEqual(plan, changes.full_plan("package-installation-helper", has_images=False, image_count=0))
         changes.validate_plan(plan)
         self.assertNotEqual(plan["reason"], changes.classify_paths([b"scripts/ci/tools.py"])["reason"])
         for paths in ([b"docs/ci.md", b"scripts/ci/apt_install.py"], [b"scripts/ci/executed_tests.py", b"scripts/ci/apt_install.py"]):
@@ -109,7 +110,7 @@ class ClassificationTests(unittest.TestCase):
         # Every Rust job runs its commands under it, so the tooling lane alone
         # would let a change of it reach main without one of them having run.
         plan = changes.classify_paths([b"scripts/ci/metrics.py"])
-        self.assertEqual(plan, changes.full_plan("ci-collector", has_images=False))
+        self.assertEqual(plan, changes.full_plan("ci-collector", has_images=False, image_count=0))
         changes.validate_plan(plan)
         for other in (b"scripts/ci/packages.py", b"scripts/ci/tools.py", b"scripts/ci/apt_install.py"):
             self.assertNotEqual(plan["reason"], changes.classify_paths([other])["reason"])
@@ -159,6 +160,35 @@ class ClassificationTests(unittest.TestCase):
     def test_manual_dispatch_always_requests_full_validation(self):
         plan = changes.classify_checkout(Path("."), "workflow_dispatch", {}, "")
         self.assertTrue(all(plan[lane] for lane in changes.LANES))
+        self.assertIsNone(plan["image_count"])
+
+    def test_image_privacy_shards_and_matrix_scale_with_image_count_and_fail_closed(self):
+        expected = [
+            (0, 1), (1, 1), (8, 1),
+            (9, 2), (16, 2),
+            (17, 3), (24, 3),
+            (56, 7), (57, 8), (64, 8), (735, 8),
+            (None, 8),
+        ]
+        for count, shards in expected:
+            with self.subTest(image_count=count):
+                self.assertEqual(changes.image_privacy_shards(count), shards)
+                matrix = changes.image_privacy_matrix({"image_count": count})
+                self.assertEqual(matrix, {"include": [{"shard": i, "shards": shards} for i in range(1, shards + 1)]})
+        for invalid in (-1, True, False, "1", 1.5):
+            with self.subTest(invalid=invalid), self.assertRaises(changes.PolicyError):
+                changes.image_privacy_shards(invalid)
+        # Classified plans record the exact image count; fallbacks leave it None (8 shards).
+        for count, shards in ((0, 1), (1, 1), (8, 1), (9, 2), (17, 3), (57, 8)):
+            paths = [b"docs/notes.md"] if count == 0 else [f"docs/img-{i}.png".encode() for i in range(count)]
+            plan = changes.classify_paths(paths)
+            self.assertEqual(plan["image_count"], count)
+            self.assertEqual(plan["has_images"], count > 0)
+            self.assertEqual(len(changes.image_privacy_matrix(plan)["include"]), shards)
+            changes.validate_plan(plan)
+        fallback = changes.full_plan("comparison-unavailable-or-inconsistent")
+        self.assertIsNone(fallback["image_count"])
+        self.assertEqual(len(changes.image_privacy_matrix(fallback)["include"]), 8)
 
 
 class GateTests(unittest.TestCase):
@@ -230,6 +260,8 @@ class GateTests(unittest.TestCase):
         self.assertEqual({name.strip() for name in needs.group(1).split(",")},
                          {"changes", changes.CI_TESTS_JOB, changes.PRIVACY_JOB, *changes.JOBS})
         self.assertIn("\n    if: needs.changes.outputs.seed-only != 'true'\n", "\n" + jobs[changes.CI_TESTS_JOB])
+        self.assertIn("      image-privacy-matrix: ${{ steps.classify.outputs.image-privacy-matrix }}\n",
+                      jobs["changes"])
         for job, lane in changes.JOBS.items():
             with self.subTest(job=job):
                 if job in ("rust-format", "rust-clippy", "package-transfer"):
@@ -367,6 +399,12 @@ class GateTests(unittest.TestCase):
         valid = changes.classify_paths([b"README.md"])
         invalid = [None, {}, {**valid, "version": 2}, {**valid, "product": "false"},
                    {**valid, "has_images": "false"},
+                   {**valid, "image_count": None}, {**valid, "image_count": 1},
+                   {**valid, "image_count": -1}, {**valid, "image_count": True},
+                   {**valid, "image_count": "0"}, {**valid, "has_images": True, "image_count": 0},
+                   {**changes.full_plan("comparison-unavailable-or-inconsistent"), "image_count": 1},
+                   {**changes.full_plan("manual-full-validation", has_images=False), "image_count": 0},
+                   {**changes.cache_seed_plan(), "image_count": 0},
                    {**valid, "path_count": 0}, {**valid, "path_count": True},
                    {**valid, "reason": "comparison-unavailable", "path_count": None},
                    {**valid, "unexpected": False}]
@@ -384,6 +422,18 @@ class GateTests(unittest.TestCase):
         needs["changes"]["outputs"]["has-images"] = "true"
         with self.assertRaises(changes.PolicyError):
             changes.gate(needs)
+        # Mismatched image-privacy-matrix output must always fail the gate.
+        for plan, bad_shards in (
+            (changes.classify_paths([b"docs/img.png"]), 8),
+            (changes.classify_paths([f"docs/img-{i}.png".encode() for i in range(9)]), 1),
+            (changes.full_plan("full"), 1),
+        ):
+            with self.subTest(reason=plan["reason"], image_count=plan["image_count"], bad_shards=bad_shards):
+                needs = needs_for(plan)
+                tampered_matrix = {"include": [{"shard": i, "shards": bad_shards} for i in range(1, bad_shards + 1)]}
+                needs["changes"]["outputs"]["image-privacy-matrix"] = json.dumps(tampered_matrix, separators=(",", ":"))
+                with self.assertRaisesRegex(changes.PolicyError, "classification outputs disagree"):
+                    changes.gate(needs)
 
     def test_image_privacy_reports_what_it_did_and_never_claims_an_absent_scan(self):
         baseline = needs_for(changes.classify_paths([b"docs/evidence/frame.png"]))
@@ -519,7 +569,7 @@ class GitComparisonTests(unittest.TestCase):
             self.commit("change " + ", ".join(paths))
             plans.append(self.classify_pull_request(base, f"pull-request-base-{number}"))
         self.assertEqual({lane for lane in changes.LANES if plans[0][lane]}, {"tooling"})
-        self.assertEqual(plans[1:], [changes.full_plan("ci-collector", has_images=False)] * 3)
+        self.assertEqual(plans[1:], [changes.full_plan("ci-collector", has_images=False, image_count=0)] * 3)
 
     def test_docs_move_preserves_cheap_routing(self):
         self.git("mv", "docs/guide.md", "docs/renamed.md")
@@ -559,6 +609,8 @@ class GitComparisonTests(unittest.TestCase):
         bad = changes.classify_paths([b".github/workflows/quality.yml", b"docs/../escape.png"], has_images=False)
         self.assertEqual(bad["reason"], "unrecognized-path")
         self.assertTrue(bad["has_images"])
+        self.assertIsNone(bad["image_count"])
+        self.assertEqual(changes.image_privacy_shards(bad["image_count"]), 8)
 
     def test_pull_request_compares_complete_head_and_actual_merge(self):
         self.git("checkout", "-b", "contribution")
@@ -597,9 +649,29 @@ class GitComparisonTests(unittest.TestCase):
         self.assertEqual(output["product"], "false")
         self.assertEqual(output["has-images"], "false")
         self.assertEqual(output["seed-only"], "false")
-        self.assertEqual(len(output), 8)
+        self.assertEqual(output["image-privacy-matrix"], '{"include":[{"shard":1,"shards":1}]}')
+        self.assertEqual(len(output), 9)
         self.assertNotIn("guide.md", result.stdout)
-        changes.validate_plan(json.loads(output["plan"]))
+        parsed = changes.validate_plan(json.loads(output["plan"]))
+        self.assertEqual(parsed["image_count"], 0)
+
+    def test_checkout_image_count_tracks_non_deleted_images_only(self):
+        before = self.git("rev-parse", "HEAD")
+        for i in range(9):
+            self.write(f"docs/shot-{i}.png", "png")
+        self.commit("add 9 images")
+        plan_add = self.classify_push(before)
+        self.assertEqual((plan_add["has_images"], plan_add["image_count"]), (True, 9))
+        self.assertEqual(changes.image_privacy_shards(plan_add["image_count"]), 2)
+        changes.validate_plan(plan_add)
+
+        before_del = self.git("rev-parse", "HEAD")
+        self.git("rm", "docs/shot-0.png")
+        self.commit("delete 1 image")
+        plan_del = self.classify_push(before_del)
+        self.assertEqual((plan_del["has_images"], plan_del["image_count"]), (False, 0))
+        self.assertEqual(changes.image_privacy_shards(plan_del["image_count"]), 1)
+        changes.validate_plan(plan_del)
 
 
 if __name__ == "__main__":
