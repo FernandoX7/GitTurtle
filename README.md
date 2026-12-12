@@ -45,7 +45,7 @@
     <td align="center" width="25%"><b>115 ms</b><br><sub>Warm launch to window</sub></td>
     <td align="center" width="25%"><b>21 ms · 5 ms</b><br><sub>Commit files · history diff</sub></td>
     <td align="center" width="25%"><b>28 Languages + 3D/PDF</b><br><sub>Syntax, GLB/CAD, PDF &amp; images</sub></td>
-    <td align="center" width="25%"><b>100% Native</b><br><sub>Rust 1.100.0 · GPUI · MIT</sub></td>
+    <td align="center" width="25%"><b>100% Native</b><br><sub>Rust 1.100.1 · GPUI · MIT</sub></td>
   </tr>
 </table>
 
@@ -361,12 +361,12 @@ Core library versions are pinned in `Cargo.lock` and verified mechanically in CI
 
 | Layer | Stack |
 | --- | --- |
-| **Core** | **Rust 1.100.0** (Edition 2024) · 8 modular crates · [Architecture](docs/architecture.md) |
+| **Core** | **Rust 1.100.1** (Edition 2024) · 8 modular crates · [Architecture](docs/architecture.md) |
 | **UI & GPU** | `gpui-kit 0.10.0` · `gpui-pre 0.3.12` · `wgpu 30.0.1` *(Metal & Vulkan)* |
-| **Code & Diffs** | `tree-sitter 0.26.13` *(28 grammars)* · `similar 3.2.1` |
-| **Rich Previews** | `image 0.25.10` · `resvg 0.50.0` · `hayro 0.9.0` · `mermaid-rs-renderer 0.3.1` · `ufbx 0.11.5` |
-| **OS & A11y** | `accesskit 0.24.1` · `objc2 0.6.4` · `ashpd 0.13.13` · `oo7 0.6.0` · `jiff 1.0.2` |
-| **Distribution & Updates** | `Sparkle 2.10.1` · `minisign-verify 0.3.0` · OpenPGP APT repo · Sigstore SLSA & CycloneDX 1.5 SBOM |
+| **Code & Diffs** | `tree-sitter 0.26.13` *(28 grammars)* · `similar 3.3.0` |
+| **Rich Previews** | `image 0.25.10` · `resvg 0.51.0` · `hayro 0.9.0` · `mermaid-rs-renderer 0.3.1` · `ufbx 0.11.7` |
+| **OS & A11y** | `accesskit 0.24.1` · `objc2 0.6.5` · `ashpd 0.13.13` · `oo7 0.6.0` · `jiff 1.1.1` |
+| **Distribution & Updates** | `Sparkle 2.10.1` · `minisign-verify 0.3.2` · OpenPGP APT repo · Sigstore SLSA & CycloneDX 1.5 SBOM |
 
 ---
 
@@ -438,7 +438,7 @@ gh attestation verify GitTurtle-0.1.5-3e5c0be49198-linux-amd64.deb -R FernandoX7
 
 ### Build from source (macOS & Linux)
 
-Requires Git and [Rust via rustup](https://rustup.rs/) (`rust-toolchain.toml` automatically selects **Rust 1.100.0**):
+Requires Git and [Rust via rustup](https://rustup.rs/) (`rust-toolchain.toml` automatically selects **Rust 1.100.1**):
 
 ```sh
 git clone https://github.com/FernandoX7/GitTurtle.git

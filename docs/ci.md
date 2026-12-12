@@ -426,7 +426,7 @@ After classification, the selected jobs have no build dependencies on each other
 - Development-tooling checks still cover both OSes; Website remains reusable.
   The mandatory `changes` job runs `scripts/dev/check_invariants.py` (crate
   boundary, `Command::new("git")`, and UI-thread I/O checks), all CI helper
-  fixtures, pinned `actionlint`, and pinned offline `zizmor v1.32.0`
+  fixtures, pinned `actionlint`, and pinned offline `zizmor v1.33.1`
   (`--offline --min-severity medium .github/workflows .github/actions`) on
   every workflow even for documentation-only changes.
 - Debug test, Clippy, and Arch Linux legs share
@@ -964,14 +964,14 @@ jobs, one per shard (`ci-diagnostics-rust-arch-Linux-X64-shard-<n>-…`), includ
 `rust-toolchain` measurement.
 
 **Image pin.** The image is pinned by the digest of its multi-platform index,
-`archlinux:base-devel@sha256:8745817f349ed24373341ddb92776209eeec3f0364ea48f7f645ac5800d30a50`.
+`archlinux:base-devel@sha256:4ae23828f35c51930f5c86bb48832100e371907cd9762bd1a1ff5dcee6dae062`.
 It was read from the Docker Hub registry (`registry-1.docker.io`, the `base-devel`
-manifest's `Docker-Content-Digest`) on September 28, 2026, and matches the Docker
+manifest's `Docker-Content-Digest`) on December 12, 2026, and matches the Docker
 Hub tag API. The index holds one `linux/amd64` image
-(`sha256:8185e444e45ba166146b244b41f1cba2d7d91f3eddce533a839cc9591e0fa785`) and its
-attestation, created September 21, 2026 from
+(`sha256:6fffcf3bdd36db50c688ec6dbb3cbf563eea7386f952bff0d697af98077ff2a3`) and its
+attestation, created December 7, 2026 from
 [archlinux-docker](https://gitlab.archlinux.org/archlinux/archlinux-docker) revision
-`40bf6d7fea891afa211c6ec66458b84aa979c39a`. To move the pin, read the current
+`dd17544101a63ec0d4cf6542442b8cd601f60585`. To move the pin, read the current
 digest and update the workflow's image and dated comment and this paragraph:
 
 ```sh
@@ -1790,7 +1790,7 @@ directly, so the wrapper `dmgbuild` wheel itself is intentionally omitted.
 (its macOS release leg continues to package and verify the ad-hoc `.zip` only;
 `HOSTED_UPLOAD_PLATFORMS` remains `{"linux"}`).
 
-### Pinned Sparkle `2.10.1` and `minisign 2.0.0` downloads
+### Pinned Sparkle `2.10.1` and `minisign 2.0.1` downloads
 
 - **`Rust release · macos-26`** in [`quality.yml`](../.github/workflows/quality.yml)
   (and the macOS `build` leg of [`release.yml`](../.github/workflows/release.yml))
@@ -1808,8 +1808,8 @@ directly, so the wrapper `dmgbuild` wheel itself is intentionally omitted.
     CSP-hardened HTML notes, and `appcast.xml`, and self-verifies without secrets
     in `workflow.py finish-sparkle-signing`.
   - `sign-linux-updates` (`environment: gitturtle-linux-signing`, `ubuntu-24.04`):
-    downloads and SHA-256-verifies `minisign-2.0.0-linux.tar.gz` (`364,119` B,
-    `sha256:4bd0249e44dd9859f90da0b01eff8b837b34f3986bc77db35310ad370790e14f`),
+    downloads and SHA-256-verifies `minisign-2.0.1-linux.tar.gz` (`366,010` B,
+    `sha256:a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d`),
     signs `linux.json` and both `.tar.gz` archives with `-S -H` (prehashed `ED`),
     and self-verifies without secrets in `workflow.py finish-linux-signing`.
   - `assemble` re-verifies all update-feed signatures against the final archives
@@ -2031,13 +2031,14 @@ the variables the script declared with `rerun-if-env-changed`. `ring` 0.17.14
 archives with cc's metadata off, so nothing declares what cc reads for the
 archiver, and the `cmake` crate declares nothing at all. For those the flags
 identity is the only thing that keeps a restored object from being used under
-another setting. The set is read from the sources of the locked `cc` 1.4.5,
+another setting. The set is read from the sources of the locked `cc` 1.14.0,
 `cmake` 0.1.58 and `pkg-config` 0.3.34. A test pins those three versions in
 `Cargo.lock` to the reviewed list and fails, naming the functions to read again,
 when one moves or a second version is locked.
 
-- *Names looked up in four forms.* cc: `AR`, `ARFLAGS`, `CC`, `CFLAGS`, `CXX`,
-  `CXXFLAGS`, `CXXSTDLIB`, `NVCC`, `RANLIB`, `RANLIBFLAGS`. cmake: `CMAKE`,
+- *Names looked up in four forms.* cc: `AR`, `ARFLAGS`, `CC`, `CFLAGS`,
+  `CPPFLAGS`, `CXX`, `CXXFLAGS`, `CXXSTDLIB`, `CXXSTDLIB_STATIC`, `NVCC`,
+  `RANLIB`, `RANLIBFLAGS`. cmake: `CMAKE`,
   `CMAKE_GENERATOR`, `CMAKE_PREFIX_PATH`, `CMAKE_TOOLCHAIN_FILE`, `EMCMAKE`,
   `EMMAKE`. pkg-config: `PKG_CONFIG`, `PKG_CONFIG_ALLOW_CROSS`,
   `PKG_CONFIG_LIBDIR`, `PKG_CONFIG_PATH`, `PKG_CONFIG_SYSROOT_DIR`. Each crate
@@ -2050,16 +2051,16 @@ when one moves or a second version is locked.
   `SDKROOT`, the `MACOSX_`, `IPHONEOS_`, `TVOS_`, `WATCHOS_` and
   `XROS_DEPLOYMENT_TARGET` names, `WASI_SDK_PATH`, `WASI_SYSROOT`,
   `WASM_MUSL_SYSROOT`, `PAUTHTEST_SYSROOT`, `PAUTHTEST_RESOURCE_DIR`,
-  `RUSTC_LINKER`, `CARGO_TRIM_PATHS_SCOPE`, `CARGO_TRIM_PATHS_REMAP`, the
-  `CARGO_CFG_TARGET_` names `ABI`, `ARCH`, `ENV`, `FEATURE`, `OS` and `VENDOR`,
-  and its own `CC_*` settings. pkg-config: `SYSROOT` and every other
-  `PKG_CONFIG*` name. Every `CMAKE*` name is keyed as before.
+  `RUSTC_LINKER`, `CARGO_TRIM_PATHS_SCOPE`, `CARGO_TRIM_PATHS_REMAP`,
+  `CARGO_CFG_SANITIZE`, the `CARGO_CFG_TARGET_` names `ABI`, `ARCH`, `ENV`,
+  `FEATURE`, `OS` and `VENDOR`, and its own `CC_*` settings. pkg-config:
+  `SYSROOT` and every other `PKG_CONFIG*` name. Every `CMAKE*` name is keyed as
+  before.
 - *Forms built around a caller's name.* The cmake crate's
   `DEP_<dependency>_ROOT`, and the pkg-config crate's `<LIBRARY>_NO_PKG_CONFIG`,
   `<LIBRARY>_STATIC` and `<LIBRARY>_DYNAMIC`.
 - *What the compilers and the linker read themselves*, and nothing declares:
-  `CPATH`, `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH` and `LIBRARY_PATH`; and
-  `CPPFLAGS` and `LDFLAGS`.
+  `CPATH`, `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH`, `LIBRARY_PATH`, and `LDFLAGS`.
 - *rustc's and Cargo's settings.* `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`,
   `RUSTDOCFLAGS`, `RUSTC`, `RUSTC_WRAPPER`, `RUSTC_BOOTSTRAP`,
   `CARGO_INCREMENTAL`, and any `CARGO_BUILD_*`, `CARGO_PROFILE_*` or

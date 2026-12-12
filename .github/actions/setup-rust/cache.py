@@ -156,7 +156,7 @@ PKG_CONFIG_SYSROOT = "PKG_CONFIG_SYSROOT_DIR"
 # rerun-if-env-changed. ring 0.17.14 archives with cc's metadata off and the
 # cmake crate declares nothing, so for what they read this identity is all that
 # keeps a restored object from being used under another setting. The read set
-# is that of the locked cc 1.4.5, cmake 0.1.58 and pkg-config 0.3.34, taken
+# is that of the locked cc 1.14.0, cmake 0.1.58 and pkg-config 0.3.34, taken
 # from their sources; a test pins the three versions to this list.
 #
 # Each of the three looks a FLAG_TARGETED name up as <VAR>_<target>, as
@@ -166,7 +166,8 @@ PKG_CONFIG_SYSROOT = "PKG_CONFIG_SYSROOT_DIR"
 # others as exact names: never by a bare HOST_ or TARGET_ prefix, under which a
 # runner's own variables would split the key between images.
 FLAG_TARGETED = (
-    "AR", "ARFLAGS", "CC", "CFLAGS", "CXX", "CXXFLAGS", "CXXSTDLIB", "NVCC", "RANLIB", "RANLIBFLAGS",
+    "AR", "ARFLAGS", "CC", "CFLAGS", "CPPFLAGS", "CXX", "CXXFLAGS", "CXXSTDLIB", "CXXSTDLIB_STATIC",
+    "NVCC", "RANLIB", "RANLIBFLAGS",
     "CMAKE", "CMAKE_GENERATOR", "CMAKE_PREFIX_PATH", "CMAKE_TOOLCHAIN_FILE", "EMCMAKE", "EMMAKE",
     "PKG_CONFIG", "PKG_CONFIG_ALLOW_CROSS", "PKG_CONFIG_LIBDIR", "PKG_CONFIG_PATH", "PKG_CONFIG_SYSROOT_DIR",
 )
@@ -183,11 +184,12 @@ FLAG_TARGETED = (
 # reruns it: AWS_LC_SYS_*, bindgen's LIBCLANG_PATH and BINDGEN_EXTRA_CLANG_ARGS,
 # a name it hands to cc's flags_from_environment, and SYSTEM_DEPS_*, which the
 # install step refuses anyway.
-FLAG_NAMES = {"CPPFLAGS", "LDFLAGS", "LIBRARY_PATH", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH",
+FLAG_NAMES = {"LDFLAGS", "LIBRARY_PATH", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH",
               "RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "RUSTC_BOOTSTRAP", "RUSTC_LINKER",
               "RUSTC_FORCE_RUSTC_VERSION", "RUSTFLAGS", "RUSTDOCFLAGS",
               "CARGO_ENCODED_RUSTFLAGS", "CARGO_ENCODED_RUSTDOCFLAGS", "CARGO_INCREMENTAL",
               "CARGO_TRIM_PATHS_REMAP", "CARGO_TRIM_PATHS_SCOPE",
+              "CARGO_CFG_SANITIZE",
               "CARGO_CFG_TARGET_ABI", "CARGO_CFG_TARGET_ARCH", "CARGO_CFG_TARGET_ENV", "CARGO_CFG_TARGET_FEATURE",
               "CARGO_CFG_TARGET_OS", "CARGO_CFG_TARGET_VENDOR",
               "SDKROOT", "MACOSX_DEPLOYMENT_TARGET", "IPHONEOS_DEPLOYMENT_TARGET", "TVOS_DEPLOYMENT_TARGET",

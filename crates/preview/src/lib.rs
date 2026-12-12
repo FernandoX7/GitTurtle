@@ -5,11 +5,7 @@
 //! sandbox or a wall-clock deadline. No repository path is opened by this crate.
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
-use std::{
-    io::Cursor,
-    path::Path,
-    sync::{Arc, OnceLock},
-};
+use std::{io::Cursor, path::Path, sync::OnceLock};
 
 use anyhow::{Context, Result, bail, ensure};
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
@@ -710,24 +706,22 @@ fn decode_svg(bytes: &[u8], max_edge: u32) -> Result<ImagePreview> {
         }
     }
     svg_limits::check_expansion(&document)?;
-    let mut options = usvg::Options {
+    let options = usvg::Options::default();
+    static SYSTEM_FONTS: OnceLock<usvg::FontdbResolver> = OnceLock::new();
+    let mut resolvers = usvg::Resolvers {
         // Explicit resolvers: resources_dir=None alone still permits absolute
         // paths in the default usvg resolver. No resource bytes may enter here.
-        image_href_resolver: usvg::ImageHrefResolver {
-            resolve_data: Box::new(|_, _, _| None),
-            resolve_string: Box::new(|_, _| None),
+        image_href: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _, _| None),
+            resolve_string: Box::new(|_, _, _| None),
         },
         ..Default::default()
     };
     if has_text {
-        static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
-        options.fontdb = Arc::clone(FONTS.get_or_init(|| {
-            let mut fonts = usvg::fontdb::Database::new();
-            fonts.load_system_fonts();
-            Arc::new(fonts)
-        }));
+        resolvers.font = SYSTEM_FONTS.get_or_init(usvg::FontdbResolver::system);
     }
-    let tree = usvg::Tree::from_xmltree(&document, &options).context("Cannot render SVG")?;
+    let tree =
+        usvg::Tree::from_xmltree(&document, &options, &resolvers).context("Cannot render SVG")?;
     let size = tree.size();
     let original_width = size.width().ceil() as u32;
     let original_height = size.height().ceil() as u32;

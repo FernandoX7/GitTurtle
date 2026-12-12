@@ -80,20 +80,20 @@ UBUNTU_PROBERS = {
     # its own and leaves this version as it is: read the features with the row.
     "x11 2.21.0": ({"x11": ("libx11-xcb-dev", "libx11-dev")}, ("pkg-config",)),
     # fontconfig, unless its dlopen feature or RUST_FONTCONFIG_DLOPEN is on.
-    "yeslogic-fontconfig-sys 6.0.1": ({"fontconfig": "libfontconfig-dev"}, ("pkg-config",)),
+    "yeslogic-fontconfig-sys 6.0.2": ({"fontconfig": "libfontconfig-dev"}, ("pkg-config",)),
 }
 
 
 # The locked versions whose sources the flags identity's read set was taken from
 # (cmake left Cargo.lock with aws-lc-sys; its variables stay keyed defensively).
-FLAG_CRATES = {"cc": "1.4.5", "pkg-config": "0.3.34"}
+FLAG_CRATES = {"cc": "1.14.0", "pkg-config": "0.3.34"}
 # The names each of them looks up as <VAR>_<target>, <VAR>_<target with
 # underscores>, HOST_<VAR> or TARGET_<VAR>, and <VAR>, with the line of src/lib.rs
 # that asks for each.
 FLAG_TARGETED = {
-    # Build::target_envs builds the four forms (4296 to 4307).
-    "cc": {"AR": 3707, "ARFLAGS": 3690, "CC": 3268, "CFLAGS": 2137, "CXX": 3266, "CXXFLAGS": 2137, "CXXSTDLIB": 3630,
-           "NVCC": 3409, "RANLIB": 3748, "RANLIBFLAGS": 3737},
+    # Build::target_envs builds the four forms (5833 to 5851).
+    "cc": {"AR": 5098, "ARFLAGS": 5079, "CC": 4575, "CFLAGS": 3092, "CPPFLAGS": 3091, "CXX": 4573, "CXXFLAGS": 3092,
+           "CXXSTDLIB": 4958, "CXXSTDLIB_STATIC": 5035, "NVCC": 4719, "RANLIB": 5143, "RANLIBFLAGS": 5132},
     # getenv_target_os (947 to 960).
     "cmake": {"CMAKE": 901, "CMAKE_GENERATOR": 513, "CMAKE_PREFIX_PATH": 572, "CMAKE_TOOLCHAIN_FILE": 451,
               "EMCMAKE": 913, "EMMAKE": 926},
@@ -102,25 +102,26 @@ FLAG_TARGETED = {
                    "PKG_CONFIG_SYSROOT_DIR": 741},
 }
 # The names read in one form. cc: src/lib.rs unless another file is named;
-# CC_ENABLE_DEBUG_OUTPUT is command_helpers.rs:48, RUSTC target/llvm.rs:279 and
-# target/parser.rs:581, the CARGO_CFG_TARGET_ names target/parser.rs:60 to 67
-# and lib.rs:2225. pkg-config: src/lib.rs.
+# CC_ENABLE_DEBUG_OUTPUT is command_helpers.rs:56, RUSTC target/llvm.rs:277 and
+# target/parser.rs:609, CARGO_ENCODED_RUSTFLAGS build_env.rs:169, the
+# *_DEPLOYMENT_TARGET names target/apple.rs:28 to 32, and the CARGO_CFG_TARGET_
+# names target/parser.rs:61 to 68 and lib.rs:3229. pkg-config: src/lib.rs.
 FLAG_SINGLE = {
-    "cc": {"CRATE_CC_NO_DEFAULTS": 2110, "CC_KNOWN_WRAPPER_CUSTOM": 3595, "CROSS_COMPILE": 3929, "CC_SHELL_ESCAPED_FLAGS": 4202,
-           "CC_FORCE_DISABLE": 4353, "SDKROOT": 4369, "MACOSX_DEPLOYMENT_TARGET": 4526, "IPHONEOS_DEPLOYMENT_TARGET": 4538,
-           "WATCHOS_DEPLOYMENT_TARGET": 4543, "TVOS_DEPLOYMENT_TARGET": 4547, "XROS_DEPLOYMENT_TARGET": 4551,
-           "WASM_MUSL_SYSROOT": 4568, "WASI_SYSROOT": 4579, "WASI_SDK_PATH": 4670, "PAUTHTEST_SYSROOT": 4683,
-           "PAUTHTEST_RESOURCE_DIR": 4698, "CC_ENABLE_DEBUG_OUTPUT": 48, "RUSTC": 279, "CARGO_ENCODED_RUSTFLAGS": 2777,
-           "CARGO_TRIM_PATHS_SCOPE": 2797, "CARGO_TRIM_PATHS_REMAP": 2800, "RUSTC_WRAPPER": 3540, "RUSTC_LINKER": 3935,
-           "CARGO_CFG_TARGET_FEATURE": 2225, "CARGO_CFG_TARGET_ARCH": 60, "CARGO_CFG_TARGET_VENDOR": 61,
-           "CARGO_CFG_TARGET_OS": 62, "CARGO_CFG_TARGET_ENV": 63, "CARGO_CFG_TARGET_ABI": 67},
+    "cc": {"CRATE_CC_NO_DEFAULTS": 3035, "CC_KNOWN_WRAPPER_CUSTOM": 4918, "CROSS_COMPILE": 5474, "CC_SHELL_ESCAPED_FLAGS": 5611,
+           "CC_FORCE_DISABLE": 5897, "SDKROOT": 5913, "MACOSX_DEPLOYMENT_TARGET": 28, "IPHONEOS_DEPLOYMENT_TARGET": 29,
+           "TVOS_DEPLOYMENT_TARGET": 30, "WATCHOS_DEPLOYMENT_TARGET": 31, "XROS_DEPLOYMENT_TARGET": 32,
+           "WASM_MUSL_SYSROOT": 6103, "WASI_SYSROOT": 6114, "WASI_SDK_PATH": 6236, "PAUTHTEST_SYSROOT": 6249,
+           "PAUTHTEST_RESOURCE_DIR": 6264, "CC_ENABLE_DEBUG_OUTPUT": 56, "RUSTC": 277, "CARGO_ENCODED_RUSTFLAGS": 169,
+           "CARGO_TRIM_PATHS_SCOPE": 3865, "CARGO_TRIM_PATHS_REMAP": 3866, "RUSTC_WRAPPER": 4857, "RUSTC_LINKER": 5483,
+           "CARGO_CFG_SANITIZE": 3733, "CARGO_CFG_TARGET_FEATURE": 3229, "CARGO_CFG_TARGET_ARCH": 61,
+           "CARGO_CFG_TARGET_VENDOR": 62, "CARGO_CFG_TARGET_OS": 63, "CARGO_CFG_TARGET_ENV": 64, "CARGO_CFG_TARGET_ABI": 68},
     "pkg-config": {"PKG_CONFIG_PATH_FOR_TARGET": 380, "PKG_CONFIG_ALL_STATIC": 784, "PKG_CONFIG_ALL_DYNAMIC": 786, "SYSROOT": 898},
 }
 # The forms built around a caller's name: cmake's DEP_<dependency>_ROOT (567) and
 # pkg-config's <LIBRARY>_NO_PKG_CONFIG (597), <LIBRARY>_STATIC (780) and <LIBRARY>_DYNAMIC (782).
 FLAG_CALLER_FORMS = ("DEP_AWS_LC_ROOT", "OPENSSL_NO_PKG_CONFIG", "FREETYPE2_STATIC", "FREETYPE2_DYNAMIC")
 # What the compilers and the linker read themselves, and rustc's and Cargo's own settings.
-FLAG_OTHERS = ("CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "LIBRARY_PATH", "CPPFLAGS", "LDFLAGS",
+FLAG_OTHERS = ("CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "LIBRARY_PATH", "LDFLAGS",
                "RUSTC_WORKSPACE_WRAPPER", "RUSTC_BOOTSTRAP", "RUSTC_FORCE_RUSTC_VERSION",
                "RUSTFLAGS", "RUSTDOCFLAGS", "CARGO_ENCODED_RUSTDOCFLAGS", "CARGO_INCREMENTAL")
 # Read by the three crates and out of the identity all the same: Cargo sets
@@ -3128,7 +3129,7 @@ class FlagsIdentity(unittest.TestCase):
 
     def test_every_form_the_three_crates_build_changes_the_digest(self):
         targeted = [name for names in FLAG_TARGETED.values() for name in names]
-        self.assertEqual(len(targeted), 21)
+        self.assertEqual(len(targeted), 23)
         forms = [form for name in targeted for form in (
             name, f"HOST_{name}", f"TARGET_{name}", f"{name}_x86_64-unknown-linux-gnu", f"{name}_x86_64_unknown_linux_gnu",
             f"{name}_thumbv8m_main_none_eabi")]

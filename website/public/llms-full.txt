@@ -988,7 +988,7 @@ The first command should print `arm64`. The packager builds for Apple Silicon on
 
 ### Clone the project
 
-**Clone repository & check Rust 1.100.0 toolchain**
+**Clone repository & check Rust 1.100.1 toolchain**
 
 ```
 git clone https://github.com/FernandoX7/GitTurtle.git
@@ -996,7 +996,7 @@ cd GitTurtle
 rustup show active-toolchain
 ```
 
-Run these commands from your development folder. Inside the clone, rustup selects the project’s Rust 1.100.0 toolchain. Keep the checkout and its lockfile together.
+Run these commands from your development folder. Inside the clone, rustup selects the project’s Rust 1.100.1 toolchain. Keep the checkout and its lockfile together.
 
 ### Build and open a local development app
 
@@ -1080,7 +1080,7 @@ rustup show active-toolchain
 ./scripts/package-linux.sh
 ```
 
-The checkout selects Rust 1.100.0. The packager builds the optimized app for the architecture of this machine. AV1 image decoding loads `libdav1d.so.7` dynamically inside a confined helper when `dav1d` is installed, so it is not required to launch GitTurtle.
+The checkout selects Rust 1.100.1. The packager builds the optimized app for the architecture of this machine. AV1 image decoding loads `libdav1d.so.7` dynamically inside a confined helper when `dav1d` is installed, so it is not required to launch GitTurtle.
 
 ### Install and launch a local build
 
@@ -1206,7 +1206,7 @@ sudo apt-get install -y --no-install-recommends \
   libssl-dev libzstd-dev libvulkan-dev python3-pil
 ```
 
-Install [Rust through rustup](https://rustup.rs/) if needed. The checkout selects Rust 1.100.0.
+Install [Rust through rustup](https://rustup.rs/) if needed. The checkout selects Rust 1.100.1.
 
 ### Clone, package and install from source
 
