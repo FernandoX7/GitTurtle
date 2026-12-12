@@ -264,7 +264,7 @@ def _run_binary_delta(binary_delta: Path, argv: list[str], cwd: Path) -> None:
         capture_output=True,
         timeout=TOOL_TIMEOUT_SECS,
         check=False,
-        env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "TZ": "UTC"},
+        env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "TZ": "UTC", "TMPDIR": str(cwd)},
     )
     if proc.returncode != 0:
         raise DeltaBuildError(f"BinaryDelta {argv[0]} exited with status {proc.returncode}")
@@ -483,7 +483,13 @@ def generate_macos_deltas(
                 delta_name = expected_delta_name(version, item.version)
                 final_delta = output_dir / delta_name
                 staged_final = output_dir / f".{delta_name}.partial"
-                shutil.copyfile(partial_delta, staged_final)
+                staged_fd = os.open(
+                    staged_final,
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+                    0o600,
+                )
+                with os.fdopen(staged_fd, "wb") as out_stream, partial_delta.open("rb") as in_stream:
+                    shutil.copyfileobj(in_stream, out_stream)
                 os.chmod(staged_final, 0o644)
                 staged_final.replace(final_delta)
                 staged_final = None

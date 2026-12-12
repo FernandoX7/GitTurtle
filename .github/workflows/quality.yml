@@ -830,19 +830,34 @@ jobs:
             echo "::error::SYSTEM_DEPS_ variables must not reach the build: $(tr '\n' ' ' <<<"$names")"
             exit 1
           fi
+          # The official archlinux:base-devel image strips container-local secret
+          # keys from /etc/pacman.d/gnupg, so archlinux-keyring's post_upgrade
+          # `pacman-key --populate archlinux` fails with "no secret key available"
+          # on key rotations unless we initialize an ephemeral local key first.
+          pacman-key --init
           pacman -Sy --noconfirm --noprogressbar --needed archlinux-keyring
+          shopt -s nullglob
+          keyrings=(/var/cache/pacman/pkg/archlinux-keyring-*.pkg.tar.zst)
+          if [ "${#keyrings[@]}" -gt 0 ]; then
+            pacman-key --populate archlinux
+          fi
           pacman -Su --noconfirm --noprogressbar --needed \
             base-devel git openssh python ca-certificates \
             fontconfig freetype2 wayland libxkbcommon libxkbcommon-x11 libx11 libxcb dav1d \
             vulkan-icd-loader openssl zstd shared-mime-info
           mkdir -p "$RUNNER_TEMP/nextest-bundle/arch-pkgs/pkgs"
-          shopt -s nullglob
           pkgs=(/var/cache/pacman/pkg/*.pkg.tar.zst)
           sigs=(/var/cache/pacman/pkg/*.pkg.tar.zst.sig)
           if [ "${#pkgs[@]}" -eq 0 ] || [ "${#pkgs[@]}" -ne "${#sigs[@]}" ]; then
             echo "::error::Arch runtime package cache mismatch: ${#pkgs[@]} packages vs ${#sigs[@]} signatures"
             exit 1
           fi
+          for pkg in "${pkgs[@]}"; do
+            if [ ! -f "${pkg}.sig" ]; then
+              echo "::error::Arch runtime package missing detached signature: $(basename "$pkg")"
+              exit 1
+            fi
+          done
           cp -a "${pkgs[@]}" "${sigs[@]}" "$RUNNER_TEMP/nextest-bundle/arch-pkgs/pkgs/"
           pacman -Q > "$RUNNER_TEMP/nextest-bundle/arch-pkgs/runtime-packages.txt"
           echo "Snapshotted ${#pkgs[@]} signed Arch runtime packages ($(du -sh "$RUNNER_TEMP/nextest-bundle/arch-pkgs/pkgs" | cut -f1))"
@@ -1041,9 +1056,14 @@ jobs:
             exit 1
           fi
           # Install archlinux-keyring first (when upgraded since base image) so rotated
-          # packager keys are populated before verifying the remaining runtime packages.
+          # packager keys are populated offline before verifying the remaining runtime
+          # packages. Initialize an ephemeral container-local signing key first because
+          # archlinux:base-devel strips private keys from /etc/pacman.d/gnupg (without
+          # it, archlinux-keyring's post_upgrade `pacman-key --populate` fails silently).
           if [ "${#keyrings[@]}" -eq 1 ]; then
+            pacman-key --init
             pacman --config "$strict_conf" -U --noconfirm --noprogressbar "${keyrings[0]}"
+            pacman-key --populate archlinux
           fi
           others=()
           for pkg in "$bundle"/pkgs/*.pkg.tar.zst; do

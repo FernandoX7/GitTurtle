@@ -659,14 +659,22 @@ class WorkflowPolicyTests(unittest.TestCase):
         self.assertEqual(len(build_root), 3)
         test_root = [step for step in test_steps if "\n        shell: " in step]
         self.assertEqual(len(test_root), 3)
+        # Build job initializes pacman-key for future keyring rotations and checks per-package .sig files.
+        build_upgrade = build_root[0]
+        self.assertIn("pacman-key --init", build_upgrade)
+        self.assertIn("pacman-key --populate archlinux", build_upgrade)
+        self.assertIn('if [ ! -f "${pkg}.sig" ]; then', build_upgrade)
         # Offline Arch test shards MUST enforce LocalFileSigLevel = PackageRequired PackageTrustedOnly,
-        # verify it via pacman-conf, verify 1:1 .pkg.tar.zst/.sig pairing, install archlinux-keyring first,
-        # install offline via pacman -U (never -Sy/-Su), and verify exact pacman -Q parity.
+        # verify it via pacman-conf, verify 1:1 .pkg.tar.zst/.sig pairing, initialize pacman-key and
+        # populate archlinux when installing archlinux-keyring first, install offline via pacman -U
+        # (never -Sy/-Su), and verify exact pacman -Q parity.
         offline_step = test_root[0]
         self.assertIn("LocalFileSigLevel = PackageRequired PackageTrustedOnly", offline_step)
         self.assertIn("pacman-conf --config", offline_step)
         self.assertIn(".pkg.tar.zst.sig", offline_step)
         self.assertIn("archlinux-keyring-*.pkg.tar.zst", offline_step)
+        self.assertIn("pacman-key --init", offline_step)
+        self.assertIn("pacman-key --populate archlinux", offline_step)
         self.assertIn("pacman --config \"$strict_conf\" -U --noconfirm", offline_step)
         self.assertIn('diff -u "$bundle/runtime-packages.txt" <(pacman -Q)', offline_step)
         self.assertNotRegex(test_job, r"\bpacman\b[^\n]*-(?:Sy|Su|S\b)")

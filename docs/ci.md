@@ -538,15 +538,17 @@ Release compilation has a distinct profile and can overlap debug work. Clippy
 stayed in the test job until November 2026 to avoid another cold debug dependency
 build and another cache reader/writer family; it now has its own job, which only
 reads the debug entry (see [above](#why-separate-test-and-clippy-jobs)), so there
-is still one debug writer per platform. A failing test fails its shard of the test job, and one in
-shard 1 stops that shard before the doctests; the other shard and the independent Clippy and release
-jobs retain their diagnostics. There
-is no automatic retry. The September 15 fan-out judged the short test phase too
-small to justify nextest, partitions or additional test runners. Later warm runs
-made test execution itself visible (see [Test execution with nextest](#test-execution-with-nextest)), and
-the local gate already ran nextest, so the tests step uses it. By November 2026 the tests
-themselves were the longest part of a run, and each platform's now run in two partitions on
-two runners (see [Test shards](#test-shards)).
+is still one debug writer per platform (`rust-build-*`). A failing build or doctest
+fails that platform's build job, and a failing test fails its archived test shard
+while the other shards and the independent Clippy and release jobs retain their
+diagnostics. There is no automatic retry. The September 15 fan-out judged the short
+test phase too small to justify nextest, partitions or additional test runners.
+Later warm runs made test execution itself visible (see
+[Test execution with nextest](#test-execution-with-nextest)), and the local gate
+already ran nextest, so CI adopted it. By November 2026 tests were split into
+partitions, and since December 12, 2026 each platform builds once via
+`cargo nextest archive` and runs four archived test shards (see
+[Test shards](#test-shards)).
 
 ### Test execution with nextest
 
@@ -555,15 +557,19 @@ its own thread pool: in warm main run
 [36164627195](https://github.com/FernandoX7/GitTurtle/actions/runs/36164627195)
 libtest reported 146 s of summed test execution on macOS against 59 s on Linux. The local gate already ran
 [cargo-nextest](https://nexte.st/) with `-P ci`, so CI and local results could
-differ. The tests step now runs `cargo nextest run --locked --workspace --lib --tests -P ci
---no-fail-fast --timings --partition "hash:$SHARD/$SHARDS"`. Passing `--lib --tests`
+differ. Each platform's build job (`rust-build-{macos,ubuntu,arch}`) compiles once
+with `cargo nextest archive --locked --workspace --lib --tests --timings --archive-format tar-zst`
+and runs `cargo test --locked --workspace --doc --timings` while `target/debug` is
+hot; each of the four downstream test shards then runs
+`cargo-nextest nextest run --archive-file ... --workspace-remap "$GITHUB_WORKSPACE" -P ci --no-fail-fast --partition "hash:$SHARD/4"`
+without recompiling. Passing `--lib --tests`
 builds the workspace's unit and integration test targets (skipping unused example
 targets and the 0-test `gitturtle` binary harness, which sets `test = false` while
-still building the executable for Linux integration tests), then
-runs each test in its own process across the runner's CPUs. It cannot run
-doctests, so a separate `Locked workspace doctests` step runs `cargo test --locked
---workspace --doc --timings` in shard 1 and records its own `doctests` measurement
-without rebuilding shared dependencies. (Historically, before `crates/app` scoped its
+still building the executable for Linux integration tests), and each shard runs
+each test in its own process across the runner's CPUs. Nextest cannot run
+doctests, so `Locked workspace doctests` runs `cargo test --locked
+--workspace --doc --timings` once in `rust-build-*` and records its own `doctests`
+measurement without rebuilding shared dependencies. (Historically, before `crates/app` scoped its
 self-dev-dependency and `cargo test --doc` shared the workspace unit graph, CI used
 `cargo test --locked --workspace --timings -- "(line "` as a workaround after PR run
 [36300227546](https://github.com/FernandoX7/GitTurtle/actions/runs/36300227546)
@@ -659,14 +665,14 @@ runs code through unverified `target/` outputs, so gains nothing; nor does
 pull-request code under GitHub's cache scoping".
 
 **When a cached file is refused.** Nothing saves over a refused file, by design,
-so a rerun does not clear the failure: every test shard that restores that entry
-fails at its install step, shard 1, the entry's writer, among them (Clippy
-restores the entry too and installs nothing), and a job that failed saves
-nothing. There are two ways out. A maintainer deletes the entry by its key, as a
+so a rerun does not clear the failure: the platform's build job (`rust-build-*`,
+the entry's sole writer) fails at its install step (Clippy restores the entry too
+and installs nothing, and test shards never touch the Rust cache), and a job that
+failed saves nothing. There are two ways out. A maintainer deletes the entry by its key, as a
 deliberate act: `DELETE /repos/{owner}/{repo}/actions/caches?key=<key>` in
 GitHub's REST API (a classic token needs the `repo` scope), with the full key as
 the repository's cache list shows it: the action's prefix, the helper's key and
-rust-cache's suffix. The lanes of that key are then cold, each test shard fetches
+rust-cache's suffix. The lanes of that key are then cold, each build job fetches
 the archive once, and the next `main` run saves a new entry. Or a file under
 `.github/actions/setup-rust/` changes, which re-keys every entry and makes every
 lane cold once. A refused file also says something about the entry. The
@@ -677,15 +683,17 @@ itself. Look at the entry before deleting it.
 
 **The key.** The debug profile's identity has a sixth part, `tools`: the pinned
 version and each archive's name and SHA-256, read from the two literals in
-`tools.py` without running it. On each platform the test shards and the Clippy
-job, which installs nothing, use the debug profile with the same inputs and so
-compute one key; the release lanes key no pin and are told of no directory. A
+`tools.py` without running it. On each platform `rust-build-*` and `rust-clippy`
+(which installs nothing) use the debug profile with the same inputs and so
+compute one key; the release lanes key no pin and are told of no directory, and
+downstream test shards verify the bundled archive offline (`--offline --direct`). A
 pin move is a new debug key, so a restored entry never holds another pin's
 archive. The identity keys the pin and never what the directory holds, so it is
 the same at setup and at [finish](#identity-comparison-at-finish).
 
-**Writers and bytes.** The entries have the writers they had: shard 1 of each
-platform's test job, on `main`. The directory lies inside the `registry` root.
+**Writers and bytes.** Each platform's debug cache entry has one writer:
+`rust-build-{macos,ubuntu,arch}` on `main` (and weekly `schedule` cache seeds).
+The directory lies inside the `registry` root.
 The pinned rust-cache cleans only `registry/index`, `registry/cache` and
 `registry/src` before a save, and the bound phase prunes only `registry/src` and,
 over the limit, drops `target`, so the directory survives both and its bytes
@@ -925,11 +933,18 @@ Steps in `rust-build-arch`:
    includes `PackageRequired` and none of `PackageNever`, `PackageOptional` or
    `PackageTrustAll`, globally and in every repository). Run a clean two-step
    installation:
-   - First, `pacman -Sy archlinux-keyring` followed by `pacman -Su` with the
+   - First, initialize an ephemeral container-local signing key (`pacman-key --init`,
+     because the official `archlinux:base-devel` image strips private keys from
+     `/etc/pacman.d/gnupg`, which would otherwise cause `archlinux-keyring`'s
+     `post_upgrade` `pacman-key --populate archlinux` to fail silently on key
+     rotations), run `pacman -Sy archlinux-keyring` (explicitly running
+     `pacman-key --populate archlinux` fail-closed whenever `archlinux-keyring`
+     upgrades), then run `pacman -Su` with the
      runtime + `libdav1d` header/compiler packages (`base-devel git openssh python
      ca-certificates fontconfig freetype2 wayland libxkbcommon libxkbcommon-x11
      libx11 libxcb vulkan-icd-loader openssl zstd dav1d shared-mime-info`),
-     recording `pacman -Q > runtime-packages.txt` and snapshotting every
+     verifying 1:1 `.pkg.tar.zst`/`.sig` pairing, recording
+     `pacman -Q > runtime-packages.txt`, and snapshotting every
      downloaded `.pkg.tar.zst` and its sibling `.sig` from `/var/cache/pacman/pkg/`.
    - Second, install build-only packages (`clang cmake rustup vulkan-headers`),
      which automatically leaves all ~14 build-only packages (`clang`, `clang-libs`,
@@ -961,9 +976,14 @@ Steps in `rust-test-arch` (4 shards, zero network calls, zero rolling-ABI drift)
      uses `PackageOptional PackageTrustedOnly`, which would silently install
      unsigned local packages as root) and verify with
      `pacman-conf --config ... LocalFileSigLevel`.
-   - Install `archlinux-keyring-*.pkg.tar.zst` first via `pacman --config ... -U --noconfirm`
-     so key rotations are imported cleanly, then install the remaining signed
-     runtime packages offline via `pacman --config ... -U --noconfirm`.
+   - When `archlinux-keyring-*.pkg.tar.zst` is present, initialize an ephemeral
+     container-local signing key (`pacman-key --init`, preserving the base
+     image's trusted master keys), install `archlinux-keyring-*.pkg.tar.zst`
+     first via `pacman --config ... -U --noconfirm` (verifying its PGP signature
+     under strict `LocalFileSigLevel`), and run `pacman-key --populate archlinux`
+     fail-closed offline so rotated packager keys are locally signed before
+     installing the remaining signed runtime packages offline via
+     `pacman --config ... -U --noconfirm`.
    - Verify `diff -u runtime-packages.txt <(pacman -Q)` matches bit-for-bit and
      check runtime `pkg-config` modules (including `dav1d`).
 3. Create the unprivileged `builder` account (`setpriv` with zero effective
@@ -1061,8 +1081,8 @@ action](#bounded-rust-dependency-caching) and its pinned `rust-cache`, with the 
 
 Every run still upgrades to that day's packages first, behind the unchanged
 signature check, so between two `main` pushes a pull request whose keyed packages
-moved in Arch restores nothing and builds cold; the next `main` push whose first
-shard succeeds seeds the new key. In the [hosted record](benchmarks/2026-09-29-ci-arch-warm-cache.md):
+moved in Arch restores nothing and builds cold; the next `main` push whose
+`rust-build-arch` succeeds seeds the new key. In the [hosted record](benchmarks/2026-09-29-ci-arch-warm-cache.md):
 - The cold job took 927 to 974 s.
 - The first `main` push saved the entry in 22 s after an 11 s bound, 4.73 GB of logical payload with no dependency evicted.
 - On the first warm product pull request the job took 182 s. The restore took 26 s, 873 of 912 units were fresh, and only the three workspace members compiled. That was 103 s less than the slowest warm `Rust tests and Clippy` job of the same run.
@@ -1070,8 +1090,9 @@ shard succeeds seeds the new key. In the [hosted record](benchmarks/2026-09-29-c
 **Budget.** The Arch payload is held to the `debug` limit (7 GiB of logical bytes
 before registration) by the same helper and upstream cleanup as the Ubuntu debug
 lane. Its first archive is 1,083,913,297 bytes (1.08 GB), against about 1.42 GB for
-the Ubuntu debug lane. Only the first shard of a push to `main` registers a
-save, after its own steps succeeded and only when no entry has that exact key, so the lane adds one entry per
+the Ubuntu debug lane. Only `rust-build-arch` on a push or weekly schedule on
+`main` registers a save, after its own steps succeeded and only when no entry has
+that exact key, so the lane adds one entry per
 new key that `main` builds: a keyed package update or a keyed source change. GitHub removes an entry 7 days after its last
 access and, once the repository is over its 10 GB limit, evicts by last access. An
 Arch entry superseded by a package update is no longer restored, so it goes before
@@ -2704,17 +2725,17 @@ native prerequisites remain in place. No cache is a trusted release input; relea
 builds do not opt into [vendored reuse](#vendored-path-packages).
 
 Setup always restores with saving disabled. Only the `finish` phase registers a
-save, and only on a **push to `FernandoX7/GitTurtle`'s `main`**; PRs, fork PRs and
-manual runs are read-only consumers. On every event so are the jobs that have no
-`finish` phase: the Clippy jobs and the second [test shard](#test-shards) of each
-platform. Each debug entry therefore has one writer, the first shard of its
-platform's tests, and each release entry its release job. A job saves only after
-its own earlier steps succeeded, so a job whose validation failed or was cancelled
-cannot save. The save does not wait for the run's other jobs: on `main` the first
-shard saves when its own slice of the tests and the doctests passed, even if a
-test in the second shard, Clippy or a release build failed. The entry holds
-dependency outputs keyed by their inputs, not results, and the run as a whole
-still fails.
+save, and only on a **`push` or weekly `schedule` on `FernandoX7/GitTurtle`'s
+`main`**; PRs, fork PRs and manual runs are read-only consumers. On every event
+so is `rust-clippy` (which has no `finish` phase), while the archived
+[test shards](#test-shards) do not touch the Rust cache at all. Each debug entry
+therefore has one writer, its platform's `rust-build-*` job, and each release
+entry its `rust-release-*` job. A job saves only after its own earlier steps
+succeeded, so a job whose compilation or doctests failed or was cancelled cannot
+save. The save does not wait for the run's other jobs: on `main`, `rust-build-*`
+saves when its archive build and doctests passed, even if a downstream test
+shard, Clippy or a release build later fails. The entry holds dependency outputs
+keyed by their inputs, not results, and the run as a whole still fails.
 A main job's finish action checks for the existing exact key without downloading
 again and registers upstream's normal post-job save only when its
 [identity comparison](#identity-comparison-at-finish) said unchanged and its

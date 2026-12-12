@@ -1760,9 +1760,16 @@ class Publication(Fixture):
         output = self.assembled()
         for label, mutate in (
             ("replaced-id", lambda assets: assets[0].update(id=999)),
+            ("missing-id", lambda assets: assets[0].pop("id")),
+            ("non-int-id", lambda assets: assets[0].update(id="1")),
             ("changed-size", lambda assets: assets[0].update(size=assets[0]["size"] + 1)),
             ("non-uploaded-state", lambda assets: assets[0].update(state="starter")),
             ("mismatched-digest", lambda assets: assets[0].update(digest="sha256:" + "0" * 64)),
+            ("non-sha256-digest", lambda assets: assets[0].update(digest="sha512:" + "a" * 128)),
+            ("empty-digest", lambda assets: assets[0].update(digest="")),
+            ("non-string-digest", lambda assets: assets[0].update(digest=123)),
+            ("changed-updated-at", lambda assets: assets[0].update(updated_at="2026-12-12T12:00:00Z")),
+            ("changed-url", lambda assets: assets[0].update(browser_download_url="https://example.invalid/asset")),
             ("missing-asset", lambda assets: assets.pop()),
             ("extra-asset", lambda assets: assets.append({"name": "unexpected.bin", "id": 999, "size": 1, "state": "uploaded"})),
         ):
@@ -1777,6 +1784,34 @@ class Publication(Fixture):
                     return items
 
                 api.pages = drifted_pages
+                with self.assertRaisesRegex(github.Error, "Final remote asset set"):
+                    self.publish(api, output, f"drift-{label}.json")
+                self.assertTrue(api.releases[0]["draft"])
+                self.assertEqual(sum(call[0] == "PATCH" for call in api.calls), 0)
+
+        # If upload returned a digest or updated_at, dropping it from the listing also fails closed.
+        for label, field in (("dropped-digest", "digest"), ("dropped-updated-at", "updated_at")):
+            with self.subTest(drift=label):
+                api = FakeGitHub()
+                orig_upload = api.upload
+                orig_pages = api.pages
+
+                def upload_with_meta(release_id, path, _orig=orig_upload):
+                    item = _orig(release_id, path)
+                    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                    item["digest"] = f"sha256:{digest}"
+                    item["updated_at"] = "2026-12-12T10:00:00Z"
+                    api.assets[-1].update(digest=item["digest"], updated_at=item["updated_at"])
+                    return item
+
+                def drop_field(route, key=None, _orig=orig_pages, _field=field):
+                    items = _orig(route, key)
+                    if route.endswith("/assets"):
+                        items[0].pop(_field, None)
+                    return items
+
+                api.upload = upload_with_meta
+                api.pages = drop_field
                 with self.assertRaisesRegex(github.Error, "Final remote asset set"):
                     self.publish(api, output, f"drift-{label}.json")
                 self.assertTrue(api.releases[0]["draft"])

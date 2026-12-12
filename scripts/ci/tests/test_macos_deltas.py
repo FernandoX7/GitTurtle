@@ -419,6 +419,16 @@ class MacosDeltaTests(unittest.TestCase):
             "deltas-manifest.json",
         ])
 
+    def test_run_binary_delta_isolates_tmpdir_inside_candidate_cwd(self):
+        cwd = self.root / "candidate-dir"
+        cwd.mkdir(mode=0o700)
+        probe = self.root / "print-tmpdir.sh"
+        record = cwd / "seen-tmpdir.txt"
+        probe.write_text(f"#!/bin/sh\nprintf '%s' \"$TMPDIR\" > '{record}'\n", encoding="utf-8")
+        probe.chmod(0o755)
+        macos_deltas._run_binary_delta(probe, ["create"], cwd)
+        self.assertEqual(record.read_text(encoding="utf-8"), str(cwd))
+
 
 if __name__ == "__main__":
     unittest.main()

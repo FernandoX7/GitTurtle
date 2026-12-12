@@ -282,15 +282,22 @@ def asset_equal(api, actual, expected):
 
 def asset_listing_matches_verified(listed, verified, expected):
     """Confirm a draft asset still matches the immutable asset verified at upload."""
-    if (positive(listed.get("id")) != positive(verified.get("id"))
-            or listed.get("name") != expected["name"]
+    if not isinstance(listed, dict):
+        return False
+    listed_id = listed.get("id")
+    if type(listed_id) is not int or listed_id <= 0 or listed_id != positive(verified.get("id")):
+        return False
+    if (listed.get("name") != expected["name"]
             or listed.get("size") != expected["bytes"]
             or listed.get("state") != "uploaded"):
         return False
-    if "updated_at" in listed and "updated_at" in verified and listed["updated_at"] != verified["updated_at"]:
-        return False
+    for field in ("updated_at", "url", "browser_download_url"):
+        if listed.get(field) != verified.get(field):
+            return False
     digest = listed.get("digest")
-    if isinstance(digest, str) and digest.startswith("sha256:") and digest != f"sha256:{expected['sha256']}":
+    if digest is not None and digest != f"sha256:{expected['sha256']}":
+        return False
+    if verified.get("digest") is not None and digest != verified.get("digest"):
         return False
     return True
 
