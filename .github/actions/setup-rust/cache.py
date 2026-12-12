@@ -37,6 +37,7 @@ LIBRARY_SUFFIXES = {".rlib", ".rmeta", ".a", ".so", ".dylib", ".dll"}
 CARGO_CONFIG_PATHS = (".cargo/config", ".cargo/config.toml")
 WORKSPACE_VERSION_PLACEHOLDER = "0.0.0-workspace"
 TOML_SECTION = re.compile(r"^[ \t]*\[([^\[\]\n]+)\][ \t]*(?:#.*)?$")
+TOML_ARRAY_SECTION = re.compile(r"^[ \t]*\[\[[^\n]+\]\][ \t]*(?:#.*)?$")
 TOML_VERSION_LINE = re.compile(r'^([ \t]*version[ \t]*=[ \t]*)(?:"[^"\n]*"|\'[^\'\n]*\')([ \t]*(?:#.*)?)$')
 MACOS_PRODUCT_MAJOR_MINOR = re.compile(r"(\d+\.\d+)(?:\.\d+)*")
 # Vendored path packages are the only local outputs kept: every tracked byte
@@ -307,6 +308,16 @@ def workspace_member_info(root, inputs):
         workspace = root_manifest.get("workspace")
         if isinstance(workspace, dict) and isinstance(workspace.get("members"), list):
             resolved_root = root.resolve()
+            excluded_dirs = set()
+            for excluded in workspace.get("exclude") or ():
+                if not isinstance(excluded, str):
+                    continue
+                excl_candidates = sorted(root.glob(excluded)) if any(ch in excluded for ch in "*?[") else [root / excluded]
+                for candidate in excl_candidates:
+                    try:
+                        excluded_dirs.add(candidate.resolve().relative_to(resolved_root).as_posix())
+                    except (OSError, ValueError):
+                        continue
             for member in workspace["members"]:
                 if not isinstance(member, str) or member.startswith(VENDOR_PREFIX):
                     continue
@@ -320,6 +331,9 @@ def workspace_member_info(root, inputs):
                     try:
                         rel_dir = candidate.resolve().relative_to(resolved_root)
                     except ValueError:
+                        continue
+                    rel_dir_posix = rel_dir.as_posix()
+                    if any(rel_dir_posix == ex or rel_dir_posix.startswith(ex + "/") for ex in excluded_dirs):
                         continue
                     rel = (rel_dir / "Cargo.toml").as_posix()
                     if rel.startswith(VENDOR_PREFIX) or ".." in Path(rel).parts:
@@ -346,9 +360,13 @@ def normalize_workspace_manifest(data, *, sections):
     for line in text.splitlines(keepends=True):
         stripped = line.rstrip("\r\n")
         ending = line[len(stripped):]
+        if TOML_ARRAY_SECTION.fullmatch(stripped):
+            current = None
+            out.append(line)
+            continue
         section = TOML_SECTION.fullmatch(stripped)
         if section:
-            current = section.group(1).strip()
+            current = ".".join(part.strip() for part in section.group(1).split("."))
             out.append(line)
             continue
         if current in sections:
@@ -422,6 +440,8 @@ def source_identity(root, inputs=None):
             hasher.update(b"symlink\0" + os.fsencode(os.readlink(source)))
         elif source.is_dir():
             hasher.update(b"dir\0")
+        elif not stat.S_ISREG(os.lstat(source).st_mode):
+            hasher.update(b"special\0")
         else:
             rel = path.as_posix()
             if rel == "Cargo.toml":
@@ -561,11 +581,14 @@ def ubuntu_direct_packages(lines):
                     raise InventoryFallback(f"nothing installed satisfies {' | '.join(names)!r} of {identity}")
                 exact = DPKG_EXACT_DEPENDENCY.fullmatch(group_text.strip(" "))
                 if exact:
-                    for dep_id in by_name.get(exact.group(1), ()):
+                    exact_targets = dict.fromkeys((*by_name.get(exact.group(1), ()), *providers.get(exact.group(1), ())))
+                    for dep_id in exact_targets:
                         dep_version, dep_status, _ = packages[dep_id]
                         if dep_status != DPKG_INSTALLED:
                             raise InventoryFallback(f"{dep_id} is in dpkg state {dep_status!r}, not installed")
                         keyed[dep_id] = dep_version
+                if not any(packages[found][1] == DPKG_INSTALLED for found in resolved):
+                    raise InventoryFallback(f"nothing installed satisfies {' | '.join(names)!r} of {identity}")
     return sorted(f"{identity}={version}" for identity, version in keyed.items())
 
 
@@ -1223,25 +1246,28 @@ def payload_snapshot(paths, measured, removable, stage):
         if parts[:target_depth] == target:
             name = "target"
             relative = parts[target_depth:]
-            if "deps" in relative and suffix(parts[-1]) in LIBRARY_SUFFIXES:
-                kind = "libraries"
-            elif ".fingerprint" in relative:
-                kind = "fingerprints"
-            elif "build" in relative:
-                build_idx = relative.index("build")
-                if (len(relative) > build_idx + 3
-                        and relative[build_idx + 2] not in V2_UNIT_SUBDIRS
-                        and relative[build_idx + 3] in V2_UNIT_SUBDIRS):
-                    subdir = relative[build_idx + 3]
-                    if subdir == "fingerprint":
-                        kind = "fingerprints"
-                    elif subdir == "out":
-                        if relative[:build_idx + 3] in v2_run_units:
-                            kind = "native_generated"
-                        elif suffix(parts[-1]) in LIBRARY_SUFFIXES:
+            for index, component in enumerate(relative[:-1]):
+                if component in ARTIFACT_DIRECTORIES:
+                    if component == "deps":
+                        if suffix(parts[-1]) in LIBRARY_SUFFIXES:
                             kind = "libraries"
-                elif "out" in relative[build_idx + 2:]:
-                    kind = "native_generated"
+                    elif component == ".fingerprint":
+                        kind = "fingerprints"
+                    else:
+                        if (len(relative) > index + 3
+                                and relative[index + 2] not in V2_UNIT_SUBDIRS
+                                and relative[index + 3] in V2_UNIT_SUBDIRS):
+                            subdir = relative[index + 3]
+                            if subdir == "fingerprint":
+                                kind = "fingerprints"
+                            elif subdir == "out":
+                                if relative[:index + 3] in v2_run_units:
+                                    kind = "native_generated"
+                                elif suffix(parts[-1]) in LIBRARY_SUFFIXES:
+                                    kind = "libraries"
+                        elif "out" in relative[index + 2:]:
+                            kind = "native_generated"
+                    break
         elif parts[:registry_depth] == registry:
             relative = parts[registry_depth:]
             if relative[0] == "src":

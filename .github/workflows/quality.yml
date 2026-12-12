@@ -168,8 +168,9 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       GIT_CONFIG_NOSYSTEM: 1
-      GIT_CONFIG_GLOBAL: /dev/null
     steps:
+      - name: Isolate CI Git configuration
+        run: printf 'GIT_CONFIG_GLOBAL=%s/gitturtle-ci-gitconfig\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -314,7 +315,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # One Cargo command, as in rust-release, so the app's build script runs
+      # One Cargo command, as in rust-release-linux/macos, so the app's build script runs
       # once and the refs it watches need no packing.
       - name: Prepare Rust and restore bounded dependencies
         uses: ./.github/actions/setup-rust
@@ -809,7 +810,7 @@ jobs:
             target: aarch64-unknown-linux-gnu
     # A leg's word under its own label: `verified`, which only the verification
     # writes, as its last act, or `held`, which the plan writes for a package
-    # its release leg did not upload. As in rust-release, a leg leaves the
+    # its release leg did not upload. As in rust-release-linux, a leg leaves the
     # other label's value empty.
     outputs:
       linux-x86_64-transfer: ${{ steps.verify.outputs.linux-x86_64-transfer || steps.plan.outputs.linux-x86_64-transfer }}

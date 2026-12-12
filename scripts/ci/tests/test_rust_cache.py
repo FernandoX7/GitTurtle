@@ -1815,18 +1815,24 @@ class CacheFixture(unittest.TestCase):
         self.file(self.root / "build.rs", b'use std::{env,fs,path::Path}; fn main() { fs::write(Path::new(&env::var("OUT_DIR").unwrap()).join("answer.rs"), "pub const ANSWER:u32=42;").unwrap(); }')
         self.file(self.root / "src/lib.rs", b'include!(concat!(env!("OUT_DIR"),"/answer.rs")); #[test] fn generated_answer(){assert_eq!(ANSWER,42);}')
         subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=self.root, check=True, capture_output=True)
+        def generated_answers(directory):
+            return sorted([
+                *self.paths[0].glob(f"{directory}/build/*/out/answer.rs"),
+                *self.paths[0].glob(f"{directory}/build/*/*/out/answer.rs"),
+            ])
+
         commands = [["cargo", "test", "--locked", "--offline", "--profile", profile] for profile in ("dev", "release")]
         for directory, command in zip(("debug", "release"), commands):
             first = subprocess.run(command, cwd=self.root, check=True, capture_output=True)
             self.assertIn(b"1 passed", first.stdout)
-            self.assertTrue(list(self.paths[0].glob(f"{directory}/build/*/out/answer.rs")))
+            self.assertTrue(generated_answers(directory))
         result = cache.bound_payload(self.root, self.paths, "debug-release")
         self.assertTrue(result["save"])
         for directory, command in zip(("debug", "release"), commands):
-            self.assertFalse(list(self.paths[0].glob(f"{directory}/build/*/out/answer.rs")))
+            self.assertFalse(generated_answers(directory))
             second = subprocess.run(command, cwd=self.root, check=True, capture_output=True)
             self.assertIn(b"1 passed", second.stdout)
-            self.assertTrue(list(self.paths[0].glob(f"{directory}/build/*/out/answer.rs")))
+            self.assertTrue(generated_answers(directory))
             self.assertIn(b"Compiling cache_recovery_fixture", second.stderr)
 
     @unittest.skipUnless(os.environ.get("GITTURTLE_CACHE_CARGO_QA") == "1" and shutil.which("cargo"),
@@ -1844,12 +1850,18 @@ class CacheFixture(unittest.TestCase):
         layout = self.paths[0] / host / "release"
 
         def artifacts():
-            return sorted([*layout.glob("deps/*cache_recovery_fixture*"), *layout.glob(".fingerprint/cache_recovery_fixture-*"),
-                           *layout.glob("build/cache_recovery_fixture-*/out/answer.rs")])
+            return sorted([
+                *layout.glob("deps/*cache_recovery_fixture*"),
+                *layout.glob(".fingerprint/cache_recovery_fixture-*"),
+                *layout.glob("build/cache_recovery_fixture-*/out/answer.rs"),
+                *layout.glob("build/cache_recovery_fixture/*/out/*cache_recovery_fixture*"),
+                *layout.glob("build/cache_recovery_fixture/*/fingerprint/*"),
+                *layout.glob("build/cache_recovery_fixture/*/out/answer.rs"),
+            ])
 
         built = artifacts()
-        self.assertTrue(any(path.parent.name == "deps" for path in built))
-        self.assertTrue(any(path.parent.name == ".fingerprint" for path in built))
+        self.assertTrue(any(path.parent.name in {"deps", "out"} and "cache_recovery_fixture" in path.name for path in built))
+        self.assertTrue(any(path.parent.name in {".fingerprint", "fingerprint"} for path in built))
         self.assertTrue(any(path.name == "answer.rs" for path in built))
         # Without the triple, pinned Cargo cleans only the host layout: every
         # triple-layout artifact survives, which is the hosted release no-op.
@@ -1865,7 +1877,8 @@ class CacheFixture(unittest.TestCase):
         second = subprocess.run(command, cwd=self.root, check=True, capture_output=True)
         self.assertIn(b"1 passed", second.stdout)
         self.assertIn(b"Compiling cache_recovery_fixture", second.stderr)
-        self.assertTrue(list(layout.glob("build/cache_recovery_fixture-*/out/answer.rs")))
+        self.assertTrue([*layout.glob("build/cache_recovery_fixture-*/out/answer.rs"),
+                         *layout.glob("build/cache_recovery_fixture/*/out/answer.rs")])
 
     @unittest.skipUnless(os.environ.get("GITTURTLE_CACHE_CARGO_QA") == "1" and shutil.which("cargo"),
                          "Set GITTURTLE_CACHE_CARGO_QA=1 for the real Cargo vendored-reuse fixture")
@@ -1909,8 +1922,14 @@ class CacheFixture(unittest.TestCase):
         self.assertTrue(first["save"])
         self.assertEqual(first["retained_vendor_packages"], 1)
         self.assertGreater(first["retained_vendor_bytes"], 0)
-        self.assertFalse(list(self.paths[0].glob("debug/.fingerprint/cache_member-*")))
-        self.assertTrue(list(self.paths[0].glob("debug/.fingerprint/cache_vendored-*")))
+        def fingerprints(crate_name):
+            return [
+                *self.paths[0].glob(f"debug/.fingerprint/{crate_name}-*"),
+                *self.paths[0].glob(f"debug/build/{crate_name}/*/fingerprint/*"),
+            ]
+
+        self.assertFalse(fingerprints("cache_member"))
+        self.assertTrue(fingerprints("cache_vendored"))
         # Control: kept outputs alone are not enough, checkout times dirty them.
         checkout()
         self.assertIn(b"Compiling cache_vendored", build())
@@ -2297,6 +2316,7 @@ class UbuntuPackages(unittest.TestCase):
             "two installed alternatives": ("libprobe1 | libprobe2 (<< 9)", {"libprobe1:arm64": "", "libprobe2:arm64": ""}, False),
             "one installed alternative of two": ("libprobe-absent (<= 2) | libprobe1", {"libprobe1:arm64": ""}, False),
             "lockstep on two architectures": ("libprobe1 (= 1.0-1)", {"libprobe1:arm64": "", "libprobe1:armhf": ""}, True),
+            "lockstep virtual Provides": ("libprobe-abi (= 1.0-1)", {"libprobe1:arm64": "libprobe-abi (= 1.0-1)"}, True),
         }
         for label, (term, added, enters_key) in spellings.items():
             with self.subTest(spelling=label):
@@ -2463,6 +2483,14 @@ class UbuntuPackages(unittest.TestCase):
                 edited(lambda: (self.rows.__setitem__("libprobe1:arm64", ["1.0-1", "rc ", "", "", ""]),
                                 self.depend("libssl-dev:arm64", "libprobe1 (= 1.0-1)"))),
                 "libprobe1:arm64 is in dpkg state 'rc ', not installed"),
+            "a non-lockstep dependency whose configuration is left": (
+                edited(lambda: (self.rows.__setitem__("libprobe1:arm64", ["1.0-1", "rc ", "", "", ""]),
+                                self.depend("libssl-dev:arm64", "libprobe1 (>= 1.0)"))),
+                "nothing installed satisfies 'libprobe1' of libssl-dev:arm64"),
+            "a lockstep virtual dependency that is unpacked only": (
+                edited(lambda: (self.rows.__setitem__("libprobe-provider:arm64", ["1.0-1", "iU ", "", "", "libprobe-virt (= 1.0-1)"]),
+                                self.depend("libssl-dev:arm64", "libprobe-virt (= 1.0-1)"))),
+                "libprobe-provider:arm64 is in dpkg state 'iU ', not installed"),
             "an ABI package missing from snapshot": (
                 edited(lambda: self.rows.pop("libfreetype-dev:arm64")),
                 "Ubuntu ABI package libfreetype-dev is not installed"),
@@ -3494,6 +3522,24 @@ class CargoV2LayoutTests(unittest.TestCase):
         self.assertEqual(snap["compiled"]["native_generated"], {"files": 3, "logical_bytes": 3500})
         self.assertEqual(snap["compiled"]["fingerprints"], {"files": 4, "logical_bytes": 350})
 
+    def test_v2_payload_snapshot_ignores_nested_deps_or_fingerprint_names_under_build(self):
+        target = self.paths[0]
+        # Build-script OUT_DIR containing nested deps/*.a and .fingerprint/* must stay native_generated.
+        self.write_bytes(target / "debug/build/foo-sys/1111222233334444/out/deps/libbar.a", b"a" * 1200)
+        self.write_bytes(target / "debug/build/foo-sys/1111222233334444/out/.fingerprint/stamp", b"s" * 300)
+        self.write_bytes(target / "debug/build/foo-sys/1111222233334444/run/invoked.timestamp", b"t" * 10)
+        # Crates literally named `deps` or `.fingerprint` under V2 build/ must classify by their V2 unit subdir.
+        self.write_bytes(target / "debug/build/deps/2222333344445555/out/libnative.a", b"n" * 800)
+        self.write_bytes(target / "debug/build/deps/2222333344445555/run/stdout", b"o" * 20)
+        self.write_bytes(target / "debug/build/.fingerprint/3333444455556666/out/libdot.rlib", b"r" * 900)
+        self.write_bytes(target / "debug/build/.fingerprint/3333444455556666/fingerprint/lib-dot", b"f" * 50)
+
+        measured = cache.entries(self.paths)
+        snap = cache.payload_snapshot(self.paths, measured, set(), "v2-nested")
+        self.assertEqual(snap["compiled"]["libraries"], {"files": 1, "logical_bytes": 900})
+        self.assertEqual(snap["compiled"]["native_generated"], {"files": 3, "logical_bytes": 2300})
+        self.assertEqual(snap["compiled"]["fingerprints"], {"files": 1, "logical_bytes": 50})
+
     def test_v1_layout_fallback_including_out_run_nested_dir_stays_intact(self):
         target = self.paths[0]
         packages = [
@@ -3628,6 +3674,15 @@ class CacheKeyStabilityTests(unittest.TestCase):
         alt_dir.mkdir()
         (self.root / ".cargo").symlink_to(alt_dir)
         self.assertNotEqual(cache.source_identity(self.root), base)
+        (self.root / ".cargo").unlink()
+
+        # Non-regular FIFO at untracked .cargo/config.toml changes identity without blocking.
+        (self.root / ".cargo").mkdir()
+        os.mkfifo(self.root / ".cargo/config.toml")
+        self.assertNotEqual(cache.source_identity(self.root), base)
+        (self.root / ".cargo/config.toml").unlink()
+        (self.root / ".cargo").rmdir()
+        self.assertEqual(cache.source_identity(self.root), base)
 
     def test_macos_native_identity_uses_product_version_major_minor(self):
         self.assertEqual(cache.macos_product_major_minor(b"15.7.1\n"), b"15.7")
@@ -3729,6 +3784,50 @@ class CacheKeyStabilityTests(unittest.TestCase):
         self.assertNotEqual(write_workspace(ws_ver="0.1.4", dep_ver="1.1"), base)
         self.assertNotEqual(write_workspace(ws_ver="0.1.4", vendor_ver="0.3.13"), base)
         self.assertNotEqual(write_workspace(ws_ver="0.1.4", registry_ver="1.0.220"), base)
+
+    def test_manifest_normalization_closes_at_array_tables_and_respects_workspace_exclude(self):
+        # Array-of-tables headers (`[[...]]`) must terminate `[package]`/`[workspace.package]` scope,
+        # while spaced dotted headers like `[ workspace . package ]` still normalize.
+        manifest_a = (
+            '[ workspace . package ]\n'
+            'version = "0.1.4"\n\n'
+            '[[workspace.metadata.items]]\n'
+            'version = "1.0"\n'
+        ).encode()
+        manifest_b = (
+            '[ workspace . package ]\n'
+            'version = "0.1.5"\n\n'
+            '[[workspace.metadata.items]]\n'
+            'version = "1.0"\n'
+        ).encode()
+        manifest_c = (
+            '[ workspace . package ]\n'
+            'version = "0.1.5"\n\n'
+            '[[workspace.metadata.items]]\n'
+            'version = "2.0"\n'
+        ).encode()
+        self.assertEqual(
+            cache.normalize_workspace_manifest(manifest_a, sections={"workspace.package"}),
+            cache.normalize_workspace_manifest(manifest_b, sections={"workspace.package"}),
+        )
+        self.assertNotEqual(
+            cache.normalize_workspace_manifest(manifest_b, sections={"workspace.package"}),
+            cache.normalize_workspace_manifest(manifest_c, sections={"workspace.package"}),
+        )
+
+        # Workspace `exclude` must prevent globbed excluded crates from being normalized.
+        self.write("Cargo.toml", b'[workspace]\nmembers = ["crates/*"]\nexclude = ["crates/excluded"]\n')
+        self.write("crates/included/Cargo.toml", b'[package]\nname = "inc"\nversion = "0.1.0"\n')
+        self.write("crates/excluded/Cargo.toml", b'[package]\nname = "exc"\nversion = "0.1.0"\n')
+        self.write("Cargo.lock", b'version = 4\n\n[[package]]\nname = "inc"\nversion = "0.1.0"\n\n[[package]]\nname = "exc"\nversion = "0.1.0"\n')
+        base = cache.source_identity(self.root)
+        # Bumping included member preserves source_identity.
+        self.write("crates/included/Cargo.toml", b'[package]\nname = "inc"\nversion = "0.2.0"\n')
+        self.write("Cargo.lock", b'version = 4\n\n[[package]]\nname = "inc"\nversion = "0.2.0"\n\n[[package]]\nname = "exc"\nversion = "0.1.0"\n')
+        self.assertEqual(cache.source_identity(self.root), base)
+        # Bumping excluded crate MUST invalidate source_identity.
+        self.write("crates/excluded/Cargo.toml", b'[package]\nname = "exc"\nversion = "0.2.0"\n')
+        self.assertNotEqual(cache.source_identity(self.root), base)
 
     def test_real_repo_workspace_version_bump_preserves_source_identity(self):
         # Verify on the real workspace's Cargo.toml + Cargo.lock that a version bump

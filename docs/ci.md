@@ -517,23 +517,19 @@ its own thread pool: in warm main run
 [36164627195](https://github.com/FernandoX7/GitTurtle/actions/runs/36164627195)
 libtest reported 146 s of summed test execution on macOS against 59 s on Linux. The local gate already ran
 [cargo-nextest](https://nexte.st/) with `-P ci`, so CI and local results could
-differ. The tests step now runs `cargo nextest run --locked --workspace -P ci
---no-fail-fast --timings`, and since the [shards](#test-shards) also
-`--partition slice:<shard>/2`. nextest builds the same unit, integration and example
-targets as `cargo test` (passing `--locked` and `--timings` through to Cargo), then
+differ. The tests step now runs `cargo nextest run --locked --workspace --lib --tests -P ci
+--no-fail-fast --timings --partition "hash:$SHARD/$SHARDS"`. Passing `--lib --tests`
+builds the workspace's unit and integration test targets (skipping unused example
+targets and the 0-test `gitturtle` binary harness, which sets `test = false` while
+still building the executable for Linux integration tests), then
 runs each test in its own process across the runner's CPUs. It cannot run
 doctests, so a separate `Locked workspace doctests` step runs `cargo test --locked
---workspace --timings -- "(line "` and records its own `doctests` measurement.
-The step keeps Cargo's default target selection so that it reuses every library
-the nextest step built. `cargo test --doc` selects library targets only; on Linux
-the app's bin-only dependencies then leave the unit graph, Cargo no longer shares
-`quote`, `syn` and the proc-macro crates between host and target, and it rebuilt
-about 30 of them with build-override debug information: the first hosted sample,
-PR run [36300227546](https://github.com/FernandoX7/GitTurtle/actions/runs/36300227546),
-spent 107 s compiling for 0 doctests. The filter matches every doctest, whose
-libtest name is `<file> - <item> (line <n>)`, and no unit or integration test,
-whose name is a Rust path; each test binary starts once and reports every test
-filtered out. Every Cargo command after the first would still recompile the app:
+--workspace --doc --timings` in shard 1 and records its own `doctests` measurement
+without rebuilding shared dependencies. (Historically, before `crates/app` scoped its
+self-dev-dependency and `cargo test --doc` shared the workspace unit graph, CI used
+`cargo test --locked --workspace --timings -- "(line "` as a workaround after PR run
+[36300227546](https://github.com/FernandoX7/GitTurtle/actions/runs/36300227546)
+spent 107 s rebuilding proc-macros.) Every Cargo command after the first would still recompile the app:
 [`crates/app/build.rs`](../crates/app/build.rs) watches `.git/packed-refs`, a
 shallow checkout has none, and Cargo reruns a build script whose watched file is
 missing. The second sample, PR run
@@ -685,12 +681,13 @@ Reproduce the CI test phase locally with the same isolation as the job:
 
 ```sh
 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
-  cargo nextest run --locked --workspace -P ci --no-fail-fast
-GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null cargo test --locked --workspace -- "(line "
+  cargo nextest run --locked --workspace --lib --tests -P ci --no-fail-fast
+GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null cargo test --locked --workspace --doc
 ```
 
 These run every test in one go. One [shard](#test-shards)'s share is the first
-command with `--partition slice:1/2` or `--partition slice:2/2` added.
+command with `--partition hash:1/2` or `--partition hash:2/2` (or `hash:1/3`..`hash:3/3`
+on macOS) added.
 
 To check that two runs executed the same tests, download each Rust test job's
 log (`gh api repos/FernandoX7/GitTurtle/actions/jobs/<job-id>/logs`) and compare them,
@@ -767,11 +764,12 @@ different. The dated
 [nextest record](benchmarks/2026-09-27-ci-nextest-tests.md) holds the hosted
 before/after durations and the test-list comparison.
 
-The Clippy matrix has two fixed OS entries and `max-parallel: 2`. The test matrix has
-those two platforms in [two shards](#test-shards) each and `max-parallel: 4`, the Arch
-Linux matrix its two shards and `max-parallel: 2`, and the release
-matrix three legs (macOS 26, Ubuntu 24.04 and Ubuntu 24.04 on ARM) and `max-parallel: 3`.
-All use `fail-fast: false`.
+The Clippy matrix has two fixed OS entries and `max-parallel: 2`. The test matrix
+(`rust-debug`) runs 3 macOS 15 shards and 2 Ubuntu 24.04 shards with `max-parallel: 5`,
+the Arch Linux matrix (`rust-arch`) runs 2 shards with `max-parallel: 2`, and release
+compilation is split across `rust-release-linux` (Ubuntu 24.04 and Ubuntu 24.04 ARM,
+`max-parallel: 2`) and `rust-release-macos` (macOS 26) so `package-transfer` never
+waits for macOS. All use `fail-fast: false`.
 The test jobs, the [Arch Linux job](#arch-linux-container-job) among them, are
 bounded at 60 minutes a shard, and the Clippy and release jobs at 45. A test job's limit
 only backs up a hung step, since the profile above terminates any test after
@@ -833,16 +831,14 @@ the unsharded jobs and a simulation from them. The hosted figures of the shards
 are recorded after their first runs.
 
 **The partition.** Every shard runs the same step, `cargo nextest run --locked
---workspace -P ci --no-fail-fast --timings --partition "slice:$SHARD/$SHARDS"`,
-with its number and the total from the job's matrix (`shard: [1, 2]` and
-`shards: [2]`, the one place the total is written). Nothing else about selection
-changed: no filter, no package or target selection, the same profile, no
-retries. nextest's [partitioning page](https://nexte.st/docs/ci-features/partitioning/)
-describes `slice:` (added in 0.9.127; the pin is 0.9.152): "nextest lists all
-tests across all specified binaries, then assigns tests to each bucket in a
-round-robin fashion", and "Sliced partitioning applies after all other test
-filters." Both shards of a platform build the same commit with the same command,
-so they list the same tests and each test falls in exactly one of them.
+--workspace --lib --tests -P ci --no-fail-fast --timings --partition "hash:$SHARD/$SHARDS"`,
+with its number and total from the job's matrix (`changes.py`'s `DEBUG_MATRIX_FULL`
+with 3 macOS shards + 2 Ubuntu shards, and `ARCH_MATRIX_FULL` with 2 Arch shards).
+Hash partitioning spreads tests evenly across buckets by test name so every shard
+builds the same unit and integration test targets and each test falls in exactly one
+bucket. On weekly `schedule` cache-seed runs, `DEBUG_MATRIX_SEED` and `ARCH_MATRIX_SEED`
+run only shard 1 per platform and short-circuit post-setup build/test steps on exact
+cache hits.
 
 **What a shard builds and what only shard 1 runs.** The partition chooses among
 the built tests at run time. The same page says "By default, each job has to do
@@ -910,10 +906,10 @@ rolling release that picks up new compilers, glibc and native libraries before
 Ubuntu does. The job (`rust-arch`) runs on `ubuntu-24.04` inside the official
 `archlinux:base-devel` image whenever the classification requests the product lane,
 and the final gate requires it like the other Rust jobs. It runs the Ubuntu and
-macOS test jobs' commands unchanged, in the same [two shards](#test-shards): the
+macOS test jobs' commands unchanged, in its [two shards](#test-shards): the
 [pinned cargo-nextest](#test-execution-with-nextest) with
-`cargo nextest run --locked --workspace -P ci --no-fail-fast --timings --partition slice:<shard>/2`, then
-in shard 1 `cargo test --locked --workspace --timings -- "(line "`, after the same
+`cargo nextest run --locked --workspace --lib --tests -P ci --no-fail-fast --timings --partition "hash:$SHARD/$SHARDS"`, then
+in shard 1 `cargo test --locked --workspace --doc --timings`, after the same
 `git pack-refs --all --no-prune`. Each shard is its own container and upgrades and
 installs its own packages. Clippy, release compilation and packaging stay on
 the Ubuntu and macOS jobs, and no display or desktop session is involved.
@@ -2100,17 +2096,21 @@ after the action's install step (package, architecture, version, status,
 Pre-Depends, Depends and Provides of every package; nothing queries dpkg a second
 time) and hashes these parts.
 
-- *Packages.* `name:arch=version` of every installed package in the dependency
-  closure of the eleven packages a build compiles with, probes or links
-  (`UBUNTU_BUILD_PACKAGES`: `build-essential clang pkg-config
-  libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev libssl-dev
-  libzstd-dev libvulkan-dev libdav1d-dev`), and nothing else from the inventory.
+- *Packages.* `name:arch=version` of the direct ABI-relevant compiler, linker, C runtime,
+  and linked `-dev` packages (`UBUNTU_KEYED_PACKAGES`: the eleven `UBUNTU_BUILD_PACKAGES`
+  roots — `build-essential clang pkg-config libfontconfig-dev libwayland-dev
+  libxkbcommon-x11-dev libx11-xcb-dev libssl-dev libzstd-dev libvulkan-dev
+  libdav1d-dev` — plus `binutils gcc g++ make pkgconf libc6 libc6-dev linux-libc-dev
+  libfreetype-dev libx11-dev libxcb1-dev libxcb-xkb-dev libxkbcommon-dev`) together with
+  each package's exact-version (`=`) direct runtime dependencies (`direct` mode: 49
+  packages on the Ubuntu 24.04 ARM64 snapshot, avoiding recursive closures that pulled in
+  unrelated runtime packages such as `python3.12`, `libicu74`, `libsqlite3-0`, and
+  `libexpat1` and split caches across rolling x64/ARM64 runner images).
   apt's `cmake` is not one of them and the action does not install it (*No CMake
   from apt*, below).
-  The closure follows Pre-Depends and Depends, not Recommends or Suggests (the
-  action installs with `--no-install-recommends`). A name resolves on every
-  architecture and through every package that Provides it, and every alternative
-  that resolves is followed, so the result is a superset of what apt needed. Only
+  Direct dependencies of every keyed package are still validated against dpkg grammar
+  and verified to have an installed (`ii `) provider; lockstep (`=`) dependencies must
+  be installed (`ii `) on every matching architecture/provider. Only
   a package in dpkg state `ii ` counts as installed. The action's seven other
   packages (`UBUNTU_TOOL_PACKAGES`: `git openssh-client ca-certificates python3
   python3-pil desktop-file-utils xdg-utils`) are run by the checkout, the tests or
@@ -2275,8 +2275,8 @@ half installed, or removed with its configuration left), a dpkg package named
 that resolves. The
 fallback hashes every line's package,
 architecture, version and status, and the step prints a `::warning::` that names
-the first cause. The digest's input starts with the mode (`closure` or
-`inventory`), so a fallback key can never equal a closure key. Failing there
+the first cause. The digest's input starts with the mode (`direct` or
+`inventory`), so a fallback key can never equal a direct key. Failing there
 would let an optional cache block a release, and skipping would be a stale key;
 the fallback is one entry per image again, slower and never stale.
 

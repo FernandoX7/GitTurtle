@@ -14,7 +14,7 @@ and a number of ignored results, and two sides are equal only when every key's
 numbers are.
 
 Each side of `compare` takes one job's log or several taken together: the shards
-of one partitioned run (`cargo nextest run --partition slice:m/n`) on one
+of one partitioned run (`cargo nextest run --partition hash:m/n` or `slice:m/n`) on one
 platform, one attempt each. A shard's log lists every test, the other shards'
 as `SKIP`, so the shards' executed counts add and a key's ignored count is what
 the shards list less what they executed.
