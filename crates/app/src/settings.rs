@@ -14,10 +14,6 @@ pub(crate) use gitturtle_settings_ui::settings::SettingsPage;
 pub(crate) use gitturtle_settings_ui::settings::{
     PageKey, SettingsHost, SettingsRenderSnapshot, SettingsUi, ThemeCardStore, UpdatesSnapshot,
 };
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) use gitturtle_settings_ui::settings_widgets::OMARCHY_CHOICE_WAIT;
-#[cfg(target_os = "linux")]
-pub(crate) use gitturtle_settings_ui::settings_widgets::OmarchyChoice;
 #[cfg(test)]
 pub(crate) use gitturtle_settings_ui::settings_widgets::{
     CardPart, FOLLOW_SYSTEM, page_shows, shown, switch_built, switch_row,
@@ -26,6 +22,8 @@ pub(crate) use gitturtle_settings_ui::settings_widgets::{
     CardSlots, DisplaySetting, ListScales, PageStep, ThemeCardBody, ThemePreviewBody,
     rescale_list_scroll,
 };
+#[cfg(target_os = "linux")]
+pub(crate) use gitturtle_settings_ui::settings_widgets::{OMARCHY_CHOICE_WAIT, OmarchyChoice};
 
 /// Baselines distinguish a saved value moving externally from an unfinished edit.
 pub(super) type DraftState = gitturtle_settings_ui::settings_widgets::DraftState<

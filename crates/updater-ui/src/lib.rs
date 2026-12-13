@@ -2792,9 +2792,9 @@ fn spawn_worker_event_task(
 fn handle_worker_event(event: worker::WorkerEvent, cx: &mut App) {
     let mut record_timestamp: Option<(Option<PathBuf>, i64)> = None;
     let mut restart_install_update: Option<AvailableUpdate> = None;
-    #[cfg(any(test, target_os = "linux"))]
+    #[cfg(any(test, all(target_os = "linux", not(feature = "test-support"))))]
     let mut should_prune_home: Option<PathBuf> = None;
-    #[cfg(any(test, target_os = "linux"))]
+    #[cfg(any(test, all(target_os = "linux", not(feature = "test-support"))))]
     let mut should_schedule = false;
     let mut changed = false;
 
@@ -2850,7 +2850,7 @@ fn handle_worker_event(event: worker::WorkerEvent, cx: &mut App) {
                     changed = true;
                 }
             }
-            #[cfg(any(test, target_os = "linux"))]
+            #[cfg(any(test, all(target_os = "linux", not(feature = "test-support"))))]
             worker::WorkerEvent::OriginResolved { origin } => {
                 #[cfg(all(target_os = "linux", not(any(test, feature = "test-support"))))]
                 let transport: Option<Arc<dyn gitturtle_updater::HttpTransport>> =
@@ -3017,12 +3017,12 @@ fn handle_worker_event(event: worker::WorkerEvent, cx: &mut App) {
         }
     }
 
-    #[cfg(any(test, target_os = "linux"))]
+    #[cfg(any(test, all(target_os = "linux", not(feature = "test-support"))))]
     if let Some(home) = should_prune_home {
         spawn_backup_prune(home);
     }
 
-    #[cfg(any(test, target_os = "linux"))]
+    #[cfg(any(test, all(target_os = "linux", not(feature = "test-support"))))]
     if should_schedule {
         AppUpdater::reschedule_periodic_check(true, cx);
     }

@@ -29,9 +29,9 @@
 //! reaches the window-wide notice.
 
 use anyhow::Result;
-#[cfg(any(any(test, feature = "test-support"), feature = "test-support"))]
+#[cfg(any(test, feature = "test-support"))]
 pub use gitturtle_ui::DRAWN_CONTROLS;
-#[cfg(all(any(test, feature = "test-support"), target_os = "linux"))]
+#[cfg(all(test, target_os = "linux"))]
 use gitturtle_ui::DrawnControl;
 use gitturtle_ui::a11y::LiveRegion as _;
 use gitturtle_ui::appearance::{self, palette};

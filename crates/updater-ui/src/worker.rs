@@ -54,7 +54,7 @@ pub(super) enum WorkerEvent {
         #[cfg(test)]
         build: u64,
     },
-    #[cfg(any(test, target_os = "linux"))]
+    #[cfg(any(test, all(target_os = "linux", not(feature = "test-support"))))]
     OriginResolved {
         origin: InstallOrigin,
     },
@@ -144,7 +144,7 @@ impl WorkerBackend {
         }
     }
 
-    #[cfg(any(test, target_os = "linux"))]
+    #[cfg(any(test, all(target_os = "linux", not(feature = "test-support"))))]
     pub(super) fn set_origin_and_transport(
         &mut self,
         origin: InstallOrigin,

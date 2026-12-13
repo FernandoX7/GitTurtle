@@ -2488,9 +2488,9 @@ pub mod test_support {
     ))]
     pub mod linux {
         use super::*;
-        use super::*;
         use gitturtle_helper::pdf_helper::{Client, DEADLINE, HelperCommand, Slots};
         use gitturtle_preview::pdf_helper::PROTOCOL_VERSION;
+        use gitturtle_ui::appearance::ThemeChoiceExt as _;
         use std::{
             path::Path,
             time::{Duration, Instant},
@@ -2894,10 +2894,6 @@ pub mod tests {
 
     /// Pages through GitTurtle's PDF helper on Linux, with shell fakes as the
     /// helper: each writes its pid to a file first, then plays its part.
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
     #[cfg(all(
         target_os = "linux",
         any(target_arch = "x86_64", target_arch = "aarch64")

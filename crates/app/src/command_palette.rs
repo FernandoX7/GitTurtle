@@ -1,15 +1,19 @@
 //! Host wiring for the command palette extracted into `gitturtle_settings_ui::command_palette`.
 
 use crate::*;
+#[cfg(any(test, target_os = "linux"))]
+pub(super) use gitturtle_settings_ui::command_palette::COMMANDS;
 pub(super) use gitturtle_settings_ui::command_palette::CommandId;
+#[cfg(target_os = "linux")]
+pub(super) use gitturtle_settings_ui::command_palette::CommandSpec;
 use gitturtle_settings_ui::command_palette::{
     Availability, CommandPaletteHost, FileScope, Palette as PaletteView, PaletteContext,
     PaletteObserver,
 };
 #[cfg(test)]
 pub(super) use gitturtle_settings_ui::command_palette::{
-    COMMANDS, OPENED_PALETTE, ROW_CARRIES_CONTEXT, first_available, help_keys, matches,
-    row_description, row_name,
+    OPENED_PALETTE, ROW_CARRIES_CONTEXT, first_available, help_keys, matches, row_description,
+    row_name,
 };
 
 #[derive(Clone)]
