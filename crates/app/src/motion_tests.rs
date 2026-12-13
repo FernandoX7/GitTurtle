@@ -4,6 +4,68 @@ use crate::views::tests::{draw, fixture_git, history_script, history_window_from
 // `gpui::test` expansion would otherwise reach for.
 use core::prelude::v1::test;
 
+fn settle_frame(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+        window.draw(cx).clear(cx);
+    });
+    cx.executor().run_until_parked();
+}
+
+async fn open_history_window_populated<'a>(
+    cx: &'a mut TestAppContext,
+    staged: &[(&str, &[u8])],
+    unstaged: &[(&str, &[u8])],
+    window_size: Size<Pixels>,
+) -> (
+    tempfile::TempDir,
+    Entity<GitTurtle>,
+    &'a mut VisualTestContext,
+) {
+    use gpui_kit::component::Root;
+    cx.executor().allow_parking();
+    crate::views::tests::init_app(cx);
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("narrow");
+    crate::test_support::git_fixture::import_fast_import_repo(
+        &root,
+        history_script(40, 3).as_bytes(),
+    )
+    .unwrap();
+    crate::test_support::git_fixture::populate_working_tree(&root, staged, unstaged).unwrap();
+    let captured: Rc<RefCell<Option<Entity<GitTurtle>>>> = Default::default();
+    let observed = captured.clone();
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        let app = cx.new(|cx| {
+            GitTurtle::new(
+                Some(root),
+                Preferences::default(),
+                repository_tabs::Session::default(),
+                activity::State::default(),
+                recovery_drafts::State::default(),
+                window,
+                cx,
+            )
+        });
+        *captured.borrow_mut() = Some(app.clone());
+        Root::new(app, window, cx)
+    });
+    let app = observed.borrow_mut().take().unwrap();
+    cx.simulate_resize(window_size);
+    crate::views::tests::settle(&app, cx).await;
+    app.read_with(cx, |app, _| app.file_paths.drain());
+    crate::views::tests::land_recent_saves_for_test(&app, cx);
+    assert_eq!(
+        app.read_with(cx, |app, _| app
+            .profile
+            .as_ref()
+            .map(|profile| (profile.name.clone(), profile.email.clone()))),
+        Some(("Fixture".to_owned(), "fixture@example.invalid".to_owned())),
+        "the app reads the fixture's own identity, never the caller's"
+    );
+    (fixture, app, cx)
+}
+
 /// A 1480 × 980 window in Working Changes on a fixture with alpha.txt and
 /// beta.txt staged and notes.txt edited, so its rows are Staged 2, alpha,
 /// beta, Unstaged 1 and notes, under reduced motion where `reduce`.
@@ -11,15 +73,14 @@ async fn working(
     cx: &mut TestAppContext,
     reduce: bool,
 ) -> (tempfile::TempDir, Entity<GitTurtle>, &mut VisualTestContext) {
-    let (fixture, app, cx) = history_window_from(cx, history_script(40, 3)).await;
+    let (fixture, app, cx) = open_history_window_populated(
+        cx,
+        &[("alpha.txt", b"alpha\n"), ("beta.txt", b"beta\n")],
+        &[("notes.txt", b"edited\n")],
+        size(px(1480.), px(980.)),
+    )
+    .await;
     cx.update(|_, cx| cx.set_reduce_motion(reduce));
-    let root = fixture.path().join("narrow");
-    fixture_git(&root, &["reset", "--hard", "--quiet"]);
-    std::fs::write(root.join("alpha.txt"), "alpha\n").unwrap();
-    std::fs::write(root.join("beta.txt"), "beta\n").unwrap();
-    fixture_git(&root, &["add", "alpha.txt", "beta.txt"]);
-    std::fs::write(root.join("notes.txt"), "edited\n").unwrap();
-    cx.simulate_resize(size(px(1480.), px(980.)));
     cx.update(|window, cx| app.update(cx, |app, cx| app.show_working(window, cx)));
     rows_arrived(&app, cx).await;
     draw(cx);
@@ -239,7 +300,7 @@ async fn tab_during_a_flight_never_focuses_inside_the_travelling_row(cx: &mut Te
     let mut failures = Vec::new();
     for step in 1..=16 {
         cx.simulate_keystrokes("tab");
-        draw(cx);
+        settle_frame(cx);
         assert_eq!(
             flying(&app, cx),
             Some(3),
@@ -435,12 +496,23 @@ async fn press_writes(
     pointer: Point<Pixels>,
     count: usize,
 ) -> bool {
-    draw(cx);
+    settle_frame(cx);
     let held = app.read_with(cx, |app, _| app.operations.hold());
     counted_click(cx, pointer, count);
-    let started = app.read_with(cx, |app, _| app.operation_busy.is_some());
+    let (started, idle) = app.read_with(cx, |app, _| {
+        (
+            app.operation_busy.is_some(),
+            app.operation_busy.is_none()
+                && app.operation_task.is_none()
+                && matches!(app.working_travel, RowTravel::Idle),
+        )
+    });
     drop(held);
-    press_lands(app, cx).await;
+    if !started && idle {
+        cx.executor().run_until_parked();
+    } else {
+        press_lands(app, cx).await;
+    }
     started
 }
 
@@ -931,7 +1003,7 @@ async fn arrived_under_a_still_pointer(
 /// Whether the write control drawn under `pointer`, which is `selector`,
 /// is lit: it draws a fill in the frame drawn now, as its hover does.
 fn lit_under(cx: &mut VisualTestContext, pointer: Point<Pixels>, selector: &str, at: &str) -> bool {
-    draw(cx);
+    settle_frame(cx);
     let (under, control) = control_under(cx, pointer);
     assert_eq!(under, selector, "{at}: the control under {pointer:?}");
     !crate::appearance::painted_button(cx, control).0.is_empty()
@@ -990,13 +1062,13 @@ async fn press_away_writes(
     count: usize,
 ) -> bool {
     let away = rest + point(px(x), px(y));
-    draw(cx);
+    settle_frame(cx);
     let held = app.read_with(cx, |app, _| app.operations.hold());
     match way {
         Way::PressAlone => counted_click(cx, away, count),
         Way::MoveThenPress => {
             cx.simulate_mouse_move(away, None, Modifiers::default());
-            draw(cx);
+            settle_frame(cx);
             counted_click(cx, away, count);
         }
         Way::DownAtRestUpAway | Way::DraggedThere => {
@@ -1014,9 +1086,22 @@ async fn press_away_writes(
             counted_button(cx, away, false, count);
         }
     }
-    let started = app.read_with(cx, |app, _| app.operation_busy.is_some());
+    let (started, idle) = app.read_with(cx, |app, _| {
+        (
+            app.operation_busy.is_some(),
+            app.operation_busy.is_none() && app.operation_task.is_none(),
+        )
+    });
     drop(held);
-    press_lands(app, cx).await;
+    if !started && idle {
+        cx.executor().run_until_parked();
+        assert!(
+            app.read_with(cx, |app, _| matches!(app.working_travel, RowTravel::Idle)),
+            "no row flight started when no write started"
+        );
+    } else {
+        press_lands(app, cx).await;
+    }
     started
 }
 
@@ -1043,6 +1128,9 @@ async fn a_second_click_within_five_pixels_of_the_first_writes_nothing(cx: &mut 
         ] {
             let (fixture, app, cx, pointer, selector) =
                 arrived_under_a_still_pointer(cx, arrived, scale).await;
+            let root = fixture.path().join("narrow");
+            let index_snapshot =
+                crate::test_support::git_fixture::read_index_entries(&root).unwrap();
             let staged = staged_files(&fixture);
             for (x, y, way, count) in [
                 (0.25, 0., Way::PressAlone, 1),
@@ -1067,10 +1155,12 @@ async fn a_second_click_within_five_pixels_of_the_first_writes_nothing(cx: &mut 
                 let away = pointer + point(px(x), px(y));
                 assert_eq!(control_under(cx, away).0, selector, "{at}");
                 let wrote = press_away_writes(&app, cx, pointer, (x, y), way, count).await;
+                let index_now =
+                    crate::test_support::git_fixture::read_index_entries(&root).unwrap();
                 assert_eq!(
-                    (wrote, staged_files(&fixture)),
-                    (false, staged.clone()),
-                    "{at}: whether the click started a write, and the files staged after it"
+                    (wrote, index_now),
+                    (false, index_snapshot.clone()),
+                    "{at}: whether the click started a write, and the index after it"
                 );
                 assert!(
                     !lit_under(cx, away, selector, &at),
@@ -1247,13 +1337,13 @@ async fn a_pointer_that_drifts_before_the_rows_land_has_not_moved(cx: &mut TestA
             let held = app.read_with(cx, |app, _| app.operations.hold());
             counted_click(cx, pointer, 1);
             cx.simulate_mouse_move(away, None, Modifiers::default());
-            draw(cx);
+            settle_frame(cx);
             drop(held);
         } else {
             let (pointer, rows) = delta_staged_with_its_rows_held(&app, cx).await;
             away = pointer + point(px(x), px(y));
             cx.simulate_mouse_move(away, None, Modifiers::default());
-            draw(cx);
+            settle_frame(cx);
             drop(rows);
         }
         presses_land(&app, cx).await;
@@ -1796,7 +1886,7 @@ async fn a_working_control_takes_a_press_exactly_when_it_is_lit_for(
             for (x, y) in places {
                 pointer = rest + point(px(*x), px(*y));
                 cx.simulate_mouse_move(pointer, None, Modifiers::default());
-                draw(cx);
+                settle_frame(cx);
             }
             pointer
         };
@@ -1842,18 +1932,20 @@ async fn a_working_control_takes_a_press_exactly_when_it_is_lit_for(
                 }
             }
         };
-        draw(cx);
+        settle_frame(cx);
         let (selector, control) = control_under(cx, pointer);
         let lit = !crate::appearance::painted_button(cx, control).0.is_empty();
-        let staged = staged_files(&fixture);
+        let root = fixture.path().join("narrow");
+        let index_snapshot = crate::test_support::git_fixture::read_index_entries(&root).unwrap();
         let pressed = press_writes(&app, cx, pointer, count).await;
         assert_eq!(lit, lights, "{at}: whether {selector} is lit");
         assert_eq!(
             pressed, lit,
             "{at}: {selector} takes a press exactly when it is lit"
         );
+        let index_now = crate::test_support::git_fixture::read_index_entries(&root).unwrap();
         assert_eq!(
-            staged_files(&fixture) != staged,
+            index_now != index_snapshot,
             pressed,
             "{at}: the index changes exactly when the press is taken"
         );
@@ -2169,17 +2261,28 @@ async fn long_list(
     staged: usize,
     unstaged: usize,
 ) -> (tempfile::TempDir, Entity<GitTurtle>, &mut VisualTestContext) {
-    let (fixture, app, cx) = history_window_from(cx, history_script(40, 3)).await;
-    let root = fixture.path().join("narrow");
-    fixture_git(&root, &["reset", "--hard", "--quiet"]);
-    for file in 0..staged + unstaged {
-        let name = format!("f{file:02}.txt");
-        std::fs::write(root.join(&name), format!("{name}\n")).unwrap();
-        if file < staged {
-            fixture_git(&root, &["add", &name]);
-        }
-    }
-    cx.simulate_resize(size(px(1480.), px(1400.)));
+    let files: Vec<(String, Vec<u8>)> = (0..staged + unstaged)
+        .map(|file| {
+            let name = format!("f{file:02}.txt");
+            let bytes = format!("{name}\n").into_bytes();
+            (name, bytes)
+        })
+        .collect();
+    let staged_entries: Vec<(&str, &[u8])> = files[..staged]
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+        .collect();
+    let unstaged_entries: Vec<(&str, &[u8])> = files[staged..]
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+        .collect();
+    let (fixture, app, cx) = open_history_window_populated(
+        cx,
+        &staged_entries,
+        &unstaged_entries,
+        size(px(1480.), px(1400.)),
+    )
+    .await;
     cx.update(|window, cx| app.update(cx, |app, cx| app.show_working(window, cx)));
     rows_arrived(&app, cx).await;
     draw(cx);
@@ -3088,17 +3191,23 @@ async fn a_travelling_row_passes_beneath_the_section_headings(cx: &mut TestAppCo
 /// its bottom edge, a08 goes back from beneath it into Staged.
 #[gpui::test]
 async fn a_heading_the_lists_edge_cuts_stays_on_top(cx: &mut TestAppContext) {
-    let (fixture, app, cx) = history_window_from(cx, history_script(40, 3)).await;
-    let root = fixture.path().join("narrow");
-    fixture_git(&root, &["reset", "--hard", "--quiet"]);
-    for index in 1..=8 {
-        for group in ["a", "b"] {
-            std::fs::write(root.join(format!("{group}{index:02}.txt")), "file\n").unwrap();
-        }
-    }
-    for index in 1..=8 {
-        fixture_git(&root, &["add", &format!("a{index:02}.txt")]);
-    }
+    let staged_names: Vec<String> = (1..=8).map(|index| format!("a{index:02}.txt")).collect();
+    let unstaged_names: Vec<String> = (1..=8).map(|index| format!("b{index:02}.txt")).collect();
+    let staged_entries: Vec<(&str, &[u8])> = staged_names
+        .iter()
+        .map(|name| (name.as_str(), b"file\n".as_slice()))
+        .collect();
+    let unstaged_entries: Vec<(&str, &[u8])> = unstaged_names
+        .iter()
+        .map(|name| (name.as_str(), b"file\n".as_slice()))
+        .collect();
+    let (_fixture, app, cx) = open_history_window_populated(
+        cx,
+        &staged_entries,
+        &unstaged_entries,
+        size(px(1480.), px(980.)),
+    )
+    .await;
     cx.update(|window, cx| app.update(cx, |app, cx| app.show_working(window, cx)));
     rows_arrived(&app, cx).await;
     // [Staged 8, a01…a08, Unstaged 8, b01…b08]
@@ -3435,14 +3544,18 @@ fn settled_under(
 async fn six_files(
     cx: &mut TestAppContext,
 ) -> (tempfile::TempDir, Entity<GitTurtle>, &mut VisualTestContext) {
-    let (fixture, app, cx) = history_window_from(cx, history_script(40, 3)).await;
-    let root = fixture.path().join("narrow");
-    fixture_git(&root, &["reset", "--hard", "--quiet"]);
-    for name in ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"] {
-        std::fs::write(root.join(format!("{name}.txt")), format!("{name}\n")).unwrap();
-    }
-    fixture_git(&root, &["add", "alpha.txt", "beta.txt"]);
-    cx.simulate_resize(size(px(1480.), px(980.)));
+    let (fixture, app, cx) = open_history_window_populated(
+        cx,
+        &[("alpha.txt", b"alpha\n"), ("beta.txt", b"beta\n")],
+        &[
+            ("gamma.txt", b"gamma\n"),
+            ("delta.txt", b"delta\n"),
+            ("epsilon.txt", b"epsilon\n"),
+            ("zeta.txt", b"zeta\n"),
+        ],
+        size(px(1480.), px(980.)),
+    )
+    .await;
     cx.update(|window, cx| app.update(cx, |app, cx| app.show_working(window, cx)));
     rows_arrived(&app, cx).await;
     draw(cx);
@@ -10969,14 +11082,14 @@ async fn a_keyboard_menu_waiting_for_filtered_rows_follows_a_newer_status(cx: &m
 async fn clean_history_for_menus(
     cx: &mut TestAppContext,
 ) -> (tempfile::TempDir, Entity<GitTurtle>, &mut VisualTestContext) {
-    let (fixture, app, cx) = history_window_from(cx, history_script(40, 3)).await;
-    cx.simulate_resize(size(px(1480.), px(980.)));
-    cx.update(|_, cx| {
+    let (fixture, app, cx) =
+        open_history_window_populated(cx, &[], &[], size(px(1480.), px(980.))).await;
+    cx.update(|window, cx| {
         crate::shortcuts::bind_keys(cx);
         crate::native_accessibility::bind_keys(cx);
+        app.update(cx, |app, cx| app.select_commit(0, window, cx));
     });
-    let repository = app.read_with(cx, |app, _| app.path.clone().expect("a repository"));
-    fixture_git(&repository, &["reset", "-q", "--hard"]);
+    crate::views::tests::settle(&app, cx).await;
     refreshed(&app, cx).await;
     (fixture, app, cx)
 }

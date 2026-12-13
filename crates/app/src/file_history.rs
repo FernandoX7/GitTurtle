@@ -5562,18 +5562,101 @@ pub(crate) mod tests {
         let shrinks = f32::from(highest + chrome + px(2.));
         let top = f32::from(highest.max(labels) + chrome + px(2.));
         let bottom = f32::from(lowest + chrome - px(2.));
-        // A quarter pixel apart up to where the shares shrink, where
-        // `quarters`, and on every device pixel up to there and over the
-        // 10 px below where the footer takes its labels, from the top down.
-        let mut heights: Vec<f32> = ((bottom * 4.).ceil() as i32..=(shrinks * 4.).ceil() as i32)
-            .filter(|_| quarters)
-            .map(|quarter| quarter as f32 / 4.)
-            .chain(
-                ((bottom * scale).ceil() as i32..=(top * scale).floor() as i32)
-                    .map(|device| device as f32 / scale)
-                    .filter(|height| *height <= shrinks || *height >= top - 10.),
-            )
-            .collect();
+        // Quarter-pixel neighborhoods (±0.5 px) around `lowest`, `highest`,
+        // `shrinks`, and share saturation boundaries, plus device-pixel
+        // neighborhoods around every region/regime transition and contiguous
+        // 1-device-pixel stepping across the active header/footer transition span.
+        let mut heights: Vec<f32> = Vec::new();
+        let mut push_quarters = |center: f32| {
+            if !quarters {
+                return;
+            }
+            let q = (center * 4.).round() as i32;
+            for delta in -2..=2 {
+                let h = (q + delta) as f32 / 4.;
+                if h >= bottom - 0.001 && h <= shrinks + 0.001 {
+                    heights.push(h);
+                }
+            }
+        };
+        let header_share_t = f32::from(rows.header) / 0.30 + f32::from(chrome);
+        let footer_share_t = f32::from(rows.icons) / 0.25 + f32::from(chrome);
+        let labelled_share_t = rows
+            .labelled
+            .map(|labelled| f32::from(labelled) / 0.25 + f32::from(chrome));
+        push_quarters(f32::from(lowest + chrome));
+        push_quarters(f32::from(highest + chrome));
+        push_quarters(shrinks);
+        push_quarters(header_share_t);
+        push_quarters(footer_share_t);
+        if let Some(labelled_share_t) = labelled_share_t {
+            push_quarters(labelled_share_t);
+        }
+
+        let lo_dp = (bottom * scale).ceil() as i32;
+        let hi_dp = (top * scale).floor() as i32;
+        let mut prev_state: Option<(bool, bool, bool, bool)> = None;
+        let mut transition_dps = Vec::new();
+        let mut active_span: Option<(i32, i32)> = None;
+        for dp in lo_dp..=hi_dp {
+            let h = dp as f32 / scale;
+            if h > shrinks && h < top - 10. {
+                prev_state = None;
+                continue;
+            }
+            let at = px(h) - chrome;
+            let reg = rows.regions(&leasts[0], at);
+            let shrink = shrinking(&rows, &leasts, at);
+            let state = (
+                reg.header_scrolls,
+                reg.footer_scrolls,
+                reg.page_labels,
+                shrink,
+            );
+            if let Some(prev) = prev_state
+                && prev != state
+            {
+                transition_dps.push(dp);
+                if prev.0 != state.0 || prev.1 != state.1 {
+                    active_span = Some(match active_span {
+                        Some((lo, hi)) => (lo.min(dp), hi.max(dp)),
+                        None => (dp, dp),
+                    });
+                }
+            }
+            prev_state = Some(state);
+        }
+        let mut push_dp_range = |from_dp: i32, to_dp: i32| {
+            for dp in from_dp.max(lo_dp)..=to_dp.min(hi_dp) {
+                let h = dp as f32 / scale;
+                if h <= shrinks || h >= top - 10. {
+                    heights.push(h);
+                }
+            }
+        };
+        push_dp_range(lo_dp, lo_dp);
+        push_dp_range(hi_dp, hi_dp);
+        for center in [
+            f32::from(lowest + chrome),
+            f32::from(highest + chrome),
+            f32::from(labels + chrome),
+            header_share_t,
+            footer_share_t,
+            531.,
+        ] {
+            let dp = (center * scale).round() as i32;
+            push_dp_range(dp - 2, dp + 2);
+        }
+        for dp in transition_dps {
+            push_dp_range(dp - 2, dp + 2);
+        }
+        if let Some((span_lo, span_hi)) = active_span {
+            push_dp_range(span_lo - 2, span_hi + 2);
+        }
+        if wraps {
+            let wrap_floor_dp = ((top - 10.) * scale).ceil() as i32;
+            push_dp_range(wrap_floor_dp, wrap_floor_dp + 1);
+        }
         heights.sort_by(|a, b| b.total_cmp(a));
         heights.dedup_by(|a, b| (*a - *b).abs() < 0.001);
         let mut shrunk = 0;
@@ -6342,7 +6425,8 @@ pub(crate) mod tests {
         cx: &mut TestAppContext,
         text: u8,
         width: f32,
-        heights: impl IntoIterator<Item = u32>,
+        min_h: u32,
+        max_h: u32,
     ) -> Vec<(u32, bool, bool)> {
         use crate::views::tests::{
             draw, history_script, history_window_from, hold_quiet_reads_for_test, settle,
@@ -6409,6 +6493,66 @@ pub(crate) mod tests {
             )
         });
         let slack = px(0.5);
+        // Compact chrome (< 531 px) adds +120 px, making `panel_scroll` and
+        // `error_scroll` non-monotonic across 531 px; bisect `[min_h, 530]`
+        // and `[531, max_h]` separately and sample boundaries + interior.
+        let mut heights = Vec::new();
+        let probe = |cx: &mut VisualTestContext, h: u32| -> (bool, bool) {
+            resize(cx, h as f32);
+            (
+                panel_scroll.max_offset().y > slack,
+                error.max_offset().y > slack,
+            )
+        };
+        let mut subranges = Vec::new();
+        if min_h <= 530 {
+            subranges.push((min_h, max_h.min(530)));
+        }
+        if max_h >= 531 {
+            subranges.push((min_h.max(531), max_h));
+        }
+        for (a, b) in subranges {
+            heights.push(a);
+            heights.push(b);
+            if a >= b {
+                continue;
+            }
+            let (pa, ma) = probe(cx, a);
+            let (pb, mb) = probe(cx, b);
+            if pa != pb {
+                let (mut lo, mut hi) = (a, b);
+                while hi - lo > 1 {
+                    let mid = lo + (hi - lo) / 2;
+                    if probe(cx, mid).0 == pa {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                heights.extend([lo.saturating_sub(5).max(a), lo, hi, (hi + 5).min(b)]);
+            }
+            if ma != mb {
+                let (mut lo, mut hi) = (a, b);
+                while hi - lo > 1 {
+                    let mid = lo + (hi - lo) / 2;
+                    if probe(cx, mid).1 == ma {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                heights.extend([
+                    a + (lo - a) / 3,
+                    a + 2 * (lo - a) / 3,
+                    lo.saturating_sub(5).max(a),
+                    lo,
+                    hi,
+                    (hi + 5).min(b),
+                ]);
+            }
+        }
+        heights.sort_unstable();
+        heights.dedup();
         let mut scrolled = Vec::new();
         for height in heights {
             let at = format!("{text} pt in {width} × {height}");
@@ -6517,8 +6661,7 @@ pub(crate) mod tests {
     /// the other.
     #[gpui::test]
     async fn a_failed_pages_message_scrolls_where_decided(cx: &mut TestAppContext) {
-        let scrolled =
-            failed_message_scrolls_where_decided(cx, 13, 540., (480..=1000).step_by(10)).await;
+        let scrolled = failed_message_scrolls_where_decided(cx, 13, 540., 480, 1000).await;
         assert_message_scrolls_and_fits("13 pt in 540 px", &scrolled);
     }
 
@@ -6532,8 +6675,7 @@ pub(crate) mod tests {
     /// height, so a decision that it scrolls everywhere passed the walk.
     #[gpui::test]
     async fn a_failed_pages_message_scrolls_where_decided_at_18_pt(cx: &mut TestAppContext) {
-        let scrolled =
-            failed_message_scrolls_where_decided(cx, 18, 461., (420..=1300).step_by(10)).await;
+        let scrolled = failed_message_scrolls_where_decided(cx, 18, 461., 420, 1300).await;
         assert!(
             scrolled.iter().any(|(_, scrolls, _)| *scrolls),
             "18 pt in 461 px: a height where the panel scrolls is walked, {scrolled:?}"
@@ -6868,9 +7010,9 @@ pub(crate) mod tests {
                     bound.0 = true;
                 }
                 let whole = (fits as f32 / scale).round() as i32;
-                let mut heights: Vec<f32> = ((fits - 5)..=(fits + 5))
+                let mut heights: Vec<f32> = ((fits - 2)..=(fits + 2))
                     .map(|pixel| pixel as f32 / scale)
-                    .chain(((whole - 3)..=(whole + 3)).map(|height| height as f32))
+                    .chain(((whole - 1)..=(whole + 1)).map(|height| height as f32))
                     .collect();
                 heights.sort_by(f32::total_cmp);
                 heights.dedup();

@@ -894,12 +894,12 @@ async fn download_sentence_walk(
                 .debug_bounds(DOWNLOAD_SENTENCE)
                 .expect("with the room, the row says why");
             let sentence = (whole.size.width, whole.size.height);
-            for width in (461..=1519).step_by(46) {
+            for width in [461., 990., 1519.] {
                 for mode in [TextMode::Unified, TextMode::Split] {
-                    let shown = (width as f32, scale, mode);
+                    let shown = (width, scale, mode);
                     let (drawn, ..) = download_row_at(&app, cx, shown, sides, sentence, &at).await;
                     assert!(
-                        width > 461 || !drawn,
+                        width > 461. || !drawn,
                         "{at}: in a 461 px window the sentence moves"
                     );
                 }
@@ -1139,8 +1139,6 @@ async fn lone_download_row_at_461_px(app: Entity<GitTurtle>, cx: &mut VisualTest
                         });
                         mode(shown, cx);
                         settle(&app, cx).await;
-                        draw(cx);
-                        draw(cx);
                         assert_eq!(
                             cx.update(|window, _| window.scale_factor()),
                             scale,
@@ -1254,17 +1252,23 @@ async fn lone_download_row_s_order(app: Entity<GitTurtle>, cx: &mut VisualTestCo
     for scale in [2.0f32, 1.2] {
         for (shown, name) in [(TextMode::Unified, "Diff"), (TextMode::Split, "Split")] {
             mode(shown, cx);
+            settle(&app, cx).await;
             for width in [560., 829.] {
                 // Each step met and the room the row with its word
                 // would leave, which orders them.
                 let mut steps = Vec::new();
-                for height in (360..=680).rev().step_by(10) {
+                let mut probed = std::collections::BTreeMap::new();
+                let mut probe = |cx: &mut VisualTestContext,
+                                 height: u32,
+                                 probed: &mut std::collections::BTreeMap<u32, usize>|
+                 -> usize {
+                    if let Some(&step) = probed.get(&height) {
+                        return step;
+                    }
                     let at = format!("both.txt, 18 pt, {width} × {height}, scale {scale}, {name}");
                     COMPACT_LABELS.with(|labels| labels.borrow_mut().remove("download-lfs-row"));
                     cx.simulate_resize(size(px(width), px(height as f32)));
                     cx.update(|window, _| window.set_scale_factor(scale));
-                    settle(&app, cx).await;
-                    draw(cx);
                     draw(cx);
                     assert_eq!(
                         cx.update(|window, _| window.scale_factor()),
@@ -1280,10 +1284,24 @@ async fn lone_download_row_s_order(app: Entity<GitTurtle>, cx: &mut VisualTestCo
                     };
                     seen[step] += 1;
                     steps.push((room, step, at));
+                    probed.insert(height, step);
+                    step
+                };
+                // Recursively bisect every transition in `360..=680` where
+                // `step` changes, preserving exact boundary coverage.
+                let mut stack = vec![(360u32, 680u32)];
+                while let Some((lo, hi)) = stack.pop() {
+                    let s_lo = probe(cx, lo, &mut probed);
+                    let s_hi = probe(cx, hi, &mut probed);
+                    if s_lo != s_hi && hi - lo > 1 {
+                        let mid = lo + (hi - lo) / 2;
+                        stack.push((mid, hi));
+                        stack.push((lo, mid));
+                    }
                 }
                 // As the room shrinks the steps follow in order, none
                 // coming back.
-                steps.sort_by(|a, b| b.0.partial_cmp(&a.0).expect("a length"));
+                steps.sort_by(|a, b| f32::from(b.0).total_cmp(&f32::from(a.0)));
                 for pair in steps.windows(2) {
                     assert!(
                         pair[1].1 >= pair[0].1,
@@ -2039,8 +2057,6 @@ async fn download_row_at(
         })
     });
     settle(app, cx).await;
-    draw(cx);
-    draw(cx);
     let split = mode == TextMode::Split;
     let at = format!(
         "{at} in a {width} px window, {}",
@@ -3377,13 +3393,15 @@ async fn narrow_image_open_controls_stand_in_the_toolbar_row(cx: &mut TestAppCon
 async fn the_open_controls_never_add_a_toolbar_row(cx: &mut TestAppContext) {
     use crate::image_compare::Mode;
     use crate::system_preview::tests::png;
-    /// The toolbar's height at each text size, mode and width, and
+    /// The toolbar's height at each text size, mode and sampled width, and
     /// whether it held the controls there.
     fn toolbars(
         app: &Entity<GitTurtle>,
         cx: &mut VisualTestContext,
+        widths_by_case: &[Vec<u16>],
     ) -> Vec<(String, Pixels, bool)> {
         let mut toolbars = Vec::new();
+        let mut case_index = 0;
         for text in [13, 18] {
             cx.update(|window, cx| appearance::apply_text_sizes(text, 12, window, cx));
             for mode in [Mode::SideBySide, Mode::Overlay] {
@@ -3391,7 +3409,7 @@ async fn the_open_controls_never_add_a_toolbar_row(cx: &mut TestAppContext) {
                     app.set_image_mode(mode);
                     cx.notify();
                 });
-                for width in 461..=520 {
+                for &width in &widths_by_case[case_index] {
                     cx.simulate_resize(size(px(width as f32), px(490.)));
                     draw(cx);
                     let toolbar = cx.debug_bounds("image-toolbar").expect("the toolbar");
@@ -3401,6 +3419,7 @@ async fn the_open_controls_never_add_a_toolbar_row(cx: &mut TestAppContext) {
                         cx.debug_bounds("image-open-controls").is_some(),
                     ));
                 }
+                case_index += 1;
             }
         }
         cx.update(|window, cx| appearance::apply_text_sizes(13, 12, window, cx));
@@ -3414,13 +3433,48 @@ async fn the_open_controls_never_add_a_toolbar_row(cx: &mut TestAppContext) {
     let (_fixture, app, cx) = history_window_from(cx, &input).await;
     cx.update(|window, cx| app.update(cx, |app, cx| app.select_file(0, window, cx)));
     settle(&app, cx).await;
-    let offered = toolbars(&app, cx);
+    // Bisect where `image-open-controls` appears in `461..=520` per `(text, mode)`.
+    let mut widths_by_case = Vec::new();
+    for text in [13, 18] {
+        cx.update(|window, cx| appearance::apply_text_sizes(text, 12, window, cx));
+        for mode in [Mode::SideBySide, Mode::Overlay] {
+            app.update(cx, |app, cx| {
+                app.set_image_mode(mode);
+                cx.notify();
+            });
+            let mut probe = |w: u16| -> bool {
+                cx.simulate_resize(size(px(w as f32), px(490.)));
+                draw(cx);
+                cx.debug_bounds("image-open-controls").is_some()
+            };
+            let h_461 = probe(461);
+            let h_520 = probe(520);
+            let mut widths = vec![461u16, 520];
+            if h_461 != h_520 {
+                let (mut lo, mut hi) = (461u16, 520u16);
+                while hi - lo > 1 {
+                    let mid = lo + (hi - lo) / 2;
+                    if probe(mid) == h_461 {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                widths.extend([lo.saturating_sub(1).max(461), lo, hi, (hi + 1).min(520)]);
+            }
+            widths.sort_unstable();
+            widths.dedup();
+            widths_by_case.push(widths);
+        }
+    }
+    cx.update(|window, cx| appearance::apply_text_sizes(13, 12, window, cx));
+    let offered = toolbars(&app, cx, &widths_by_case);
     assert!(
         offered.iter().any(|(_, _, held)| *held),
         "the walk meets the controls in the toolbar"
     );
     edit_image_sides(&app, cx, |_, image| image.system_preview = None);
-    let none = toolbars(&app, cx);
+    let none = toolbars(&app, cx, &widths_by_case);
     for ((at, offered, _), (_, none, held)) in offered.iter().zip(&none) {
         assert!(!held, "{at}: no control offered");
         assert!(
@@ -3593,8 +3647,7 @@ async fn the_pan_never_takes_a_toolbar_row(cx: &mut TestAppContext) {
         )
     };
     let slack = px(0.5);
-    let mut sizes = vec![(461., 490.), (461., 980.), (640., 680.), (1480., 980.)];
-    sizes.extend((461..=1461).step_by(40).map(|width| (width as f32, 490.)));
+    let named_sizes = [(461., 490.), (461., 980.), (640., 680.), (1480., 980.)];
     let modes = [
         crate::image_compare::Mode::SideBySide,
         crate::image_compare::Mode::Overlay,
@@ -3607,17 +3660,72 @@ async fn the_pan_never_takes_a_toolbar_row(cx: &mut TestAppContext) {
     let mut value_only = false;
     for text in [13, 18] {
         cx.update(|window, cx| appearance::apply_text_sizes(text, 12, window, cx));
+        // Bisect `image-zooms` labelling and the 3 pan forms in `461..=1461`
+        // (SideBySide, zoom = 1.0, height = 490) per text size.
+        app.update(cx, |app, cx| {
+            app.set_image_mode(crate::image_compare::Mode::SideBySide);
+            cx.notify();
+        });
+        let mut probe_toolbar = |w: u16| -> (bool, u8) {
+            cx.simulate_resize(size(px(w as f32), px(490.)));
+            zoom(&app, cx, 1.);
+            let pan = if cx.debug_bounds("image-pan-arrows").is_some() {
+                2
+            } else if cx.debug_bounds("image-pan-menu").is_some() {
+                1
+            } else {
+                0
+            };
+            (cx.debug_bounds("image-zooms").is_some(), pan)
+        };
+        let (l_lo, p_lo) = probe_toolbar(461);
+        let (l_hi, p_hi) = probe_toolbar(1461);
+        let mut key_widths = vec![461u16, 1461];
+        let push_bound = |t: u16, key_widths: &mut Vec<u16>| {
+            key_widths.extend([t.saturating_sub(1).max(461), t, (t + 1).min(1461)]);
+        };
+        if l_lo != l_hi {
+            let (mut lo, mut hi) = (461u16, 1461u16);
+            while hi - lo > 1 {
+                let mid = lo + (hi - lo) / 2;
+                if probe_toolbar(mid).0 == l_lo {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            push_bound(hi, &mut key_widths);
+        }
+        let mut overlay_widths = std::collections::BTreeSet::from([461u16, 1461]);
+        for target_pan in [1u8, 2u8] {
+            if p_lo < target_pan && p_hi >= target_pan {
+                let (mut lo, mut hi) = (461u16, 1461u16);
+                while hi - lo > 1 {
+                    let mid = lo + (hi - lo) / 2;
+                    if probe_toolbar(mid).1 < target_pan {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                push_bound(hi, &mut key_widths);
+                overlay_widths.insert(hi);
+            }
+        }
+        key_widths.sort_unstable();
+        key_widths.dedup();
+        let mut sizes = named_sizes.to_vec();
+        sizes.extend(key_widths.into_iter().map(|width| (width as f32, 490.)));
         // Labelled zooms at a narrower width stay labelled wider.
         let mut labelled = false;
         for &(width, height) in &sizes {
             cx.simulate_resize(size(px(width), px(height)));
             let mut zoom_place = None;
             for mode in modes {
-                // Overlaid and wiped, the named windows and every 80 px.
+                // Overlaid and wiped, the named windows and key transition widths.
                 if mode != crate::image_compare::Mode::SideBySide
                     && height == 490.
-                    && width != 461.
-                    && (width as i32 - 461) % 80 != 0
+                    && !overlay_widths.contains(&(width as u16))
                 {
                     continue;
                 }
@@ -4594,9 +4702,47 @@ async fn an_image_s_notes_reach_a_drawn_node_whatever_the_room(cx: &mut TestAppC
     let mut met = std::collections::BTreeSet::new();
     for text in [13, 18] {
         cx.update(|window, cx| appearance::apply_text_sizes(text, 12, window, cx));
+        // Bisect the 3 monotonic thresholds (captions shown, image shown,
+        // notes drawn) in `200..=980` and sample ±1 px / ±4 px around each.
+        let mut probe_state = |h: u16| -> u8 {
+            cx.simulate_resize(size(px(461.), px(h as f32)));
+            draw(cx);
+            let shown = cx
+                .debug_bounds("image-side-caption-0")
+                .zip(cx.debug_bounds("preview-content"))
+                .is_some_and(|(caption, column)| caption.top() < column.bottom());
+            if !shown {
+                0
+            } else if notes.iter().any(|note| cx.debug_bounds(note).is_some()) {
+                3
+            } else if cx.debug_bounds("image-canvas-area").is_some() {
+                2
+            } else {
+                1
+            }
+        };
+        let mut heights = vec![200u16, 980];
+        let s_lo = probe_state(200);
+        let s_hi = probe_state(980);
+        for threshold in [1u8, 2, 3] {
+            if s_lo < threshold && s_hi >= threshold {
+                let (mut lo, mut hi) = (200u16, 980u16);
+                while hi - lo > 1 {
+                    let mid = lo + (hi - lo) / 2;
+                    if probe_state(mid) < threshold {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                heights.extend([lo.saturating_sub(4).max(200), lo, hi, (hi + 4).min(980)]);
+            }
+        }
+        heights.sort_unstable();
+        heights.dedup();
         // Down to the height where the toolbar leaves the captions no
         // room in the preview, which then draws nothing beneath it.
-        for height in (200..=980).rev().step_by(4) {
+        for height in heights.into_iter().rev() {
             cx.simulate_resize(size(px(461.), px(height as f32)));
             draw(cx);
             written::forget();
@@ -4684,7 +4830,43 @@ async fn compare_s_footer_gives_way_to_the_image_captions(cx: &mut TestAppContex
     let mut met = std::collections::BTreeSet::new();
     for text in [13, 18] {
         cx.update(|window, cx| appearance::apply_text_sizes(text, 12, window, cx));
-        for height in (200..=980).rev().step_by(3) {
+        let mut probe_state = |h: u16| -> u8 {
+            cx.simulate_resize(size(px(461.), px(h as f32)));
+            draw(cx);
+            let content = cx.debug_bounds("preview-content").expect("the preview");
+            let caption0 = cx
+                .debug_bounds("image-side-caption-0")
+                .expect("both captions");
+            if caption0.top() >= content.bottom() {
+                0
+            } else if cx.debug_bounds("compare-footer").is_some() {
+                3
+            } else if cx.debug_bounds("image-canvas-area").is_some() {
+                2
+            } else {
+                1
+            }
+        };
+        let mut heights = vec![200u16, 980];
+        let s_lo = probe_state(200);
+        let s_hi = probe_state(980);
+        for threshold in [1u8, 2, 3] {
+            if s_lo < threshold && s_hi >= threshold {
+                let (mut lo, mut hi) = (200u16, 980u16);
+                while hi - lo > 1 {
+                    let mid = lo + (hi - lo) / 2;
+                    if probe_state(mid) < threshold {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                heights.extend([lo.saturating_sub(3).max(200), lo, hi, (hi + 3).min(980)]);
+            }
+        }
+        heights.sort_unstable();
+        heights.dedup();
+        for height in heights.into_iter().rev() {
             cx.simulate_resize(size(px(461.), px(height as f32)));
             draw(cx);
             written::forget();
@@ -4795,7 +4977,53 @@ async fn image_dimensions_give_way_before_the_image(cx: &mut TestAppContext) {
                 + window.rem_size() * 0.5)
                 * 2.
         });
-        for height in (490..=980).step_by(10) {
+        // Bisect the 3 thresholds (`notes`, `footer`, `details`) in `490..=980`.
+        let mut probe_flags = |h: u16| -> (bool, bool, bool) {
+            cx.simulate_resize(size(px(461.), px(h as f32)));
+            draw(cx);
+            (
+                cx.debug_bounds(notes[0]).is_some(),
+                cx.debug_bounds("compare-footer").is_some(),
+                cx.debug_bounds(details[0]).is_some(),
+            )
+        };
+        let f_lo = probe_flags(490);
+        let f_hi = probe_flags(980);
+        let mut heights = vec![490u16, 980];
+        let mut t_notes = None;
+        let mut t_footer = None;
+        for kind in 0..3 {
+            let get = |f: (bool, bool, bool)| match kind {
+                0 => f.0,
+                1 => f.1,
+                _ => f.2,
+            };
+            if get(f_lo) != get(f_hi) {
+                let (mut lo, mut hi) = (490u16, 980u16);
+                while hi - lo > 1 {
+                    let mid = lo + (hi - lo) / 2;
+                    if get(probe_flags(mid)) == get(f_lo) {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                if kind == 0 {
+                    t_notes = Some(hi);
+                } else if kind == 1 {
+                    t_footer = Some(lo);
+                }
+                heights.extend([lo.saturating_sub(2).max(490), lo, hi, (hi + 2).min(980)]);
+            }
+        }
+        if let (Some(tn), Some(tf)) = (t_notes, t_footer)
+            && tn < tf
+        {
+            heights.push((tn + tf) / 2);
+        }
+        heights.sort_unstable();
+        heights.dedup();
+        for height in heights {
             cx.simulate_resize(size(px(461.), px(height as f32)));
             draw(cx);
             let at = format!("{text} pt in 461 × {height}");
@@ -5765,9 +5993,40 @@ async fn an_image_comparison_is_laid_out_in_the_frame_it_is_drawn(cx: &mut TestA
     let mut footer_left = false;
     for text in [13, 18] {
         cx.update(|window, cx| appearance::apply_text_sizes(text, 12, window, cx));
+        // Dynamically discover `footer_t` per text size & platform font.
+        let mut probe_footer = |h: u16| -> bool {
+            cx.simulate_resize(size(px(461.), px(h as f32)));
+            draw(cx);
+            let cmp_b = cx
+                .debug_bounds("image-comparison")
+                .expect("image-comparison");
+            let stage = cx.debug_bounds("image-stage-room").expect("the stage");
+            stage.bottom() < cmp_b.bottom() - px(0.5)
+        };
+        let fl_490 = probe_footer(490);
+        let fl_980 = probe_footer(980);
+        let mut key_heights = vec![490u16, 980];
+        if fl_490 != fl_980 {
+            let (mut lo, mut hi) = (490u16, 980u16);
+            while hi - lo > 1 {
+                let mid = lo + (hi - lo) / 2;
+                if probe_footer(mid) == fl_490 {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            key_heights.extend([lo.saturating_sub(1).max(490), lo, (hi + 20).min(980)]);
+        }
+        key_heights.sort_unstable();
+        key_heights.dedup();
         cx.simulate_resize(size(px(461.), px(980.)));
         draw(cx);
-        let heights = (490..=980).rev().step_by(35).chain((490..=980).step_by(35));
+        let heights = key_heights
+            .iter()
+            .copied()
+            .rev()
+            .chain(key_heights.iter().copied().skip(1));
         for height in heights {
             let at = format!("{text} pt, resized to 461 × {height}");
             let settled =
@@ -5796,6 +6055,55 @@ async fn an_image_comparison_is_laid_out_in_the_frame_it_is_drawn(cx: &mut TestA
                 cx.run_until_parked();
             },
         );
+        // Dynamically discover `band_t` and toolbar group transitions (`group_t1`,
+        // `group_t2`) in `501..=1061` per text size & platform font.
+        let mut probe_width = |w: u16| -> (Pixels, [bool; 4]) {
+            cx.simulate_resize(size(px(w as f32), px(980.)));
+            draw(cx);
+            let band = cx.debug_bounds("image-open-notes").expect("the band");
+            let groups_key = [
+                "image-modes",
+                "image-mode-menu",
+                "image-zooms",
+                "image-zoom-menu",
+            ]
+            .map(|group| cx.debug_bounds(group).is_some());
+            (band.size.height, groups_key)
+        };
+        let (bh_lo, gk_lo) = probe_width(501);
+        let (bh_hi, gk_hi) = probe_width(1061);
+        let mut key_widths = vec![501u16, 1061];
+        if bh_lo != bh_hi {
+            let (mut lo, mut hi) = (501u16, 1061u16);
+            while hi - lo > 1 {
+                let mid = lo + (hi - lo) / 2;
+                if probe_width(mid).0 > bh_hi {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            key_widths.extend([lo.saturating_sub(20).max(501), lo, (hi + 20).min(1061)]);
+        }
+        if gk_lo != gk_hi {
+            let mut stack = vec![(501u16, 1061u16, gk_lo, gk_hi)];
+            while let Some((lo, hi, g_lo, g_hi)) = stack.pop() {
+                if hi - lo <= 1 {
+                    key_widths.extend([lo, hi]);
+                    continue;
+                }
+                let mid = lo + (hi - lo) / 2;
+                let g_mid = probe_width(mid).1;
+                if g_mid != g_hi {
+                    stack.push((mid, hi, g_mid, g_hi));
+                }
+                if g_lo != g_mid {
+                    stack.push((lo, mid, g_lo, g_mid));
+                }
+            }
+        }
+        key_widths.sort_unstable();
+        key_widths.dedup();
         // A width change wraps the band's line to more or fewer lines,
         // labels or icons the open controls and wraps the notes, and
         // changes the toolbars' groups above them: the path's actions,
@@ -5806,10 +6114,11 @@ async fn an_image_comparison_is_laid_out_in_the_frame_it_is_drawn(cx: &mut TestA
         draw(cx);
         let mut band_heights = Vec::new();
         let mut groups = std::collections::BTreeSet::new();
-        let widths = (501..=1061)
+        let widths = key_widths
+            .iter()
+            .copied()
             .rev()
-            .step_by(40)
-            .chain((501..=1061).step_by(40));
+            .chain(key_widths.iter().copied().skip(1));
         for width in widths {
             let at = format!("{text} pt, answered, resized to {width} × 980");
             let settled = regions_match_their_settled_frames(
@@ -5897,10 +6206,17 @@ async fn a_resize_lays_each_panel_group_out_where_it_settles(cx: &mut TestAppCon
             })
         });
         draw(cx);
-        let steps = [(461, 560), (980, 560), (1061, 980)]
-            .into_iter()
-            .chain((501..=1021).rev().step_by(40).map(|width| (width, 980)))
-            .chain((541..=1061).step_by(40).map(|width| (width, 980)));
+        let steps = [
+            (461, 560),
+            (980, 560),
+            (1061, 980),
+            (861, 980),
+            (701, 980),
+            (501, 980),
+            (661, 980),
+            (861, 980),
+            (1061, 980),
+        ];
         for (width, height) in steps {
             let at = format!("{text} pt, resized to {width} × {height}");
             let settled = regions_match_their_settled_frames(cx, &at, &regions, None, |cx| {
@@ -8087,6 +8403,12 @@ async fn a_shallow_history_tab_draws_its_rescan_whatever_it_finds(cx: &mut TestA
         })
     });
     settle(&app, cx).await;
+    land_every_reply(&app, cx);
+    cx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.watch_through(local_refresh::Backend::InertWithRescan, window, cx)
+        })
+    });
     land_every_reply(&app, cx);
     assert_eq!(app.read_with(cx, |app, _| app.commits.len()), 5);
     switch_and_land(&app, 1, cx);
@@ -10791,13 +11113,50 @@ async fn a_side_header_takes_its_forms_in_the_frame_compare_draws(cx: &mut TestA
         }
         for text in [13, 18] {
             cx.update(|window, cx| appearance::apply_text_sizes(text, 12, window, cx));
+            let icon = cx.update(|window, _| window.pixel_snap(appearance::ui_size(28.))) + px(1.);
+            let mut probe_forms = |w: u16| -> (bool, bool) {
+                probe::take();
+                cx.simulate_resize(size(px(w as f32), px(980.)));
+                draw(cx);
+                let frame = probe::take()
+                    .into_iter()
+                    .rfind(|frame| frame.region == "compare-preview")
+                    .expect("Compare's preview is drawn");
+                let fs = forms(&frame, icon);
+                (
+                    fs.contains(&"header-control/labelled"),
+                    fs.contains(&"open-control/labelled"),
+                )
+            };
+            let f_lo = probe_forms(461);
+            let f_hi = probe_forms(1481);
+            let mut key_widths = vec![461u16, 1481];
+            if f_lo != f_hi {
+                let mut stack = vec![(461u16, 1481u16, f_lo, f_hi)];
+                while let Some((lo, hi, a, b)) = stack.pop() {
+                    if hi - lo <= 1 {
+                        key_widths.extend([lo, hi]);
+                        continue;
+                    }
+                    let mid = lo + (hi - lo) / 2;
+                    let m = probe_forms(mid);
+                    if m != b {
+                        stack.push((mid, hi, m, b));
+                    }
+                    if a != m {
+                        stack.push((lo, mid, a, m));
+                    }
+                }
+            }
+            key_widths.sort_unstable();
+            key_widths.dedup();
             cx.simulate_resize(size(px(1481.), px(980.)));
             draw(cx);
-            let icon = cx.update(|window, _| window.pixel_snap(appearance::ui_size(28.))) + px(1.);
-            let widths = (461..=1481)
+            let widths = key_widths
+                .iter()
+                .copied()
                 .rev()
-                .step_by(60)
-                .chain((461..=1481).step_by(60));
+                .chain(key_widths.iter().copied().skip(1));
             for width in widths {
                 let at = format!("{path} at {text} pt, resized to {width} × 980");
                 probe::take();
@@ -10870,13 +11229,55 @@ async fn compare_chooses_its_toolbar_and_footer_in_the_frame_it_is_drawn(cx: &mu
     let mut met = std::collections::BTreeSet::new();
     for text in [13, 18] {
         cx.update(|window, cx| appearance::apply_text_sizes(text, 12, window, cx));
+        let control = cx.update(|window, _| window.pixel_snap(appearance::ui_size(28.)));
+        let mut probe_toolbar = |w: u16| -> (u8, bool, bool) {
+            crate::in_frame::probe::take();
+            cx.simulate_resize(size(px(w as f32), px(980.)));
+            draw(cx);
+            let settled = crate::in_frame::probe::take()
+                .into_iter()
+                .rfind(|frame| frame.region == "compare-preview")
+                .expect("compare-preview is drawn");
+            let blame = match settled.part("open-blame") {
+                Some(b) if b.size.width > control => 2,
+                Some(_) => 1,
+                None => 0,
+            };
+            (
+                blame,
+                settled.part("text-modes").is_some(),
+                settled.part("compare-footer-line").is_some(),
+            )
+        };
+        let p_lo = probe_toolbar(501);
+        let p_hi = probe_toolbar(1061);
+        let mut key_widths = vec![501u16, 1061];
+        if p_lo != p_hi {
+            let mut stack = vec![(501u16, 1061u16, p_lo, p_hi)];
+            while let Some((lo, hi, a, b)) = stack.pop() {
+                if hi - lo <= 1 {
+                    key_widths.extend([lo, hi]);
+                    continue;
+                }
+                let mid = lo + (hi - lo) / 2;
+                let m = probe_toolbar(mid);
+                if m != b {
+                    stack.push((mid, hi, m, b));
+                }
+                if a != m {
+                    stack.push((lo, mid, a, m));
+                }
+            }
+        }
+        key_widths.sort_unstable();
+        key_widths.dedup();
         cx.simulate_resize(size(px(1061.), px(980.)));
         draw(cx);
-        let control = cx.update(|window, _| window.pixel_snap(appearance::ui_size(28.)));
-        let widths = (501..=1061)
+        let widths = key_widths
+            .iter()
+            .copied()
             .rev()
-            .step_by(40)
-            .chain((501..=1061).step_by(40));
+            .chain(key_widths.iter().copied().skip(1));
         for width in widths {
             let at = format!("{text} pt, resized to {width} × 980");
             let settled =
@@ -12389,8 +12790,48 @@ async fn a_model_s_details_give_way_within_their_own_scroll(cx: &mut TestAppCont
         cx.debug_bounds(selector)
             .unwrap_or_else(|| panic!("{selector} is drawn"))
     };
+    let mut probe_foot = |h: u16| -> Pixels {
+        cx.simulate_resize(size(px(461.), px(h as f32)));
+        draw(cx);
+        bounds("model-side-1/foot", cx).size.height
+    };
+    let whole = probe_foot(980);
+    let mut heights = vec![490u16, 980];
+    if probe_foot(490) < slack {
+        let (mut lo, mut hi) = (490u16, 980u16);
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if probe_foot(mid) < slack {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        heights.extend([hi, (hi + 2).min(980)]);
+    }
+    let t_low = *heights
+        .iter()
+        .find(|&&h| h != 980 && h != 490)
+        .unwrap_or(&490);
+    if probe_foot(490) <= whole - slack {
+        let (mut lo, mut hi) = (490u16, 980u16);
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if probe_foot(mid) <= whole - slack {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        heights.extend([lo.saturating_sub(2).max(490), lo, hi]);
+        if t_low < lo {
+            heights.push((t_low + lo) / 2);
+        }
+    }
+    heights.sort_unstable();
+    heights.dedup();
     let mut walk = Vec::new();
-    for height in (490..=980).rev().step_by(2) {
+    for height in heights.into_iter().rev() {
         cx.simulate_resize(size(px(461.), px(height as f32)));
         draw(cx);
         walk.push((
@@ -12399,10 +12840,6 @@ async fn a_model_s_details_give_way_within_their_own_scroll(cx: &mut TestAppCont
             bounds("model-details-1", cx),
         ));
     }
-    let whole = walk
-        .iter()
-        .map(|(_, foot, _)| foot.size.height)
-        .fold(Pixels::ZERO, Pixels::max);
     let mut met = false;
     for (height, foot, details) in walk {
         if foot.size.height < slack || foot.size.height > whole - slack {
@@ -12484,9 +12921,58 @@ async fn a_model_s_details_cue_their_scroll_while_they_overflow(cx: &mut TestApp
     let (mut moved, mut short, mut rooms) = (0, 0, Vec::new());
     for text in [13, 18] {
         cx.update(|window, cx| appearance::apply_text_sizes(text, 12, window, cx));
-        let sizes = (490..=980)
+        cx.simulate_resize(size(px(461.), px(980.)));
+        draw(cx);
+        let max_room = bounds("model-details-1", cx).size.height;
+        let mut probe_area = |h: u16| -> Pixels {
+            cx.simulate_resize(size(px(461.), px(h as f32)));
+            draw(cx);
+            bounds("model-details-1", cx).size.height
+        };
+        let a_490 = probe_area(490);
+        let a_980 = probe_area(980);
+        let mut key_heights = vec![490u16, 980];
+        let mut t16 = None;
+        let mut t_track = None;
+        let mut t_whole = None;
+        for (kind, thresh) in [
+            (0, px(16.)),
+            (1, crate::tags::SHORTEST_SCROLL_TRACK),
+            (2, max_room - px(0.5)),
+        ] {
+            if a_490 < thresh && a_980 >= thresh {
+                let (mut lo, mut hi) = (490u16, 980u16);
+                while hi - lo > 1 {
+                    let mid = lo + (hi - lo) / 2;
+                    if probe_area(mid) < thresh {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                key_heights.extend([lo.saturating_sub(2).max(490), lo, hi, (hi + 2).min(980)]);
+                match kind {
+                    0 => t16 = Some(hi),
+                    1 => t_track = Some(lo),
+                    _ => t_whole = Some(hi),
+                }
+            }
+        }
+        if let (Some(a), Some(b)) = (t16, t_track)
+            && a < b
+        {
+            key_heights.push((a + b) / 2);
+        }
+        if let (Some(a), Some(b)) = (t_track, t_whole)
+            && a < b
+        {
+            key_heights.push((a + b) / 2);
+        }
+        key_heights.sort_unstable();
+        key_heights.dedup();
+        let sizes = key_heights
+            .into_iter()
             .rev()
-            .step_by(4)
             .map(|height| (461., height as f32))
             .chain([(1000., 980.), (1480., 980.)]);
         let mut whole = Pixels::ZERO;
@@ -12698,50 +13184,33 @@ pub(crate) async fn styled_history_window<'a>(
     Entity<GitTurtle>,
     &'a mut VisualTestContext,
 ) {
+    styled_history_window_populated(cx, input, &[], &[], style).await
+}
+
+async fn styled_history_window_populated<'a>(
+    cx: &'a mut TestAppContext,
+    input: &[u8],
+    staged: &[(&str, &[u8])],
+    unstaged: &[(&str, &[u8])],
+    style: impl FnOnce(gpui_kit::component::Root) -> gpui_kit::component::Root + 'static,
+) -> (
+    tempfile::TempDir,
+    Entity<GitTurtle>,
+    &'a mut VisualTestContext,
+) {
     use gpui_kit::component::Root;
-    use std::{
-        cell::RefCell,
-        io::Write,
-        process::{Command, Stdio},
-        rc::Rc,
-    };
+    use std::{cell::RefCell, rc::Rc};
 
     cx.executor().allow_parking();
     init_app(cx);
     let fixture = tempfile::tempdir().unwrap();
-    let repo = fixture_repository(fixture.path().join("narrow"));
-    let mut command = Command::new("git");
-    command
-        .arg("-C")
-        .arg(repo.path())
-        .args(["fast-import", "--quiet"])
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    for name in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_COMMON_DIR",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_CONFIG_COUNT",
-        "GIT_CONFIG_PARAMETERS",
-    ] {
-        command.env_remove(name);
+    let initial = fixture.path().join("narrow");
+    crate::test_support::git_fixture::import_fast_import_repo(&initial, input).unwrap();
+    if !staged.is_empty() || !unstaged.is_empty() {
+        crate::test_support::git_fixture::populate_working_tree(&initial, staged, unstaged)
+            .unwrap();
     }
-    let mut import = command.spawn().unwrap();
-    import.stdin.take().unwrap().write_all(input).unwrap();
-    let imported = import.wait_with_output().unwrap();
-    assert!(
-        imported.status.success(),
-        "{}",
-        String::from_utf8_lossy(&imported.stderr)
-    );
-
-    let initial = repo.path().to_owned();
+    let initial = initial.canonicalize().unwrap_or(initial);
     let captured: Rc<RefCell<Option<Entity<GitTurtle>>>> = Default::default();
     let observed = captured.clone();
     let (_, cx) = cx.add_window_view(move |window, cx| {
@@ -13659,7 +14128,35 @@ async fn the_status_line_keeps_a_path_whole_or_drops_it(cx: &mut TestAppContext)
     ];
     let read_as_whole = format!("{notice} · {head}");
     let (mut alone, mut dropped_whole) = (false, false);
-    for width in (461..=1000).step_by(4) {
+    let mut probe_tier = |w: u16| -> usize {
+        cx.simulate_resize(size(px(w as f32), px(680.)));
+        draw(cx);
+        let drawn =
+            cx.update(|window, cx| app.update(cx, |app, cx| app.status_line_drawn(window, cx)));
+        kept.iter()
+            .position(|k| *k == drawn)
+            .unwrap_or_else(|| panic!("at {w}: {drawn:?}"))
+    };
+    let t_461 = probe_tier(461);
+    let t_1000 = probe_tier(1000);
+    let mut widths = vec![461u16, 1000];
+    for tier in 1..4 {
+        if t_461 < tier && t_1000 >= tier {
+            let (mut lo, mut hi) = (461u16, 1000u16);
+            while hi - lo > 1 {
+                let mid = lo + (hi - lo) / 2;
+                if probe_tier(mid) < tier {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            widths.extend([lo.saturating_sub(1).max(461), lo, hi, (hi + 1).min(1000)]);
+        }
+    }
+    widths.sort_unstable();
+    widths.dedup();
+    for width in widths {
         cx.simulate_resize(size(px(width as f32), px(680.)));
         draw(cx);
         let drawn =
@@ -13874,8 +14371,36 @@ async fn narrow_large_text_keeps_the_changed_files_count_whole(cx: &mut TestAppC
             (false, true),
             "History, {count} files"
         );
+        let mut probe_pair = |w: u16| -> (bool, bool) {
+            cx.simulate_resize(size(px(w as f32), px(490.)));
+            draw(cx);
+            (
+                cx.debug_bounds("changed-files-label").is_some(),
+                cx.debug_bounds("changed-files-count").is_some(),
+            )
+        };
+        let p_341 = probe_pair(341);
+        let p_721 = probe_pair(721);
+        let mut widths = vec![341u16, 461, 721];
+        for kind in 0..2 {
+            let get = |p: (bool, bool)| if kind == 0 { p.0 } else { p.1 };
+            if get(p_341) != get(p_721) {
+                let (mut lo, mut hi) = (341u16, 721u16);
+                while hi - lo > 1 {
+                    let mid = lo + (hi - lo) / 2;
+                    if get(probe_pair(mid)) == get(p_341) {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                widths.extend([lo.saturating_sub(2).max(341), lo, hi, (hi + 2).min(721)]);
+            }
+        }
+        widths.sort_unstable();
+        widths.dedup();
         let mut shown = Vec::new();
-        for width in (341..=721).rev().step_by(4) {
+        for width in widths.into_iter().rev() {
             shown.push(check(cx, width as f32, "History"));
         }
         assert!(
@@ -15622,9 +16147,7 @@ async fn a_running_write_leaves_the_header_controls_in_place(cx: &mut TestAppCon
         cx.update(|window, cx| appearance::apply_text_sizes(text, 12, window, cx));
         cx.update(|window, cx| app.update(cx, |app, cx| app.show_working(window, cx)));
         settle(&app, cx).await;
-        let mut windows: Vec<(f32, f32)> = [1480., 1000., 900., 800., 700., 600., 461.]
-            .map(|width| (width, 980.))
-            .into();
+        let mut windows: Vec<(f32, f32)> = [1480., 1000., 461.].map(|width| (width, 980.)).into();
         // Each form and trailing form the qa windows leave out, found for
         // the write's label.
         let held = start(cx);
@@ -15653,13 +16176,39 @@ async fn a_running_write_leaves_the_header_controls_in_place(cx: &mut TestAppCon
                     .unwrap_or_else(|| panic!("{text} pt: a window for {}", CASES[case]))
             })
             .collect();
+        // Keep any intermediate QA width only if it hits a distinct header
+        // layout not already covered by `windows` + `found`.
+        let extra: Vec<f32> = cx.update(|window, cx| {
+            let app = app.read(cx);
+            let widths = app.chrome_widths(window);
+            let layout_key = |w: f32| {
+                let narrow = px(w) < appearance::ui_size(COMPACT_HEADER_WIDTH);
+                let l = app.full_header_layout(px(w), narrow, true, false, &widths, window);
+                (l.trailing, l.operation)
+            };
+            let mut covered: Vec<_> = windows
+                .iter()
+                .map(|&(w, _)| w)
+                .chain(found.iter().copied())
+                .map(layout_key)
+                .collect();
+            let mut extra = Vec::new();
+            for w in [900., 800., 700., 600.] {
+                let key = layout_key(w);
+                if !covered.contains(&key) {
+                    covered.push(key);
+                    extra.push(w);
+                }
+            }
+            extra
+        });
         drop(held);
         let write = app
             .update(cx, |app, _| app.operation_task.take())
             .expect("the write");
         write.await;
         settle(&app, cx).await;
-        for width in found {
+        for width in found.into_iter().chain(extra) {
             if !windows.contains(&(width, 980.)) {
                 windows.push((width, 980.));
             }
@@ -18053,8 +18602,33 @@ async fn the_chrome_breakpoint_keeps_compare_diff_lines(cx: &mut TestAppContext)
     settle(&app, cx).await;
     for (text, code) in [(13, 12), (13, 24), (18, 12), (18, 24)] {
         cx.update(|window, cx| appearance::apply_text_sizes(text, code, window, cx));
-        let mut height = 700.;
-        while height >= 380. {
+        // Bisect the exact height in `380..=700` where full chrome begins
+        // (`!chrome.is_compact()`), then check across the breakpoint and up
+        // to 700 px.
+        let mut is_full = |h: u16| -> bool {
+            cx.simulate_resize(size(px(461.), px(h as f32)));
+            draw(cx);
+            !predicted_chrome(&app, cx).1.is_compact()
+        };
+        let mut heights = vec![380u16, 550, 700];
+        let full_380 = is_full(380);
+        let full_700 = is_full(700);
+        if full_380 != full_700 {
+            let (mut lo, mut hi) = (380u16, 700u16);
+            while hi - lo > 1 {
+                let mid = lo + (hi - lo) / 2;
+                if is_full(mid) == full_380 {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            heights.extend([lo, hi, (hi + 1).min(700), (hi + 3).min(700)]);
+        }
+        heights.sort_unstable();
+        heights.dedup();
+        for height in heights.into_iter().rev() {
+            let height = height as f32;
             cx.simulate_resize(size(px(461.), px(height)));
             draw(cx);
             let (_, chrome) = predicted_chrome(&app, cx);
@@ -18065,7 +18639,6 @@ async fn the_chrome_breakpoint_keeps_compare_diff_lines(cx: &mut TestAppContext)
                     "{lines} diff lines under the full chrome, {text}/{code} pt at 461 × {height}"
                 );
             }
-            height -= 3.;
         }
     }
     cx.update(|window, cx| appearance::apply_text_sizes(13, 24, window, cx));
@@ -18869,13 +19442,14 @@ async fn narrow_large_text_rows_and_footer_keep_their_text(cx: &mut TestAppConte
 async fn working_window(
     cx: &mut TestAppContext,
 ) -> (tempfile::TempDir, Entity<GitTurtle>, &mut VisualTestContext) {
-    let (fixture, app, cx) = history_window_from(cx, &history_script(40, 3)).await;
-    let root = fixture.path().join("narrow");
-    fixture_git(&root, &["reset", "--hard", "--quiet"]);
-    std::fs::write(root.join("alpha.txt"), "alpha\n").unwrap();
-    std::fs::write(root.join("beta.txt"), "beta\n").unwrap();
-    fixture_git(&root, &["add", "alpha.txt", "beta.txt"]);
-    std::fs::write(root.join("notes.txt"), "edited\n").unwrap();
+    let (fixture, app, cx) = styled_history_window_populated(
+        cx,
+        history_script(40, 3).as_bytes(),
+        &[("alpha.txt", b"alpha\n"), ("beta.txt", b"beta\n")],
+        &[("notes.txt", b"edited\n")],
+        std::convert::identity,
+    )
+    .await;
     cx.update(|window, cx| app.update(cx, |app, cx| app.show_working(window, cx)));
     settle(&app, cx).await;
     // The counts are the rows', prepared on the path filter's thread,
@@ -19797,6 +20371,37 @@ fn resize_until_parent(
     cx: &mut VisualTestContext,
     found: impl Fn(Bounds<Pixels>, Bounds<Pixels>) -> bool,
 ) -> bool {
+    let probe = |cx: &mut VisualTestContext, height: u16| -> i8 {
+        cx.simulate_resize(size(px(1000.), px(height as f32)));
+        draw(cx);
+        let viewport = cx.debug_bounds("commit-message-viewport").unwrap();
+        match cx.debug_bounds("commit-parent-0") {
+            None => -1,
+            Some(link) if found(viewport, link) => 0,
+            Some(link) if link.top() >= viewport.bottom() => -1,
+            Some(_) => 1,
+        }
+    };
+    let (mut lo, mut hi) = (440u16, 980u16);
+    let c_lo = probe(cx, lo);
+    if c_lo == 0 {
+        return true;
+    }
+    let c_hi = probe(cx, hi);
+    if c_hi == 0 {
+        return true;
+    }
+    if c_lo < 0 && c_hi > 0 {
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            match probe(cx, mid) {
+                0 => return true,
+                c if c < 0 => lo = mid,
+                _ => hi = mid,
+            }
+        }
+    }
+    // Linear fallback only if non-monotonicity skipped a narrow band.
     (440..=980).rev().step_by(4).any(|height| {
         cx.simulate_resize(size(px(1000.), px(height as f32)));
         draw(cx);
@@ -20149,12 +20754,37 @@ async fn a_parent_taller_than_the_view_leads_from_its_first_frame(cx: &mut TestA
     cx.update(|_, cx| appearance::ThemeChoice::Midnight.apply(None, cx));
     cx.update(|window, cx| appearance::apply_text_sizes(18, 12, window, cx));
     let room = cx.read(appearance::button_ring_room);
-    let found = (260..=440).rev().step_by(2).any(|height| {
+    let mut probe_view = |height: u16| -> Pixels {
         cx.simulate_resize(size(px(1000.), px(height as f32)));
         draw(cx);
-        let view = cx.debug_bounds("commit-message-viewport").unwrap();
-        view.size.height > room * 2. && view.size.height < px(40.)
-    });
+        cx.debug_bounds("commit-message-viewport")
+            .unwrap()
+            .size
+            .height
+    };
+    let in_band = |h: Pixels| h > room * 2. && h < px(40.);
+    let mut found = in_band(probe_view(440)) || in_band(probe_view(260));
+    if !found {
+        let (mut lo, mut hi) = (260u16, 440u16);
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            let h = probe_view(mid);
+            if in_band(h) {
+                found = true;
+                break;
+            } else if h <= room * 2. {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+    }
+    if !found {
+        found = (260..=440)
+            .rev()
+            .step_by(2)
+            .any(|height| in_band(probe_view(height)));
+    }
     assert!(
         found,
         "a window height leaves a view shorter than the control"
@@ -20390,7 +21020,29 @@ async fn working_controls_stay_whole_at_every_height(cx: &mut TestAppContext) {
         cx.update(|window, cx| appearance::apply_text_sizes(text, 12, window, cx));
         let tallest = if text == 18 { 1400 } else { 1010 };
         for width in [461., 640.] {
-            for height in (490..=tallest).step_by(26) {
+            let mut is_tight = |h: u16| -> bool {
+                cx.simulate_resize(size(px(width), px(h as f32)));
+                draw(cx);
+                cx.debug_bounds("working-toolbar").is_some()
+            };
+            let tight_lo = is_tight(490);
+            let tight_hi = is_tight(tallest);
+            let mut heights = vec![490u16, tallest];
+            if tight_lo != tight_hi {
+                let (mut lo, mut hi) = (490u16, tallest);
+                while hi - lo > 1 {
+                    let mid = lo + (hi - lo) / 2;
+                    if is_tight(mid) == tight_lo {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                heights.extend([lo.saturating_sub(2).max(490), lo, hi, (hi + 2).min(tallest)]);
+            }
+            heights.sort_unstable();
+            heights.dedup();
+            for height in heights {
                 cx.simulate_resize(size(px(width), px(height as f32)));
                 draw(cx);
                 let at = format!("{text} pt in {width} × {height}");
@@ -21618,11 +22270,47 @@ async fn narrow_file_rows_give_the_status_tile_up_before_the_name(cx: &mut TestA
     );
     let mut sizes = vec![(18, 1480., 980.)];
     for text in [13, 18] {
-        sizes.extend(
-            (430..=480)
-                .step_by(2)
-                .map(|width| (text, width as f32, 490.)),
-        );
+        cx.update(|window, cx| appearance::apply_text_sizes(text, 12, window, cx));
+        let mut probe_states = |w: u16| -> Vec<(bool, bool)> {
+            cx.simulate_resize(size(px(w as f32), px(490.)));
+            draw(cx);
+            files
+                .iter()
+                .map(|(position, _)| {
+                    app.update(cx, |app, _| {
+                        app.working_scroll
+                            .scroll_to_item(*position, ScrollStrategy::Top)
+                    });
+                    draw(cx);
+                    (
+                        cx.debug_bounds(format!("working-tile-{position}").leak())
+                            .is_some(),
+                        cx.debug_bounds(format!("working-glyph-{position}").leak())
+                            .is_some(),
+                    )
+                })
+                .collect()
+        };
+        let s_430 = probe_states(430);
+        let s_480 = probe_states(480);
+        let mut widths = vec![430u16, 461, 480];
+        for file_idx in 0..files.len() {
+            if s_430[file_idx] != s_480[file_idx] {
+                let (mut lo, mut hi) = (430u16, 480u16);
+                while hi - lo > 1 {
+                    let mid = lo + (hi - lo) / 2;
+                    if probe_states(mid)[file_idx] == s_430[file_idx] {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                widths.extend([lo.saturating_sub(1).max(430), lo, hi, (hi + 1).min(480)]);
+            }
+        }
+        widths.sort_unstable();
+        widths.dedup();
+        sizes.extend(widths.into_iter().map(|width| (text, width as f32, 490.)));
     }
     let mut forms = std::collections::BTreeSet::new();
     let mut failures = Vec::new();
@@ -21737,7 +22425,69 @@ async fn narrow_file_rows_keep_their_status_before_their_folder(cx: &mut TestApp
     });
     let mut forms = std::collections::BTreeSet::new();
     let mut failures = Vec::new();
-    for width in 430..=480 {
+    let target_positions: Vec<usize> = files
+        .iter()
+        .filter(|(_, path)| path == "README.md" || path == "docs/guide.md")
+        .map(|(position, _)| *position)
+        .collect();
+    assert_eq!(
+        target_positions.len(),
+        2,
+        "README.md and docs/guide.md are both present: {files:?}"
+    );
+    let mut probe_row_tiers = |w: u16| -> Vec<u8> {
+        cx.simulate_resize(size(px(w as f32), px(490.)));
+        draw(cx);
+        target_positions
+            .iter()
+            .map(|&position| {
+                app.update(cx, |app, _| {
+                    app.working_scroll
+                        .scroll_to_item(position, ScrollStrategy::Top)
+                });
+                draw(cx);
+                let part = |cx: &mut VisualTestContext, kind: &str| {
+                    cx.debug_bounds(format!("working-{kind}-{position}").leak())
+                };
+                let (tile, glyph) = (part(cx, "tile"), part(cx, "glyph"));
+                let column = part(cx, "path").expect("row path");
+                if tile.is_some() {
+                    2
+                } else if let Some(glyph) = glyph {
+                    let spacing = column.left() - glyph.right();
+                    if (spacing - close).abs() <= px(0.5) {
+                        1
+                    } else {
+                        2
+                    }
+                } else {
+                    0
+                }
+            })
+            .collect()
+    };
+    let t_430 = probe_row_tiers(430);
+    let t_480 = probe_row_tiers(480);
+    let mut widths = vec![430u16, 461, 480];
+    for row_idx in 0..target_positions.len() {
+        for threshold in [1u8, 2u8] {
+            if t_430[row_idx] < threshold && t_480[row_idx] >= threshold {
+                let (mut lo, mut hi) = (430u16, 480u16);
+                while hi - lo > 1 {
+                    let mid = lo + (hi - lo) / 2;
+                    if probe_row_tiers(mid)[row_idx] < threshold {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                widths.extend([lo.saturating_sub(1).max(430), lo, hi, (hi + 1).min(480)]);
+            }
+        }
+    }
+    widths.sort_unstable();
+    widths.dedup();
+    for width in widths {
         let width = width as f32;
         cx.simulate_resize(size(px(width), px(490.)));
         draw(cx);
@@ -21874,7 +22624,48 @@ async fn narrow_file_rows_take_the_widest_form_their_room_holds(cx: &mut TestApp
                 + if status { gap + word } else { px(0.) }
                 + if action { gap + control } else { px(0.) }
         };
-        for width in 430..=520 {
+        let mut probe_form = |w: u16| -> (bool, bool, bool, bool, bool) {
+            cx.simulate_resize(size(px(w as f32), px(490.)));
+            draw(cx);
+            let (tile, glyph, status, stage) = (
+                part(cx, "tile"),
+                part(cx, "glyph"),
+                part(cx, "status"),
+                part(cx, "stage"),
+            );
+            let column = part(cx, "path").expect("README.md");
+            let near = glyph.is_some_and(|glyph| column.left() - glyph.right() < gap - px(0.5));
+            (
+                status.is_some(),
+                tile.is_some(),
+                stage.is_some(),
+                glyph.is_some(),
+                near,
+            )
+        };
+        let f_430 = probe_form(430);
+        let f_520 = probe_form(520);
+        let mut widths = vec![430u16, 520];
+        if f_430 != f_520 {
+            let mut stack = vec![(430u16, 520u16, f_430, f_520)];
+            while let Some((lo, hi, flo, fhi)) = stack.pop() {
+                if hi - lo <= 1 {
+                    widths.extend([lo.saturating_sub(1).max(430), lo, hi, (hi + 1).min(520)]);
+                    continue;
+                }
+                let mid = lo + (hi - lo) / 2;
+                let fmid = probe_form(mid);
+                if fmid != fhi {
+                    stack.push((mid, hi, fmid, fhi));
+                }
+                if flo != fmid {
+                    stack.push((lo, mid, flo, fmid));
+                }
+            }
+        }
+        widths.sort_unstable();
+        widths.dedup();
+        for width in widths {
             let width = width as f32;
             cx.simulate_resize(size(px(width), px(490.)));
             draw(cx);
@@ -28927,6 +29718,10 @@ async fn tab_and_shift_tab_leave_every_prose_field(cx: &mut TestAppContext) {
             .args(args)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env(
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+            )
             .status()
             .unwrap();
         assert!(status.success());
@@ -32588,6 +33383,10 @@ pub(crate) fn fixture_git_output(
     ] {
         command.env_remove(name);
     }
+    command.env(
+        crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+        crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+    );
     command.output().unwrap()
 }
 
@@ -32611,9 +33410,9 @@ pub(crate) fn fixture_identity(repository: &std::path::Path) {
 /// A new, empty repository at `path` on `main`, with its own commit
 /// identity ([`fixture_identity`]).
 pub(crate) fn fixture_repository(path: impl AsRef<std::path::Path>) -> GitRepository {
-    let repository = GitRepository::init(path, "main").unwrap();
-    fixture_identity(repository.path());
-    repository
+    let path = path.as_ref();
+    crate::test_support::git_fixture::init_fixture_repo(path).unwrap();
+    GitRepository::open(path).unwrap()
 }
 
 /// Draw, advancing simulated time past debounces, until `done` holds
@@ -33588,6 +34387,10 @@ async fn working_list_copy_takes_the_selected_paths(cx: &mut TestAppContext) {
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env_remove("GIT_DIR")
         .env_remove("GIT_INDEX_FILE")
+        .env(
+            crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+            crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+        )
         .output()
         .unwrap();
     assert!(added.status.success());

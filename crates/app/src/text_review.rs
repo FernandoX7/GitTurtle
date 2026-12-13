@@ -967,52 +967,17 @@ mod tests {
     #[test]
     fn review_removes_actionable_partial_ids_and_reset_retains_the_exact_snapshot() {
         use gitturtle_core::{ChangeArea, GitRepository, TextPreview};
-        use std::{fs, process::Command};
+        use std::fs;
         // In this process's test root, named by its process-wide sequence.
         let fixture = crate::preferences::test_directories::TestDirectory::new("text-review");
-        let git = |args: &[&str]| {
-            let mut command = Command::new("git");
-            command
-                .arg("-C")
-                .arg(fixture.path())
-                .args([
-                    "-c",
-                    "user.name=Review Fixture",
-                    "-c",
-                    "user.email=review@example.invalid",
-                    "-c",
-                    "commit.gpgsign=false",
-                    "-c",
-                    "core.hooksPath=/dev/null",
-                ])
-                .args(args)
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_CONFIG_GLOBAL", "/dev/null");
-            for key in [
-                "GIT_DIR",
-                "GIT_WORK_TREE",
-                "GIT_COMMON_DIR",
-                "GIT_INDEX_FILE",
-                "GIT_OBJECT_DIRECTORY",
-                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-                "GIT_CONFIG_COUNT",
-                "GIT_CONFIG_PARAMETERS",
-            ] {
-                command.env_remove(key);
-            }
-            let output = command.output().unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            output.stdout
-        };
-        git(&["init", "--quiet"]);
-        fs::write(fixture.path().join("file.txt"), "a = 1\nold\n").unwrap();
-        git(&["add", "--", "file.txt"]);
-        git(&["commit", "--quiet", "-m", "baseline"]);
-        fs::write(fixture.path().join("file.txt"), "a=1\nnew\n").unwrap();
+        let script = b"commit refs/heads/main\ncommitter Review Fixture <review@example.invalid> 1700000000 +0000\ndata 8\nbaseline\nM 100644 inline file.txt\ndata 10\na = 1\nold\n\ndone\n";
+        crate::test_support::git_fixture::import_fast_import_repo(fixture.path(), script).unwrap();
+        crate::test_support::git_fixture::populate_working_tree(
+            fixture.path(),
+            &[],
+            &[("file.txt", b"a=1\nnew\n")],
+        )
+        .unwrap();
         let repo = GitRepository::open(fixture.path()).unwrap();
         let status = repo.status().unwrap();
         let preview = repo
@@ -1368,13 +1333,52 @@ mod tests {
         gpui::Entity<GitTurtle>,
         &'a mut gpui::VisualTestContext,
     ) {
-        use crate::views::tests::{fixture_git, history_window_from, settle};
-        let (fixture, app, cx) = history_window_from(cx, script).await;
+        use crate::views::tests::{init_app, land_recent_saves_for_test, settle};
+        use gpui_kit::{AppContext as _, component::Root};
+        use std::{cell::RefCell, rc::Rc};
+
+        cx.executor().allow_parking();
+        init_app(cx);
+        let fixture = tempfile::tempdir().unwrap();
         let root = fixture.path().join("narrow");
-        fixture_git(&root, &["reset", "--hard", "--quiet"]);
-        for (path, text) in edits {
-            std::fs::write(root.join(path), text).unwrap();
-        }
+        crate::test_support::git_fixture::import_fast_import_repo(&root, script.as_bytes())
+            .unwrap();
+        let unstaged: Vec<(&str, &[u8])> = edits
+            .iter()
+            .map(|(path, text)| (*path, text.as_bytes()))
+            .collect();
+        crate::test_support::git_fixture::populate_working_tree(&root, &[], &unstaged).unwrap();
+
+        let captured: Rc<RefCell<Option<gpui::Entity<GitTurtle>>>> = Default::default();
+        let observed = captured.clone();
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            let app = cx.new(|cx| {
+                GitTurtle::new(
+                    Some(root),
+                    crate::Preferences::default(),
+                    crate::repository_tabs::Session::default(),
+                    crate::activity::State::default(),
+                    crate::recovery_drafts::State::default(),
+                    window,
+                    cx,
+                )
+            });
+            *captured.borrow_mut() = Some(app.clone());
+            Root::new(app, window, cx)
+        });
+        let app = observed.borrow_mut().take().unwrap();
+        cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(680.)));
+        settle(&app, cx).await;
+        app.read_with(cx, |app, _| app.file_paths.drain());
+        land_recent_saves_for_test(&app, cx);
+        assert_eq!(
+            app.read_with(cx, |app, _| app
+                .profile
+                .as_ref()
+                .map(|profile| (profile.name.clone(), profile.email.clone()))),
+            Some(("Fixture".to_owned(), "fixture@example.invalid".to_owned())),
+            "the app reads the fixture's own identity, never the caller's"
+        );
         cx.update(|window, cx| app.update(cx, |app, cx| app.show_working(window, cx)));
         settle(&app, cx).await;
         crate::path_filter::filters_land(&app, cx);
@@ -2089,6 +2093,15 @@ mod tests {
         panic!("the window still asks for frames after 8");
     }
 
+    fn settle_frames(cx: &mut gpui::VisualTestContext) {
+        for _ in 0..2 {
+            cx.run_until_parked();
+            if cx.update(|window, cx| window.simulate_next_frame(cx)) == 0 {
+                return;
+            }
+        }
+    }
+
     /// Another repository tab, opened while a review of the shown diff is
     /// prepared, keeps this tab's diff warm for its return: the review ends
     /// with its read, and the diff the tab comes back with offers its
@@ -2204,7 +2217,7 @@ mod tests {
         press(cx, "enter");
         app.read_with(cx, |app, _| app.operations.drain());
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         let staged = crate::views::tests::fixture_git_output(
             &fixture.path().join("narrow"),
             &["diff", "--cached", "--name-only"],
@@ -2567,7 +2580,7 @@ mod tests {
         drop(held);
         app.read_with(cx, |app, _| app.operations.drain());
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         let staged = crate::views::tests::fixture_git_output(
             &fixture.path().join("narrow"),
             &["diff", "--cached"],
@@ -2615,7 +2628,7 @@ mod tests {
         drop(held);
         app.read_with(cx, |app, _| app.operations.drain());
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         let staged = crate::views::tests::fixture_git_output(
             &fixture.path().join("narrow"),
             &["diff", "--cached"],
@@ -2658,7 +2671,7 @@ mod tests {
         drop(held);
         app.read_with(cx, |app, _| app.operations.drain());
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         std::fs::remove_file(&lock).unwrap();
         let staged = crate::views::tests::fixture_git_output(
             &fixture.path().join("narrow"),
@@ -2895,7 +2908,7 @@ mod tests {
         app.read_with(cx, |app, _| app.worker.cancel());
         drop(reads);
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         assert!(
             app.read_with(cx, |app, _| app.patch_view.is_none()),
             "the view went with its landing"
@@ -2926,7 +2939,7 @@ mod tests {
         drop(held);
         app.read_with(cx, |app, _| app.operations.drain());
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         std::fs::remove_file(
             fixture
                 .path()
@@ -3836,7 +3849,7 @@ mod tests {
         // A write the click started has run before the index is read.
         app.read_with(cx, |app, _| app.operations.drain());
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         assert_eq!(
             staged_hunks(&fixture),
             unpressed,
@@ -4178,7 +4191,7 @@ mod tests {
         as_the_read_lands(&fixture, &app, cx, area, &hunks_named("BC"), first);
         app.read_with(cx, |app, _| app.operations.drain());
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         assert_eq!(
             (staged_hunks(&fixture), drawn_stage_hunk(cx, row)),
             (String::new(), stage),
@@ -4532,7 +4545,7 @@ mod tests {
         drop(held);
         app.read_with(cx, |app, _| app.operations.drain());
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         std::fs::remove_file(&lock).unwrap();
         if other.is_none() {
             repeat_key(cx, key, repeats, 2);
@@ -4557,7 +4570,7 @@ mod tests {
     ) -> String {
         app.read_with(cx, |app, _| app.operations.drain());
         crate::views::tests::settle(app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         staged_patch(fixture)
     }
 
@@ -4650,7 +4663,7 @@ mod tests {
         drop(held);
         app.read_with(cx, |app, _| app.operations.drain());
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         if ending == Ending::Failed {
             std::fs::remove_file(&lock).unwrap();
         }
@@ -4706,7 +4719,7 @@ mod tests {
         );
         app.read_with(cx, |app, _| app.operations.drain());
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         assert_eq!(staged_patch(&fixture), staged, "{at}: nothing more staged");
         assert_eq!(
             route.view.read_with(cx, |view, _| view.selected_lines()),
@@ -5216,7 +5229,7 @@ mod tests {
         drop(held);
         app.read_with(cx, |app, _| app.operations.drain());
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         std::fs::remove_file(&lock).unwrap();
         assert!(
             app.read_with(cx, |app, _| app.operation_error.is_some()),
@@ -5266,7 +5279,7 @@ mod tests {
         drop(held);
         app.read_with(cx, |app, _| app.operations.drain());
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         app.read_with(cx, |app, _| {
             assert_eq!(
                 app.working_selected,
@@ -5340,7 +5353,7 @@ mod tests {
                 app.worker.wait_idle();
             });
             cx.executor().run_until_parked();
-            crate::tags::tests::draw(cx);
+            native_frames(cx);
             assert!(cx.debug_bounds("empty-state").is_none(), "step {step}");
             app.read_with(cx, |app, _| {
                 assert_eq!(app.patch_view.as_ref(), Some(&route.view), "step {step}");
@@ -5361,7 +5374,7 @@ mod tests {
             }
         }
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         let shown = route
             .editor
             .read_with(cx, |state, _| state.value().to_string());
@@ -5462,7 +5475,7 @@ mod tests {
         drop(held);
         app.read_with(cx, |app, _| app.operations.drain());
         crate::views::tests::settle(app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
     }
 
     /// The staged patch of the fixture, as Git reads it.
@@ -6236,7 +6249,7 @@ mod tests {
         );
         drop(reads);
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         route.assert_landed(
             &app,
             cx,
@@ -6270,7 +6283,7 @@ mod tests {
         app.read_with(cx, |app, _| app.worker.cancel());
         drop(reads);
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         app.read_with(cx, |app, cx| {
             assert!(!app.lands_partial_write(cx), "nothing waits on the view");
             assert!(app.patch_view.is_none(), "the view went with its landing");
@@ -6380,7 +6393,7 @@ mod tests {
         std::fs::set_permissions(&notes, std::fs::Permissions::from_mode(0o000)).unwrap();
         drop(reads);
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         std::fs::set_permissions(&notes, std::fs::Permissions::from_mode(0o644)).unwrap();
         let staged = staged_patch(&fixture);
         assert!(

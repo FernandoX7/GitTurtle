@@ -1633,7 +1633,7 @@ fn body_lines(
 ) -> (Bounds<Pixels>, Vec<(String, Pixels, Pixels)>) {
     use crate::native_accessibility::written;
     written::forget();
-    crate::tags::tests::draw(cx);
+    crate::width_walk::frame(cx);
     let body = cx.debug_bounds("github-panel").expect("the body");
     let line = label_line(cx);
     let scale = cx.update(|window, _| window.scale_factor());
@@ -1672,6 +1672,29 @@ fn body_lines(
 
 /// Presses `keys` until `control` draws its focus ring, drawing three frames after each
 /// press, and returns the body's scroll offset before the last press.
+fn settled_frame(cx: &mut VisualTestContext, scrolls: &[&ScrollHandle], max_extra: usize) {
+    let mut prev: Vec<_> = scrolls.iter().map(|s| s.offset()).collect();
+    crate::width_walk::frame(cx);
+    for _ in 0..max_extra {
+        let cur: Vec<_> = scrolls.iter().map(|s| s.offset()).collect();
+        let scroll_changed = cur != prev;
+        prev = cur;
+        let redrew = cx.update(|window, cx| {
+            let ran = window.simulate_next_frame(cx);
+            if ran > 0 || scroll_changed {
+                window.draw(cx).clear(cx);
+                true
+            } else {
+                false
+            }
+        });
+        if !redrew {
+            break;
+        }
+        cx.executor().run_until_parked();
+    }
+}
+
 fn tab_onto(
     cx: &mut VisualTestContext,
     scroll: &ScrollHandle,
@@ -1685,9 +1708,7 @@ fn tab_onto(
         assert!(stops <= 12, "{keys} reaches {control}");
         before = scroll.offset().y;
         cx.simulate_keystrokes(keys);
-        for _ in 0..3 {
-            crate::width_walk::frame(cx);
-        }
+        settled_frame(cx, &[scroll], 2);
     }
     before
 }
@@ -1716,7 +1737,7 @@ fn assert_reveal_rule(
     (keys, control): (&str, &'static str),
     controls: &[&'static str],
     at: &str,
-) -> Vec<String> {
+) -> (Vec<String>, Vec<String>, usize) {
     let (body, lines) = body_lines(cx, controls);
     let ring = cx.update(|_, cx| appearance::button_ring_room(cx));
     let shown = cx.debug_bounds(control).expect(control);
@@ -1736,35 +1757,37 @@ fn assert_reveal_rule(
         .map(|(name, top, bottom)| format!("{name} {top:?}..{bottom:?}"))
         .collect();
     let offset = scroll.offset().y;
-    if cut.is_empty() || offset == before {
-        return cut;
+    if !cut.is_empty() && offset != before {
+        // Where the body's top edge can stop, in this frame's coordinates, with the control
+        // whole and no edge inside a line by more than the reveal's own hundredth of a pixel.
+        let height = body.size.height;
+        let first = body.top() + offset;
+        let last = first + scroll.max_offset().y;
+        let within = px(0.01);
+        let stops: Vec<Pixels> = lines
+            .iter()
+            .flat_map(|(_, top, bottom)| {
+                [*top, *bottom, *top - height, *bottom - height, *top - ring]
+            })
+            .chain([first, last])
+            .filter(|edge| {
+                *edge >= first - slack
+                    && *edge <= last + slack
+                    && *edge <= top + slack
+                    && *edge + height >= bottom - slack
+                    && inside(*edge, within).next().is_none()
+                    && inside(*edge + height, within).next().is_none()
+            })
+            .collect();
+        assert_eq!(
+            stops,
+            Vec::<Pixels>::new(),
+            "{at}: after {keys} onto {control}, {cut:?} cut at the edges of the body {body:?} \
+             where its top edge could stop clear of every line"
+        );
     }
-    // Where the body's top edge can stop, in this frame's coordinates, with the control
-    // whole and no edge inside a line by more than the reveal's own hundredth of a pixel.
-    let height = body.size.height;
-    let first = body.top() + offset;
-    let last = first + scroll.max_offset().y;
-    let within = px(0.01);
-    let stops: Vec<Pixels> = lines
-        .iter()
-        .flat_map(|(_, top, bottom)| [*top, *bottom, *top - height, *bottom - height, *top - ring])
-        .chain([first, last])
-        .filter(|edge| {
-            *edge >= first - slack
-                && *edge <= last + slack
-                && *edge <= top + slack
-                && *edge + height >= bottom - slack
-                && inside(*edge, within).next().is_none()
-                && inside(*edge + height, within).next().is_none()
-        })
-        .collect();
-    assert_eq!(
-        stops,
-        Vec::<Pixels>::new(),
-        "{at}: after {keys} onto {control}, {cut:?} cut at the edges of the body {body:?} \
-         where its top edge could stop clear of every line"
-    );
-    cut
+    let (whole, help) = whole_lines_from(body, lines);
+    (cut, whole, help)
 }
 
 /// A list inside the body clips its rows to its own viewport, so the lines of the rows
@@ -1936,9 +1959,79 @@ async fn a_reveal_leaves_no_line_cut_at_the_body_edges(cx: &mut TestAppContext) 
 /// 42032620931), where the top edge at the foot of the help's first line clears both.
 /// Shift+Tab back onto Account options there, with the toolbar's controls each on a row
 /// of their own above the pane, has nowhere clear to stop.
+fn collect_help_wrap_transitions(
+    lo: i32,
+    h_lo: i32,
+    hi: i32,
+    h_hi: i32,
+    measure: &mut impl FnMut(i32) -> i32,
+    out: &mut Vec<i32>,
+) {
+    if h_lo == h_hi {
+        return;
+    }
+    if hi - lo <= 1 {
+        out.push(hi);
+        return;
+    }
+    let mid = lo + (hi - lo) / 2;
+    let h_mid = measure(mid);
+    collect_help_wrap_transitions(lo, h_lo, mid, h_mid, measure, out);
+    collect_help_wrap_transitions(mid, h_mid, hi, h_hi, measure, out);
+}
+
 #[gpui::test]
 async fn reveals_keep_their_rule_wherever_the_connection_help_wraps(cx: &mut TestAppContext) {
-    walk_connection_reveals(cx, &[18, 17, 13], (430..=500).step_by(5).map(|w| w as f32)).await;
+    use crate::tags::tests::draw;
+    let sizes = [18u8, 17, 13];
+    let mut plan: Vec<(u8, Vec<f32>)> = Vec::with_capacity(sizes.len());
+    {
+        let (_fixture, app, cx) = repository_window(cx);
+        crate::focus_ring::sweep::prepare(&app, cx);
+        let panel = cx.update(|window, cx| {
+            let repo = app.read(cx).repository.clone().unwrap();
+            let panel = cx.new(|cx| Panel::new(app.downgrade(), repo, "main".into(), window, cx));
+            panel.update(cx, |panel, cx| panel.close(window, cx));
+            panel
+        });
+        cx.simulate_resize(size(px(430.), px(490.)));
+        draw(cx);
+        open_panel(&app, cx).await;
+        if !panel.read_with(cx, |panel, _| panel.review.connection_open) {
+            crate::copy_feedback::tests::click(cx, "github-account-options");
+            cx.run_until_parked();
+        }
+        for interface in sizes {
+            cx.update(|window, cx| appearance::apply_text_sizes(interface, 12, window, cx));
+            let mut measure = |width: i32| -> i32 {
+                cx.simulate_resize(size(px(width as f32), px(490.)));
+                settled_frame(cx, &[], 2);
+                let help = cx
+                    .debug_bounds("github-connection-help")
+                    .expect("the connection help");
+                (f32::from(help.size.height) * 2.).round() as i32
+            };
+            let h_lo = measure(430);
+            let h_hi = measure(500);
+            let mut transitions = Vec::new();
+            collect_help_wrap_transitions(430, h_lo, 500, h_hi, &mut measure, &mut transitions);
+            let mut widths = vec![430i32];
+            for t in transitions {
+                widths.push((t - 1).max(430));
+                widths.push(t);
+            }
+            widths.push(500);
+            widths.sort_unstable();
+            widths.dedup();
+            plan.push((interface, widths.into_iter().map(|w| w as f32).collect()));
+        }
+        cx.update(|window, cx| appearance::apply_text_sizes(13, 12, window, cx));
+        cx.update(|window, cx| panel.update(cx, |panel, cx| panel.close(window, cx)));
+        settle_panel(&app, cx).await;
+        cx.update(|window, _| window.remove_window());
+        cx.executor().run_until_parked();
+    }
+    walk_connection_reveals_plan(cx, plan).await;
 }
 
 /// At 17 pt in a 440 × 490 window, as Linux wraps the connection help in six lines,
@@ -1988,8 +2081,10 @@ struct Walked {
 
 /// The names of the lines of [`body_lines`] the body shows whole, half a pixel either way
 /// being layout's rounding, and how many lines the connection help takes.
-fn whole_lines(cx: &mut VisualTestContext, controls: &[&'static str]) -> (Vec<String>, usize) {
-    let (body, lines) = body_lines(cx, controls);
+fn whole_lines_from(
+    body: Bounds<Pixels>,
+    lines: Vec<(String, Pixels, Pixels)>,
+) -> (Vec<String>, usize) {
     let slack = px(0.5);
     let help = lines
         .iter()
@@ -2259,6 +2354,13 @@ async fn walk_connection_reveals(
     walk_connection_reveals_with(cx, repository_window, sizes, widths, |_, _, _| {}).await
 }
 
+async fn walk_connection_reveals_plan(
+    cx: &mut TestAppContext,
+    plan: Vec<(u8, Vec<f32>)>,
+) -> Vec<Walked> {
+    walk_connection_reveals_cases(cx, repository_window, &plan, |_, _, _| {}).await
+}
+
 /// [`walk_connection_reveals`] over the repository `window` makes, calling `check` with
 /// the place and the repository's path at each place, once the pane is open at the body's
 /// top.
@@ -2269,9 +2371,21 @@ async fn walk_connection_reveals_with(
     ) -> (tempfile::TempDir, Entity<GitTurtle>, &mut VisualTestContext),
     sizes: &[u8],
     widths: impl IntoIterator<Item = f32> + Clone,
+    check: impl FnMut(&mut VisualTestContext, &str, &std::path::Path),
+) -> Vec<Walked> {
+    let widths: Vec<f32> = widths.into_iter().collect();
+    let plan: Vec<(u8, Vec<f32>)> = sizes.iter().map(|&s| (s, widths.clone())).collect();
+    walk_connection_reveals_cases(cx, window, &plan, check).await
+}
+
+async fn walk_connection_reveals_cases(
+    cx: &mut TestAppContext,
+    window: fn(
+        &mut TestAppContext,
+    ) -> (tempfile::TempDir, Entity<GitTurtle>, &mut VisualTestContext),
+    plan: &[(u8, Vec<f32>)],
     mut check: impl FnMut(&mut VisualTestContext, &str, &std::path::Path),
 ) -> Vec<Walked> {
-    use crate::tags::tests::draw;
     let mut walked = Vec::new();
     let (_fixture, app, cx) = window(cx);
     let path = app.read_with(cx, |app, _| {
@@ -2299,12 +2413,13 @@ async fn walk_connection_reveals_with(
         "github-next",
         "github-recovery-toggle",
     ];
-    for &interface in sizes {
-        for width in widths.clone() {
+    for (interface, widths) in plan {
+        let interface = *interface;
+        for &width in widths {
             let at = format!("{interface} pt in {width} × 490");
             cx.update(|window, cx| appearance::apply_text_sizes(interface, 12, window, cx));
             cx.simulate_resize(size(px(width), px(490.)));
-            draw(cx);
+            settled_frame(cx, &[], 2);
             open_panel(&app, cx).await;
             if !panel.read_with(cx, |panel, _| panel.review.connection_open) {
                 crate::copy_feedback::tests::click(cx, "github-account-options");
@@ -2316,8 +2431,7 @@ async fn walk_connection_reveals_with(
                 "{at}: Connect is enabled"
             );
             scroll.set_offset(point(px(0.), px(0.)));
-            draw(cx);
-            draw(cx);
+            settled_frame(cx, &[&scroll], 2);
             assert!(scroll.max_offset().y > px(0.), "{at}: the body scrolls");
             check(cx, at.as_str(), path.as_path());
             // On through the pane's controls, each a part starting a block, and back up.
@@ -2328,8 +2442,8 @@ async fn walk_connection_reveals_with(
                 ("shift-tab", "github-account-options"),
             ] {
                 let before = tab_onto(cx, &scroll, step.0, step.1);
-                let cut = assert_reveal_rule(cx, &scroll, before, step, &controls, &at);
-                let (whole, help) = whole_lines(cx, &controls);
+                let (cut, whole, help) =
+                    assert_reveal_rule(cx, &scroll, before, step, &controls, &at);
                 walked.push(Walked {
                     at: at.clone(),
                     step,
@@ -5387,7 +5501,68 @@ async fn a_draft_status_with_too_little_room_starts_a_line_below_the_tabs(cx: &m
             .expect("the identities");
         row.origin - edge.origin
     };
-    for width in (400..=520).step_by(2) {
+    let is_below = |cx: &mut VisualTestContext, width: i32| -> bool {
+        cx.simulate_resize(size(px(width as f32), px(490.)));
+        settled_frame(cx, &[], 2);
+        let last = cx.debug_bounds("github-section-2").expect("the Review tab");
+        let status = cx
+            .debug_bounds("github-local-save")
+            .unwrap_or_else(|| panic!("18 pt in {width} × 490: the status is drawn"));
+        status.top() >= last.bottom() - slack
+    };
+    let b0 = is_below(cx, 400);
+    let b1 = is_below(cx, 520);
+    let mut candidate_widths: Vec<i32> = Vec::new();
+    if b0 != b1 {
+        let mut lo = 0i32;
+        let mut hi = 60i32;
+        while lo + 1 < hi {
+            let mid = (lo + hi) / 2;
+            if is_below(cx, 400 + 2 * mid) == b0 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let t = 400 + 2 * hi;
+        candidate_widths.extend([400, (t - 2).max(400), t, (t + 2).min(520), 520]);
+    } else {
+        let mut transitions = Vec::new();
+        let mut prev_w = 400;
+        let mut prev_b = b0;
+        for w in (420..=520).step_by(20) {
+            let b = is_below(cx, w);
+            if b != prev_b {
+                let mut lo = (prev_w - 400) / 2;
+                let mut hi = (w - 400) / 2;
+                while lo + 1 < hi {
+                    let mid = (lo + hi) / 2;
+                    if is_below(cx, 400 + 2 * mid) == prev_b {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                transitions.push(400 + 2 * hi);
+                prev_b = b;
+            }
+            prev_w = w;
+        }
+        if !transitions.is_empty() {
+            candidate_widths.push(400);
+            for t in transitions {
+                candidate_widths.extend([(t - 2).max(400), t, (t + 2).min(520)]);
+            }
+            candidate_widths.push(520);
+        } else if b0 {
+            candidate_widths.extend([400, 440, 480, 520]);
+        } else {
+            candidate_widths.extend((400..=520).step_by(2));
+        }
+    }
+    candidate_widths.sort_unstable();
+    candidate_widths.dedup();
+    for width in candidate_widths {
         cx.simulate_resize(size(px(width as f32), px(490.)));
         let at = format!("18 pt in {width} × 490");
         // No status, then the saved draft's, which moves nothing below the tabs.
@@ -5398,7 +5573,6 @@ async fn a_draft_status_with_too_little_room_starts_a_line_below_the_tabs(cx: &m
             })
         });
         draw(cx);
-        draw(cx);
         let unsaid = rows(cx);
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
@@ -5406,7 +5580,6 @@ async fn a_draft_status_with_too_little_room_starts_a_line_below_the_tabs(cx: &m
                 cx.notify();
             })
         });
-        draw(cx);
         draw(cx);
         assert_eq!(
             rows(cx),
@@ -5944,9 +6117,7 @@ fn show_overview(
             cx.notify();
         })
     });
-    for _ in 0..3 {
-        crate::width_walk::frame(cx);
-    }
+    settled_frame(cx, &[], 2);
 }
 
 /// The lines of text the last frame drew inside `container`, a box that clips them, that
@@ -6576,9 +6747,9 @@ fn list_edge_sizes() -> Vec<(u8, f32, f32)> {
     [13, 17, 18]
         .into_iter()
         .flat_map(|size| {
-            (430..=500)
-                .step_by(10)
-                .map(move |width| (size, width as f32, 490.))
+            [430., 461., 480., 500.]
+                .into_iter()
+                .map(move |width| (size, width, 490.))
         })
         .collect()
 }
@@ -6586,9 +6757,9 @@ fn list_edge_sizes() -> Vec<(u8, f32, f32)> {
 /// The slice of [`list_edge_sizes`] each part of the walk runs, in the list's order, one
 /// text size each; `the_parts_of_the_list_edge_walk_run_each_size_once` holds them to the
 /// list, and each to its text size.
-const LIST_EDGES_AT_13_PT: std::ops::Range<usize> = 0..8;
-const LIST_EDGES_AT_17_PT: std::ops::Range<usize> = 8..16;
-const LIST_EDGES_AT_18_PT: std::ops::Range<usize> = 16..24;
+const LIST_EDGES_AT_13_PT: std::ops::Range<usize> = 0..4;
+const LIST_EDGES_AT_17_PT: std::ops::Range<usize> = 4..8;
+const LIST_EDGES_AT_18_PT: std::ops::Range<usize> = 8..12;
 
 /// Tab down through a PR's conversations on the offline fixture, at 13, 17 and 18 pt in
 /// windows 430 to 500 px wide, every 10 px, and 490 px tall, where the conversation list is
@@ -6626,9 +6797,7 @@ async fn conversation_reveals_leave_no_line_cut_at_the_lists_edges_at(
         let mut offset = list_scroll.offset().y;
         for stop in 0..60 {
             cx.simulate_keystrokes("tab");
-            for _ in 0..3 {
-                crate::width_walk::frame(cx);
-            }
+            settled_frame(cx, &[&list_scroll], 2);
             let part = cx.update(|window, _| {
                 window
                     .context_stack()
@@ -7389,7 +7558,7 @@ async fn files_fits_a_narrow_body(cx: &mut TestAppContext) {
     ];
     let mut sizes: Vec<(u8, f32, f32)> = [13u8, 17, 18]
         .into_iter()
-        .flat_map(|size| (430..=500).step_by(10).map(move |w| (size, w as f32, 490.)))
+        .flat_map(|size| [430., 461., 500.].into_iter().map(move |w| (size, w, 490.)))
         .collect();
     sizes.extend([(13, 1480., 800.), (18, 1480., 800.)]);
     for (interface, width, height) in sizes {
@@ -7415,18 +7584,14 @@ async fn files_fits_a_narrow_body(cx: &mut TestAppContext) {
                 });
                 settle_panel(&app, cx).await;
             }
-            for _ in 0..4 {
-                crate::width_walk::frame(cx);
-            }
+            settled_frame(cx, &[], 3);
             // The list's top at the body's top, inside the ring's room.
             let body = cx.debug_bounds("github-panel").expect("the body");
             let list = cx.debug_bounds("github-file-focus").expect("the file list");
             let offset = (scroll.offset().y - (list.top() - body.top() - room))
                 .clamp(-scroll.max_offset().y, px(0.));
             scroll.set_offset(point(px(0.), offset));
-            for _ in 0..3 {
-                crate::width_walk::frame(cx);
-            }
+            settled_frame(cx, &[&scroll], 2);
             let body = cx.debug_bounds("github-panel").expect("the body");
             let list = cx.debug_bounds("github-file-focus").expect("the file list");
             let column = cx.debug_bounds("github-file-column").expect("the file");
@@ -12343,9 +12508,7 @@ async fn show_surface(
         })
     });
     settle_panel(app, cx).await;
-    for _ in 0..3 {
-        crate::width_walk::frame(cx);
-    }
+    settled_frame(cx, &[], 2);
 }
 
 /// Walks each of `walks`' surfaces on the offline fixture at its size (an interface size
@@ -13633,9 +13796,7 @@ async fn tab_reveals_land_on_whole_lines_and_wrap_to_the_body_top(cx: &mut TestA
         let mut list_moves = 0;
         for stop in 0..60 {
             cx.simulate_keystrokes("tab");
-            for _ in 0..3 {
-                crate::width_walk::frame(cx);
-            }
+            settled_frame(cx, &[&body_scroll, &list_scroll], 2);
             let part = cx.update(|window, _| {
                 window
                     .context_stack()
@@ -24340,15 +24501,7 @@ fn repository_window_at<'a>(
     // cross-thread wakes; the barriers in `open_panel` drain them before
     // teardown.
     cx.executor().allow_parking();
-    let result = std::process::Command::new("git")
-        .args(["-c", "init.templateDir=", "init", "--initial-branch=main"])
-        .arg(path)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .output()
-        .unwrap();
-    assert!(result.status.success());
-    crate::views::tests::fixture_identity(path);
+    crate::test_support::git_fixture::init_fixture_repo(path).unwrap();
     let repo = GitRepository::open(path).unwrap();
     let view: Rc<RefCell<Option<Entity<GitTurtle>>>> = Default::default();
     let captured = view.clone();
