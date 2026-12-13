@@ -1369,9 +1369,44 @@ class WorkflowCommandTests(unittest.TestCase):
                 "cache-hit": "true",
                 "cache-restore-seconds": "6.4",
                 "wall-seconds": "182.3",
-                "compile-seconds": "161.4",
+                "compile-seconds": "160.1",
                 "peak-rss-mib": "2048.0",
             })
+
+            # Warm builds must never let doctests inflate compile-seconds above primary wall-seconds.
+            warm_dir = Path(tmp) / "warm"
+            warm_dir.mkdir()
+            (warm_dir / "test-build.json").write_text(json.dumps({
+                "schema_version": 1, "name": "test-build", "elapsed_seconds": 1.5,
+                "cargo_compilation_seconds": 0.5, "peak_rss_bytes": 512 * 1024 * 1024,
+            }))
+            (warm_dir / "doctests.json").write_text(json.dumps({
+                "schema_version": 1, "name": "doctests", "elapsed_seconds": 10.0,
+                "cargo_compilation_seconds": 2.0, "peak_rss_bytes": 256 * 1024 * 1024,
+            }))
+            self.assertEqual(metrics.summary_outputs(warm_dir), {
+                "wall-seconds": "1.5",
+                "compile-seconds": "0.5",
+                "peak-rss-mib": "512.0",
+            })
+
+            # Warm cache-seed Arch runs (rust-toolchain + rust-cache-restore only) or early
+            # nextest-install failures must never emit setup timings/RSS as build metrics.
+            for aux_name in ("rust-toolchain", "nextest-install"):
+                aux_dir = Path(tmp) / f"aux-{aux_name}"
+                aux_dir.mkdir()
+                (aux_dir / f"{aux_name}.json").write_text(json.dumps({
+                    "schema_version": 1, "name": aux_name, "elapsed_seconds": 6.0,
+                    "peak_rss_bytes": 593 * 1024 * 1024,
+                }))
+                (aux_dir / "rust-cache-restore.json").write_text(json.dumps({
+                    "schema_version": 1, "name": "rust-cache-restore", "elapsed_seconds": 12.1,
+                    "cache": {"hit": True, "restore_seconds": 12.1},
+                }))
+                self.assertEqual(metrics.summary_outputs(aux_dir), {
+                    "cache-hit": "true",
+                    "cache-restore-seconds": "12.1",
+                })
 
             # --prefix-os emits macos- / linux- keys and emits nothing for unknown OS.
             for runner_os, expected_prefix in (("macOS", "macos-"), ("Linux", "linux-"), ("Windows", None)):

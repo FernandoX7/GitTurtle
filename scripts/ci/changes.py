@@ -8,6 +8,7 @@ information selects all lanes; malformed or missing gate information fails.
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import math
 import os
@@ -424,6 +425,18 @@ def transfer_results(needs: dict) -> list[str]:
     return results
 
 
+KNOWN_JOB_RESULTS = frozenset({"success", "failure", "cancelled", "skipped"})
+KNOWN_PRIVACY_STATUSES = frozenset({*PRIVACY_RESULTS, "scan"})
+
+
+def _safe_enum_repr(value: object, allowed: frozenset[str]) -> str:
+    if value is None:
+        return "None"
+    if isinstance(value, str) and value in allowed:
+        return repr(value)
+    return "'unexpected'"
+
+
 def gate(needs: object) -> list[str]:
     if not isinstance(needs, dict) or set(needs) != {"changes", CI_TESTS_JOB, PRIVACY_JOB, *JOBS}:
         raise PolicyError("missing or unexpected job results")
@@ -449,7 +462,8 @@ def gate(needs: object) -> list[str]:
     elif ci_tests_result == "skipped" and seed:
         results = [f"{CI_TESTS_JOB}: not needed by classification"]
     else:
-        raise PolicyError(f"{CI_TESTS_JOB}: required result was not successful ({ci_tests_result!r})")
+        safe_result = _safe_enum_repr(ci_tests_result, KNOWN_JOB_RESULTS)
+        raise PolicyError(f"{CI_TESTS_JOB}: required result was not successful ({safe_result})")
     for job, lane in JOBS.items():
         entry = needs[job]
         result = entry.get("result") if isinstance(entry, dict) else None
@@ -458,7 +472,8 @@ def gate(needs: object) -> list[str]:
         elif result == "skipped" and not job_required(job, plan):
             results.append(f"{job}: not needed by classification")
         else:
-            raise PolicyError(f"{job}: required result was not successful ({result!r})")
+            safe_result = _safe_enum_repr(result, KNOWN_JOB_RESULTS)
+            raise PolicyError(f"{job}: required result was not successful ({safe_result})")
     if not (is_cache_seed(plan) and needs[TRANSFER_JOB].get("result") == "skipped"):
         results += transfer_results(needs)
     entry = needs[PRIVACY_JOB]
@@ -475,7 +490,9 @@ def gate(needs: object) -> list[str]:
     elif result == "success" and isinstance(status, str) and status in PRIVACY_RESULTS:
         results.append(PRIVACY_RESULTS[status])
     else:
-        raise PolicyError(f"{PRIVACY_JOB}: required result was not successful ({result!r}, {status!r})")
+        safe_result = _safe_enum_repr(result, KNOWN_JOB_RESULTS)
+        safe_status = _safe_enum_repr(status, KNOWN_PRIVACY_STATUSES)
+        raise PolicyError(f"{PRIVACY_JOB}: required result was not successful ({safe_result}, {safe_status})")
     return results
 
 
@@ -507,9 +524,9 @@ def _sanitize_inline(text: str) -> str:
     cleaned = "".join(
         ch for ch in str(text).translate(LINE_SEPARATORS)
         if not (ch < " " or "\x7f" <= ch <= "\x9f")
-    )
-    cleaned = cleaned.replace("|", "&#124;").replace("`", "&#96;").replace("##[", "#\\x23[")
-    return cleaned[:240]
+    )[:240]
+    cleaned = html.escape(cleaned, quote=False)
+    return cleaned.replace("|", "&#124;").replace("`", "&#96;").replace("##[", "#\\x23[")
 
 
 def _parse_metric(outputs: object, key: str) -> float | None:
@@ -536,17 +553,25 @@ def _parse_cache_hit(outputs: object, key: str = "cache-hit") -> str | None:
 def _format_duration(seconds: float | None) -> str:
     if seconds is None:
         return "—"
-    if seconds < 60.0:
+    if round(seconds, 1) < 60.0:
         return f"{seconds:.1f}s"
     total = round(seconds)
     mins, secs = divmod(total, 60)
     return f"{mins}m {secs:02d}s"
 
 
+def _format_cache(hit: str | None, restore_seconds: float | None) -> str | None:
+    if hit is None:
+        return None
+    if restore_seconds is not None:
+        return f"{hit} ({_format_duration(restore_seconds)})"
+    return hit
+
+
 def _format_rss(mib: float | None) -> str:
     if mib is None:
         return "—"
-    if mib >= 1024.0:
+    if round(mib) >= 1024:
         return f"{mib / 1024.0:.2f} GiB"
     return f"{mib:.0f} MiB"
 
@@ -622,9 +647,15 @@ def _wave1_metrics(job: str, result: object, outputs: object, plan: dict | None,
         detail = f"`{plan['reason']}`" if plan is not None else "classification unavailable"
         return "—", "—", "—", detail
     if job == "rust-clippy":
-        mac_hit = _parse_cache_hit(outputs, "macos-cache-hit")
-        lin_hit = _parse_cache_hit(outputs, "linux-cache-hit")
-        cache_parts = ([f"mac: {mac_hit}"] if mac_hit else []) + ([f"lin: {lin_hit}"] if lin_hit else [])
+        mac_cache = _format_cache(
+            _parse_cache_hit(outputs, "macos-cache-hit"),
+            _parse_metric(outputs, "macos-cache-restore-seconds"),
+        )
+        lin_cache = _format_cache(
+            _parse_cache_hit(outputs, "linux-cache-hit"),
+            _parse_metric(outputs, "linux-cache-restore-seconds"),
+        )
+        cache_parts = ([f"mac: {mac_cache}"] if mac_cache else []) + ([f"lin: {lin_cache}"] if lin_cache else [])
         mac_wall = _parse_metric(outputs, "macos-wall-seconds")
         lin_wall = _parse_metric(outputs, "linux-wall-seconds")
         wall_parts = ([f"mac: {_format_duration(mac_wall)}"] if mac_wall is not None else []) + (
@@ -650,6 +681,7 @@ def _wave1_metrics(job: str, result: object, outputs: object, plan: dict | None,
         )
         return "—", "—", "—", detail
     cache_hit = _parse_cache_hit(outputs)
+    cache_display = _format_cache(cache_hit, _parse_metric(outputs, "cache-restore-seconds"))
     wall = _parse_metric(outputs, "wall-seconds")
     comp = _parse_metric(outputs, "compile-seconds")
     rss = _parse_metric(outputs, "peak-rss-mib")
@@ -663,12 +695,12 @@ def _wave1_metrics(job: str, result: object, outputs: object, plan: dict | None,
         timing = "—"
     if result == "skipped":
         detail = "not needed" if required is False else "—"
-    elif ran and seed and cache_hit == "hit" and wall is None:
+    elif ran and seed and cache_hit == "hit":
         detail = "cache hit (seed short-circuit)"
     elif job.startswith("rust-build-"):
-        detail = "nextest archive + doctests" if ran else "—"
+        detail = ("cache seed (nextest archive + doctests)" if seed else "nextest archive + doctests") if ran else "—"
     elif job == "rust-release-macos":
-        detail = "release + bundle check" if ran else "—"
+        detail = ("cache seed (release + bundle check)" if seed else "release + bundle check") if ran else "—"
     elif job == "rust-format":
         detail = "`cargo fmt --check`" if ran else "—"
     elif job == CI_TESTS_JOB:
@@ -679,7 +711,7 @@ def _wave1_metrics(job: str, result: object, outputs: object, plan: dict | None,
         detail = "static site checks" if ran else "—"
     else:
         detail = "—"
-    return cache_hit or "—", timing, _format_rss(rss), detail
+    return cache_display or "—", timing, _format_rss(rss), detail
 
 
 def _wave2_detail(job: str, result: object, outputs: object, plan: dict | None, *, required: bool | None) -> str:
@@ -695,10 +727,16 @@ def _wave2_detail(job: str, result: object, outputs: object, plan: dict | None, 
         )
     if job == PRIVACY_JOB:
         shards = image_privacy_shards(plan["image_count"]) if plan is not None else None
-        if result == "skipped" and plan is not None and not plan["has_images"]:
-            if plan["reason"] in ("manual-full-validation", "scheduled-cache-seed", "main-no-comparison"):
-                return "NOT scanned (`no-comparison`)"
-            return "no added/changed raster images (`no-images`)"
+        if result == "skipped":
+            if plan is not None and not plan["has_images"]:
+                if plan["reason"] in ("manual-full-validation", "scheduled-cache-seed", "main-no-comparison"):
+                    return "NOT scanned (`no-comparison`)"
+                return "no added/changed raster images (`no-images`)"
+            return "—"
+        if result == "failure":
+            return "scan failed"
+        if result == "cancelled":
+            return "cancelled"
         status = outputs.get("status") if isinstance(outputs, dict) else None
         if result == "success" and isinstance(status, str) and status in PRIVACY_RESULTS:
             if status == "scanned":
@@ -709,18 +747,31 @@ def _wave2_detail(job: str, result: object, outputs: object, plan: dict | None, 
             if status == "unavailable":
                 return "NOT scanned (`unavailable` — secret absent)"
             return "NOT scanned (`no-comparison`)"
-        return "missing/unexpected status"
+        return "missing/unexpected status" if result == "success" else "—"
     return "—"
 
 
 def render_dashboard(needs: object, *, error: str | None = None) -> str:
     """Render a deterministic, offline, sanitized Markdown CI Health Dashboard."""
-    verdict = "✅ PASS" if error is None else f"❌ FAIL — {_sanitize_inline(error)}"
+    if error is None:
+        verdict = "✅ PASS"
+    else:
+        clean_error = _sanitize_inline(error).strip()
+        verdict = f"❌ FAIL — {clean_error}" if clean_error else "❌ FAIL"
     lines = ["## CI Health Dashboard", "", f"**Gate verdict:** {verdict}", ""]
     plan = _try_extract_plan(needs)
     if plan is not None:
         seed = is_cache_seed(plan)
-        path_display = str(plan["path_count"]) if plan["path_count"] is not None else "fallback (full)"
+        if plan["path_count"] is not None:
+            path_display = str(plan["path_count"])
+        elif seed:
+            path_display = "n/a (scheduled)"
+        elif plan["reason"] == "manual-full-validation":
+            path_display = "n/a (manual)"
+        elif plan["reason"] == "main-no-comparison":
+            path_display = "n/a (initial)"
+        else:
+            path_display = "fallback (full)"
         img_count = plan["image_count"]
         shards = image_privacy_shards(img_count)
         if plan["has_images"]:

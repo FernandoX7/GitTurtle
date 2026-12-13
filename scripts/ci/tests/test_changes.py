@@ -685,11 +685,14 @@ class DashboardTests(unittest.TestCase):
         for job in ("rust-build-macos", "rust-build-ubuntu", "rust-build-arch", "rust-release-macos"):
             with self.subTest(job=job):
                 self.assertIn("      cache-hit: ${{ steps.setup.outputs.cache-hit }}\n", jobs[job])
+                self.assertIn("      cache-restore-seconds: ${{ steps.summary.outputs.cache-restore-seconds }}\n", jobs[job])
                 self.assertIn("      wall-seconds: ${{ steps.summary.outputs.wall-seconds }}\n", jobs[job])
                 self.assertIn("      peak-rss-mib: ${{ steps.summary.outputs.peak-rss-mib }}\n", jobs[job])
                 self.assertIn('--github-output "$GITHUB_OUTPUT"', jobs[job])
         self.assertIn("      macos-cache-hit: ${{ steps.summary.outputs.macos-cache-hit }}\n", jobs["rust-clippy"])
+        self.assertIn("      macos-cache-restore-seconds: ${{ steps.summary.outputs.macos-cache-restore-seconds }}\n", jobs["rust-clippy"])
         self.assertIn("      linux-cache-hit: ${{ steps.summary.outputs.linux-cache-hit }}\n", jobs["rust-clippy"])
+        self.assertIn("      linux-cache-restore-seconds: ${{ steps.summary.outputs.linux-cache-restore-seconds }}\n", jobs["rust-clippy"])
         self.assertIn('--github-output "$GITHUB_OUTPUT" --prefix-os', jobs["rust-clippy"])
 
     def test_render_dashboard_shows_classification_waves_cache_timings_and_rss(self):
@@ -697,6 +700,7 @@ class DashboardTests(unittest.TestCase):
         needs = needs_for(plan)
         needs["rust-build-macos"]["outputs"] = {
             "cache-hit": "true",
+            "cache-restore-seconds": "14.2",
             "wall-seconds": "254.2",
             "compile-seconds": "210.5",
             "peak-rss-mib": "3210.4",
@@ -709,6 +713,7 @@ class DashboardTests(unittest.TestCase):
         }
         needs["rust-clippy"]["outputs"] = {
             "macos-cache-hit": "true",
+            "macos-cache-restore-seconds": "8.4",
             "macos-wall-seconds": "195.0",
             "macos-peak-rss-mib": "1536.0",
             "linux-cache-hit": "true",
@@ -726,16 +731,16 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("| `classified-paths` | 2 | `product` | yes | no | no | yes (1 file, 1 shard) | no |", dashboard)
         self.assertIn("### Wave 1 — Classification, Build, Clippy, Release & Tooling", dashboard)
         self.assertIn("### Wave 2 — Test Shards, Package Transfer & Image Privacy", dashboard)
-        self.assertIn("| Rust build · macos-15 | `product` | ✅ success | hit | 4m 14s (compile 3m 30s) | 3.14 GiB | nextest archive + doctests |", dashboard)
+        self.assertIn("| Rust build · macos-15 | `product` | ✅ success | hit (14.2s) | 4m 14s (compile 3m 30s) | 3.14 GiB | nextest archive + doctests |", dashboard)
         self.assertIn("| Rust build · ubuntu-24.04 | `product` | ✅ success | miss | 5m 12s (compile 4m 45s) | 4.00 GiB | nextest archive + doctests |", dashboard)
-        self.assertIn("| Rust Clippy · macos-15 / ubuntu-24.04 | `product` | ✅ success | mac: hit, lin: hit | mac: 3m 15s, lin: 2m 00s | mac: 1.50 GiB, lin: 1.25 GiB | all-targets `-D warnings` |", dashboard)
+        self.assertIn("| Rust Clippy · macos-15 / ubuntu-24.04 | `product` | ✅ success | mac: hit (8.4s), lin: hit | mac: 3m 15s, lin: 2m 00s | mac: 1.50 GiB, lin: 1.25 GiB | all-targets `-D warnings` |", dashboard)
         self.assertIn("| Rust release · macos-26 | `product` | ✅ success | hit | 42.3s | 512 MiB | release + bundle check |", dashboard)
         self.assertIn("| Rust release · ubuntu-24.04 / arm | `product` | ✅ success | — | — | — | x86_64: eligible, aarch64: eligible |", dashboard)
         self.assertIn("| Rust tests · macos-15 · 1–4/4 | `product` | ✅ success | 4 archived shards |", dashboard)
         self.assertIn("| Package transfer · ubuntu-24.04 / arm | `product` | ✅ success | x86_64: verified, aarch64: verified |", dashboard)
         self.assertIn("| Image privacy | `privacy` | ✅ success | template-scanned; no match (1 shard) |", dashboard)
 
-    def test_render_dashboard_handles_docs_only_and_seed_only_plans(self):
+    def test_render_dashboard_handles_docs_only_seed_manual_initial_and_boundaries(self):
         docs_needs = needs_for(changes.classify_paths([b"docs/guide.md"]))
         docs_dash = changes.render_dashboard(docs_needs)
         self.assertIn("| `classified-paths` | 1 | none (policy only) | no | no | no | no (0 files) | no |", docs_dash)
@@ -748,12 +753,29 @@ class DashboardTests(unittest.TestCase):
         for job in changes.JOBS:
             if job not in changes.CACHE_SEED_JOBS:
                 seed_needs[job] = {"result": "skipped", "outputs": {}}
-        seed_needs["rust-build-macos"]["outputs"] = {"cache-hit": "true"}
+        seed_needs["rust-build-macos"]["outputs"] = {"cache-hit": "true", "cache-restore-seconds": "11.5"}
+        seed_needs["rust-build-arch"]["outputs"] = {"cache-hit": "true", "wall-seconds": "6.0"}
+        seed_needs["rust-build-ubuntu"]["outputs"] = {"cache-hit": "false", "wall-seconds": "800.0"}
         seed_dash = changes.render_dashboard(seed_needs)
-        self.assertIn("| `scheduled-cache-seed` | fallback (full) | `product` | yes | no | no | no | yes |", seed_dash)
-        self.assertIn("| Rust build · macos-15 | `product` | ✅ success | hit | — | — | cache hit (seed short-circuit) |", seed_dash)
+        self.assertIn("| `scheduled-cache-seed` | n/a (scheduled) | `product` | yes | no | no | no | yes |", seed_dash)
+        self.assertIn("| Rust build · macos-15 | `product` | ✅ success | hit (11.5s) | — | — | cache hit (seed short-circuit) |", seed_dash)
+        self.assertIn("| Rust build · archlinux | `product` | ✅ success | hit | 6.0s | — | cache hit (seed short-circuit) |", seed_dash)
+        self.assertIn("| Rust build · ubuntu-24.04 | `product` | ✅ success | miss | 13m 20s | — | cache seed (nextest archive + doctests) |", seed_dash)
         self.assertIn("| Rust release · ubuntu-24.04 / arm | `product` | ✅ success | — | — | — | seed-only |", seed_dash)
         self.assertIn("| Image privacy | `privacy` | ⏭️ skipped | NOT scanned (`no-comparison`) |", seed_dash)
+
+        for reason, expected_paths in (
+            ("manual-full-validation", "n/a (manual)"),
+            ("main-no-comparison", "n/a (initial)"),
+        ):
+            with self.subTest(reason=reason):
+                dash = changes.render_dashboard(needs_for(changes.full_plan(reason, has_images=False)))
+                self.assertIn(f"| `{reason}` | {expected_paths} |", dash)
+
+        self.assertEqual(changes._format_duration(59.94), "59.9s")
+        self.assertEqual(changes._format_duration(59.96), "1m 00s")
+        self.assertEqual(changes._format_rss(1023.4), "1023 MiB")
+        self.assertEqual(changes._format_rss(1023.8), "1.00 GiB")
 
     def test_render_dashboard_sanitizes_hostile_values_and_surfaces_failures(self):
         plan = changes.full_plan("full")
@@ -768,15 +790,23 @@ class DashboardTests(unittest.TestCase):
         needs["rust-release-linux"]["outputs"]["linux-x86_64-eligible"] = "SECRET-MARKER-99"
         needs["package-transfer"]["outputs"]["linux-x86_64-transfer"] = "SECRET-MARKER-88"
         needs["image-privacy"]["outputs"]["status"] = "SECRET-MARKER-77"
-        dash = changes.render_dashboard(needs, error="bad | ##[error]boom\nnext")
-        self.assertIn("**Gate verdict:** ❌ FAIL — bad &#124; #\\x23[error]boom next", dash)
+        dash = changes.render_dashboard(needs, error="bad | ##[error]boom\nnext <script>x</script>")
+        self.assertIn("**Gate verdict:** ❌ FAIL — bad &#124; #\\x23[error]boom next &lt;script&gt;x&lt;/script&gt;", dash)
         self.assertIn("| Rust build · macos-15 | `product` | ❌ failure | — | — | — | — |", dash)
         self.assertIn("| Rust tests · macos-15 · 1–4/4 | `product` | ❌ skipped (required) | — |", dash)
         self.assertIn("x86_64: unexpected, aarch64: eligible", dash)
         self.assertIn("x86_64: unexpected, aarch64: verified", dash)
         self.assertIn("| Image privacy | `privacy` | ✅ success | missing/unexpected status |", dash)
-        for forbidden in ("##[", "SECRET-MARKER-99", "SECRET-MARKER-88", "SECRET-MARKER-77", "inject"):
+        for forbidden in ("##[", "<script>", "SECRET-MARKER-99", "SECRET-MARKER-88", "SECRET-MARKER-77", "inject"):
             self.assertNotIn(forbidden, dash)
+        # Image privacy failure / cancellation / required-skip render distinct details (not missing/unexpected status).
+        for result, expected_detail in (("failure", "scan failed"), ("cancelled", "cancelled"), ("skipped", "—")):
+            with self.subTest(privacy_result=result):
+                p_needs = copy.deepcopy(needs)
+                p_needs["image-privacy"] = {"result": result, "outputs": {}}
+                p_dash = changes.render_dashboard(p_needs, error="")
+                self.assertIn("**Gate verdict:** ❌ FAIL\n", p_dash)
+                self.assertIn(f"| Image privacy | `privacy` | {changes._status_badge(result, required=True)} | {expected_detail} |", p_dash)
         # Malformed / non-dict needs never crashes.
         broken = changes.render_dashboard(None, error="invalid JSON")
         self.assertIn("**Gate verdict:** ❌ FAIL — invalid JSON", broken)
@@ -822,6 +852,26 @@ class DashboardTests(unittest.TestCase):
             fail_text = fail_summary.read_text(encoding="utf-8")
             self.assertIn("**Gate verdict:** ❌ FAIL", fail_text)
             self.assertIn("| Rust tests · macos-15 · 1–4/4 | `product` | ❌ failure |", fail_text)
+
+            # Hostile untrusted status / result values never echo into stderr or summary.
+            for label, mutate in (
+                ("privacy-status", lambda n: n["image-privacy"]["outputs"].__setitem__("status", "SECRET-77<script>pwn</script>")),
+                ("job-result", lambda n: n["rust-build-macos"].__setitem__("result", "SECRET-66<img src=x>")),
+            ):
+                with self.subTest(hostile=label):
+                    hostile = copy.deepcopy(good)
+                    mutate(hostile)
+                    hostile_summary = Path(tmp) / f"hostile-{label}.md"
+                    res = subprocess.run(
+                        [sys.executable, str(SCRIPT), "gate", "--summary", str(hostile_summary)],
+                        env={**os.environ, "NEEDS_JSON": json.dumps(hostile)},
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(res.returncode, 1)
+                    combined = res.stderr + hostile_summary.read_text(encoding="utf-8")
+                    self.assertIn("unexpected", combined)
+                    for secret in ("SECRET-77", "SECRET-66", "<script>", "<img"):
+                        self.assertNotIn(secret, combined)
 
             bad_json_summary = Path(tmp) / "bad-json.md"
             bad_json = subprocess.run(

@@ -648,6 +648,7 @@ def measure(args):
 
 
 PRIMARY_COMMANDS = ("test-build", "release", "clippy", "tests", "format", "artifact-download-checks", "package")
+RSS_COMMANDS = frozenset({*PRIMARY_COMMANDS, "doctests"})
 RUNNER_OS_PREFIXES = {"macOS": "macos-", "Linux": "linux-"}
 OUTPUT_KEY = re.compile(r"[a-z][a-z0-9-]{0,63}\Z")
 OUTPUT_VALUE = re.compile(r"(?:true|false|\d{1,7}\.\d)\Z")
@@ -693,12 +694,13 @@ def summary_outputs(directory, *, prefix_os=False):
         if candidate in by_name:
             primary = by_name[candidate]
             break
-    if primary is None:
-        primary = next((item for item in records if not item["name"].startswith("rust-cache-")), None)
     wall = _finite_nonnegative(primary.get("elapsed_seconds")) if primary is not None else None
-    compiles = [v for item in records if (v := _finite_nonnegative(item.get("cargo_compilation_seconds"))) is not None]
-    compile_total = sum(compiles) if compiles else None
-    rss_values = [item["peak_rss_bytes"] for item in records if type(item.get("peak_rss_bytes")) is int and item["peak_rss_bytes"] >= 0]
+    compile_seconds = _finite_nonnegative(primary.get("cargo_compilation_seconds")) if primary is not None else None
+    rss_values = [
+        item["peak_rss_bytes"]
+        for item in records
+        if item["name"] in RSS_COMMANDS and type(item.get("peak_rss_bytes")) is int and item["peak_rss_bytes"] >= 0
+    ]
     peak_rss_mib = (max(rss_values) / (1024 * 1024)) if rss_values else None
     raw_outputs = {}
     if cache_hit is not None:
@@ -707,8 +709,8 @@ def summary_outputs(directory, *, prefix_os=False):
         raw_outputs["cache-restore-seconds"] = f"{cache_restore:.1f}"
     if wall is not None:
         raw_outputs["wall-seconds"] = f"{wall:.1f}"
-    if compile_total is not None:
-        raw_outputs["compile-seconds"] = f"{compile_total:.1f}"
+    if compile_seconds is not None:
+        raw_outputs["compile-seconds"] = f"{compile_seconds:.1f}"
     if peak_rss_mib is not None:
         raw_outputs["peak-rss-mib"] = f"{peak_rss_mib:.1f}"
     validated = {}

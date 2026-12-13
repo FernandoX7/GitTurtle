@@ -581,7 +581,7 @@ without an unambiguous crate-level `#![cfg(...)]` requiring
 is a binary-only crate (`[[bin]]` only, no vestigial `[lib]`), skipping the
 five Linux-only seccomp integration tests on macOS avoids compiling the
 non-test `gitturtle` binary on macOS while `cargo test --locked --workspace --doc --timings`
-runs across all 10 library crates with zero extra compilation units (and
+runs across all 18 library crates with zero extra compilation units (and
 Linux still compiles the non-test `gitturtle` binary for `CARGO_BIN_EXE_gitturtle`
 and `libdav1d_elf.py`). Each of the four downstream test shards then runs
 `cargo-nextest nextest run --archive-file ... --workspace-remap "$GITHUB_WORKSPACE" -P ci --no-fail-fast --partition "hash:$SHARD/4"`

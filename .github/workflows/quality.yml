@@ -219,6 +219,7 @@ jobs:
     timeout-minutes: 45
     outputs:
       cache-hit: ${{ steps.setup.outputs.cache-hit }}
+      cache-restore-seconds: ${{ steps.summary.outputs.cache-restore-seconds }}
       wall-seconds: ${{ steps.summary.outputs.wall-seconds }}
       compile-seconds: ${{ steps.summary.outputs.compile-seconds }}
       peak-rss-mib: ${{ steps.summary.outputs.peak-rss-mib }}
@@ -367,6 +368,7 @@ jobs:
     timeout-minutes: 45
     outputs:
       cache-hit: ${{ steps.setup.outputs.cache-hit }}
+      cache-restore-seconds: ${{ steps.summary.outputs.cache-restore-seconds }}
       wall-seconds: ${{ steps.summary.outputs.wall-seconds }}
       compile-seconds: ${{ steps.summary.outputs.compile-seconds }}
       peak-rss-mib: ${{ steps.summary.outputs.peak-rss-mib }}
@@ -543,12 +545,12 @@ jobs:
         os: [macos-15, ubuntu-24.04]
     outputs:
       macos-cache-hit: ${{ steps.summary.outputs.macos-cache-hit }}
+      macos-cache-restore-seconds: ${{ steps.summary.outputs.macos-cache-restore-seconds }}
       macos-wall-seconds: ${{ steps.summary.outputs.macos-wall-seconds }}
-      macos-compile-seconds: ${{ steps.summary.outputs.macos-compile-seconds }}
       macos-peak-rss-mib: ${{ steps.summary.outputs.macos-peak-rss-mib }}
       linux-cache-hit: ${{ steps.summary.outputs.linux-cache-hit }}
+      linux-cache-restore-seconds: ${{ steps.summary.outputs.linux-cache-restore-seconds }}
       linux-wall-seconds: ${{ steps.summary.outputs.linux-wall-seconds }}
-      linux-compile-seconds: ${{ steps.summary.outputs.linux-compile-seconds }}
       linux-peak-rss-mib: ${{ steps.summary.outputs.linux-peak-rss-mib }}
     env:
       CARGO_TERM_COLOR: always
@@ -732,6 +734,7 @@ jobs:
     timeout-minutes: 45
     outputs:
       cache-hit: ${{ steps.setup.outputs.cache-hit }}
+      cache-restore-seconds: ${{ steps.summary.outputs.cache-restore-seconds }}
       wall-seconds: ${{ steps.summary.outputs.wall-seconds }}
       compile-seconds: ${{ steps.summary.outputs.compile-seconds }}
       peak-rss-mib: ${{ steps.summary.outputs.peak-rss-mib }}
@@ -829,6 +832,7 @@ jobs:
     timeout-minutes: 45
     outputs:
       cache-hit: ${{ steps.setup.outputs.cache-hit }}
+      cache-restore-seconds: ${{ steps.summary.outputs.cache-restore-seconds }}
       wall-seconds: ${{ steps.summary.outputs.wall-seconds }}
       compile-seconds: ${{ steps.summary.outputs.compile-seconds }}
       peak-rss-mib: ${{ steps.summary.outputs.peak-rss-mib }}

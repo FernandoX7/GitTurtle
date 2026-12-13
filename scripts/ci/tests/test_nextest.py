@@ -583,7 +583,16 @@ class WorkflowPolicyTests(unittest.TestCase):
         )
         self.assertEqual(job_header(job, "env"), job_header(macos_build, "env"), "macos env")
         self.assertEqual(job_header(job, "env"), job_header(ubuntu_build, "env"), "ubuntu env")
-        self.assertIn("CARGO_PROFILE_TEST_DEBUG: '0'", job_header(job, "env"))
+        arch_build, _ = quality_job_steps("rust-build-arch")
+        for env_name, env_block in (
+            ("rust-clippy", job_header(job, "env")),
+            ("rust-build-macos", job_header(macos_build, "env")),
+            ("rust-build-ubuntu", job_header(ubuntu_build, "env")),
+            ("rust-build-arch", job_header(arch_build, "env")),
+        ):
+            with self.subTest(env_job=env_name):
+                self.assertIn("CARGO_PROFILE_TEST_DEBUG: '0'", env_block)
+                self.assertIn("CARGO_PROFILE_TEST_CODEGEN_UNITS: '64'", env_block)
         self.assertEqual(job_header(job, "strategy"),
                          "    strategy:\n      fail-fast: false\n      max-parallel: 2\n      matrix:\n"
                          "        os: [macos-15, ubuntu-24.04]\n")
