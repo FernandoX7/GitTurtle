@@ -2,11 +2,14 @@
 members = [
     "crates/app",
     "crates/diff-model",
+    "crates/diff-ui",
     "crates/git-core",
     "crates/github",
+    "crates/helper",
     "crates/prefs",
     "crates/preview",
     "crates/theme",
+    "crates/ui",
     "crates/updater",
 ]
 default-members = ["crates/app"]
@@ -39,6 +42,7 @@ redundant_clone = "warn"
 uninlined_format_args = "warn"
 
 [profile.dev]
+opt-level = 1
 debug = 1
 
 [profile.dev.package."*"]
@@ -60,7 +64,11 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.gitturtle-diff-model]
 opt-level = 3
+[profile.release.package.gitturtle-diff-ui]
+opt-level = 3
 [profile.release.package.gitturtle-preview]
+opt-level = 3
+[profile.release.package.gitturtle-ui]
 opt-level = 3
 [profile.release.package.gpui-pre]
 opt-level = 3

@@ -2268,13 +2268,15 @@ dependencies = [
  "ashpd",
  "block2 0.6.2",
  "futures",
- "gitturtle",
  "gitturtle-core",
  "gitturtle-diff-model",
+ "gitturtle-diff-ui",
  "gitturtle-github",
+ "gitturtle-helper",
  "gitturtle-prefs",
  "gitturtle-preview",
  "gitturtle-theme",
+ "gitturtle-ui",
  "gitturtle-updater",
  "gpui-kit",
  "gpui-pre-linux",
@@ -2320,6 +2322,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "gitturtle-diff-ui"
+version = "0.1.5"
+dependencies = [
+ "gitturtle-core",
+ "gitturtle-diff-model",
+ "gitturtle-prefs",
+ "gitturtle-ui",
+ "gpui-kit",
+ "serde_json",
+]
+
+[[package]]
 name = "gitturtle-github"
 version = "0.1.5"
 dependencies = [
@@ -2336,6 +2350,16 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "tempfile",
+]
+
+[[package]]
+name = "gitturtle-helper"
+version = "0.1.5"
+dependencies = [
+ "anyhow",
+ "gitturtle-preview",
+ "libc",
+ "rustix",
 ]
 
 [[package]]
@@ -2388,6 +2412,29 @@ version = "0.1.5"
 dependencies = [
  "serde",
  "serde_json",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "gitturtle-ui"
+version = "0.1.5"
+dependencies = [
+ "ashpd",
+ "futures",
+ "gitturtle-core",
+ "gitturtle-prefs",
+ "gitturtle-theme",
+ "gpui-kit",
+ "gpui-pre-linux",
+ "gpui-pre-wgpu",
+ "image",
+ "libc",
+ "notify",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "rustix",
+ "serde_json",
+ "tempfile",
  "unicode-segmentation",
 ]
 

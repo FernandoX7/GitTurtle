@@ -330,12 +330,30 @@
       ]
     },
     {
-      "code_prefixes": ["crates/theme/", "crates/app/src/appearance.rs", "crates/app/src/appearance/"],
+      "code_prefixes": ["crates/theme/", "crates/ui/src/appearance.rs", "crates/ui/src/appearance/", "crates/app/src/appearance.rs", "crates/app/src/appearance/"],
       "docs": [
         "DESIGN.md",
         "docs/design/tokens-and-palettes.md",
         "docs/user-guide.md",
         "website/guides/docs/omarchy-and-themes.html"
+      ]
+    },
+    {
+      "code_prefixes": ["crates/ui/", "crates/diff-ui/"],
+      "docs": [
+        "docs/architecture.md",
+        "crates/app/AGENTS.md",
+        "crates/app/docs/content-and-layout.md"
+      ]
+    },
+    {
+      "code_prefixes": ["crates/helper/"],
+      "docs": [
+        "docs/architecture.md",
+        "docs/document-previews.md",
+        "docs/file-previews.md",
+        "crates/preview/AGENTS.md",
+        "crates/app/AGENTS.md"
       ]
     },
     {

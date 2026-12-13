@@ -1,13 +1,13 @@
 //! The Linux PDF helper: its seccomp filter in forked children, the real
 //! binary as a confined helper, and the client against shell fakes.
 //!
-//! Uses `gitturtle::pdf_helper` from the app's library target directly.
+//! Uses `gitturtle_helper::pdf_helper` directly.
 #![cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 
-use gitturtle::pdf_helper;
+use gitturtle_helper::pdf_helper;
 
 mod filter {
     use std::fs::File;

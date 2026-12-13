@@ -3,7 +3,11 @@
 
 use crate::*;
 use core::prelude::v1::test;
-use gpui_kit::component::input::Editor;
+use gpui_kit::{
+    self as gpui,
+    component::input::{Editor, EditorState},
+    *,
+};
 
 struct ScrollProbe {
     editor: Entity<EditorState>,

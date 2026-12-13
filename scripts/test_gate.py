@@ -92,6 +92,34 @@ class ScopeTests(unittest.TestCase):
                 ["first", "fourth_in_sibling", "second", "third"],
             )
 
+    def test_gpui_test_names_from_sibling_test_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "crates/app/src"
+            tests_dir = src / "views_tests"
+            nested_dir = tests_dir / "nested"
+            nested_dir.mkdir(parents=True)
+            (src / "views.rs").write_text(
+                '#[cfg(test)]\n#[path = "views_tests/mod.rs"]\npub(crate) mod tests;\n'
+            )
+            (tests_dir / "mod.rs").write_text("mod helpers;\nmod layout;\nmod nested;\n")
+            (tests_dir / "helpers.rs").write_text("pub(super) fn helper() {}\n")
+            (tests_dir / "layout.rs").write_text(
+                "#[gpui::test]\nasync fn fifth_in_submodule(cx: &mut TestAppContext) {}\n"
+                "#[test]\nfn unit_only() {}\n"
+            )
+            (nested_dir / "mod.rs").write_text(
+                "#[gpui_kit::test(iterations = 2)]\nfn sixth_in_nested(cx: &mut gpui_kit::TestAppContext) {}\n"
+            )
+            self.assertEqual(
+                gate.gpui_test_names(root, ("crates/app/src/views.rs",)),
+                ["fifth_in_submodule", "sixth_in_nested"],
+            )
+            self.assertEqual(
+                gate.gpui_test_names(root, ("crates/app/src/views_tests/layout.rs",)),
+                ["fifth_in_submodule"],
+            )
+
 
 class FilterTests(unittest.TestCase):
     def test_cargo_json_reduces_to_rendered_diagnostics(self):

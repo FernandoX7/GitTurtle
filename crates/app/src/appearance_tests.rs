@@ -1,7 +1,14 @@
 use super::custom::{CustomTheme, TokenKind, channel_distance, contrast, luminance};
 use super::*;
+use core::prelude::v1::test;
 use gpui_kit as gpui;
-use gpui_kit::{Background, Hsla};
+use gpui_kit::{
+    component::{
+        FocusRing, Theme,
+        button::{ButtonCustomVariant, ButtonVariant},
+    },
+    *,
+};
 
 /// In every palette a dialog's backdrop dims the page until the dialog's
 /// surface stands at least 1.05:1 lighter than every page surface beneath

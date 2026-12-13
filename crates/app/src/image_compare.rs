@@ -1,5 +1,6 @@
 //! GPU composition over bounded worker-decoded images. No pixels are copied on drag.
 use crate::*;
+pub(crate) use gitturtle_ui::{on_device_pixel, on_device_pixel_at};
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::prelude::FluentBuilder;
 
@@ -2040,18 +2041,6 @@ fn drawn_room(width: Pixels, window: &Window) -> Pixels {
         width - window.pixel_snap(window.rem_size() * 0.75) * 2.,
         window,
     )
-}
-
-/// `length`, a sum of lengths on device pixels, on its whole device pixel,
-/// without the float error the sum leaves, so a sum that fills a room on
-/// device pixels exactly compares equal to it.
-pub(crate) fn on_device_pixel(length: Pixels, window: &Window) -> Pixels {
-    on_device_pixel_at(length, window.scale_factor())
-}
-
-/// [`on_device_pixel`] on a display of `scale`.
-fn on_device_pixel_at(length: Pixels, scale: f32) -> Pixels {
-    px((f32::from(length) * scale).round() / scale)
 }
 
 /// A menu reading the widest of `names`, which is its width whatever it

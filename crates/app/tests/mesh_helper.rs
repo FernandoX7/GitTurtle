@@ -5,7 +5,7 @@
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 
-use gitturtle::{
+use gitturtle_helper::{
     mesh_helper::{self, Client, Failure},
     pdf_helper::{DEADLINE, HELPER_FLAG, HelperCommand, Runner, Slots},
 };

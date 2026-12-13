@@ -3,13 +3,13 @@
 //! 14 and 16 of the security review in
 //! `docs/development/2026-11-02-linux-avif-jpeg2000-architecture.md`.
 //!
-//! Uses `gitturtle::pdf_helper` and `gitturtle::image_helper` from the app's library target directly.
+//! Uses `gitturtle_helper::pdf_helper` and `gitturtle_helper::image_helper` directly.
 #![cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 
-use gitturtle::{image_helper, pdf_helper};
+use gitturtle_helper::{image_helper, pdf_helper};
 
 /// Checked-in codec fixtures from the preview crate, and the hostile inputs
 /// its tests build, rebuilt here from the same issues.

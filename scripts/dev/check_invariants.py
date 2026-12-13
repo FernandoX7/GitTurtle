@@ -42,6 +42,9 @@ RENDER_BLOCKING_RE = re.compile(
     r"|(?:std::process::)?Command::new\s*\("
     r"|std::thread::sleep\s*\()"
 )
+MODEL3D_UNCONFINED_RE = re.compile(
+    r"\b(?:model3d::decode_geometry|decode_ufbx_triangles|decode_meshopt_job|decode_glb_geometry_with_meshopt)\s*\("
+)
 CFG_TEST_RE = re.compile(r"#\s*\[\s*cfg\s*\(([^]]*)\)\s*\]")
 PATH_ATTR_RE = re.compile(r'#\s*\[\s*path\s*=\s*"([^"]+)"\s*\]')
 MOD_DECL_RE = re.compile(r"(?m)^[ \t]*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;")
@@ -427,7 +430,7 @@ def check_repo(root: Path) -> list[Violation]:
     root = root.resolve()
     violations: list[Violation] = []
 
-    # 1. Headless crate safety attributes and dependency boundaries.
+    # 1. Workspace crate safety attributes and dependency boundaries.
     for crate_rel, forbid_attr in (
         ("crates/git-core", "#![forbid(unsafe_code)]"),
         ("crates/theme", "#![forbid(unsafe_code)]"),
@@ -435,7 +438,10 @@ def check_repo(root: Path) -> list[Violation]:
         ("crates/github", "#![forbid(unsafe_code)]"),
         ("crates/prefs", '#![cfg_attr(not(any(test, feature = "test-support")), forbid(unsafe_code))]'),
         ("crates/updater", "#![forbid(unsafe_code)]"),
+        ("crates/ui", "#![forbid(unsafe_code)]"),
+        ("crates/diff-ui", "#![forbid(unsafe_code)]"),
         ("crates/preview", None),
+        ("crates/helper", None),
     ):
         lib_path = root / crate_rel / "src/lib.rs"
         if lib_path.is_file():
@@ -455,17 +461,20 @@ def check_repo(root: Path) -> list[Violation]:
                     )
                 )
 
-    violations.extend(_check_cargo_toml(root, "crates/git-core", ("gitturtle-preview", "gitturtle-theme", "gitturtle-diff-model", "gitturtle-prefs", "gitturtle-github", "gitturtle-updater", "gitturtle")))
-    violations.extend(_check_cargo_toml(root, "crates/preview", ("gitturtle-core", "gitturtle-theme", "gitturtle-diff-model", "gitturtle-prefs", "gitturtle-github", "gitturtle-updater", "gitturtle")))
-    violations.extend(_check_cargo_toml(root, "crates/theme", ("gitturtle-core", "gitturtle-preview", "gitturtle-diff-model", "gitturtle-prefs", "gitturtle-github", "gitturtle-updater", "gitturtle")))
-    violations.extend(_check_cargo_toml(root, "crates/diff-model", ("gitturtle-theme", "gitturtle-prefs", "gitturtle-github", "gitturtle-preview", "gitturtle-updater", "gitturtle")))
-    violations.extend(_check_cargo_toml(root, "crates/prefs", ("gitturtle-github", "gitturtle-preview", "gitturtle-updater", "gitturtle")))
-    violations.extend(_check_cargo_toml(root, "crates/github", ("gitturtle-preview", "gitturtle-updater", "gitturtle")))
-    violations.extend(_check_cargo_toml(root, "crates/updater", ("gitturtle-core", "gitturtle-preview", "gitturtle-theme", "gitturtle-diff-model", "gitturtle-prefs", "gitturtle-github", "gitturtle")))
+    violations.extend(_check_cargo_toml(root, "crates/git-core", ("gitturtle-preview", "gitturtle-helper", "gitturtle-theme", "gitturtle-diff-model", "gitturtle-prefs", "gitturtle-github", "gitturtle-updater", "gitturtle-ui", "gitturtle-diff-ui", "gitturtle")))
+    violations.extend(_check_cargo_toml(root, "crates/preview", ("gitturtle-core", "gitturtle-helper", "gitturtle-theme", "gitturtle-diff-model", "gitturtle-prefs", "gitturtle-github", "gitturtle-updater", "gitturtle-ui", "gitturtle-diff-ui", "gitturtle")))
+    violations.extend(_check_cargo_toml(root, "crates/theme", ("gitturtle-core", "gitturtle-preview", "gitturtle-helper", "gitturtle-diff-model", "gitturtle-prefs", "gitturtle-github", "gitturtle-updater", "gitturtle-ui", "gitturtle-diff-ui", "gitturtle")))
+    violations.extend(_check_cargo_toml(root, "crates/diff-model", ("gitturtle-theme", "gitturtle-prefs", "gitturtle-github", "gitturtle-preview", "gitturtle-helper", "gitturtle-updater", "gitturtle-ui", "gitturtle-diff-ui", "gitturtle")))
+    violations.extend(_check_cargo_toml(root, "crates/prefs", ("gitturtle-github", "gitturtle-preview", "gitturtle-helper", "gitturtle-updater", "gitturtle-ui", "gitturtle-diff-ui", "gitturtle")))
+    violations.extend(_check_cargo_toml(root, "crates/github", ("gitturtle-preview", "gitturtle-helper", "gitturtle-updater", "gitturtle-ui", "gitturtle-diff-ui", "gitturtle")))
+    violations.extend(_check_cargo_toml(root, "crates/updater", ("gitturtle-core", "gitturtle-preview", "gitturtle-helper", "gitturtle-theme", "gitturtle-diff-model", "gitturtle-prefs", "gitturtle-github", "gitturtle-ui", "gitturtle-diff-ui", "gitturtle")))
+    violations.extend(_check_cargo_toml(root, "crates/helper", ("gitturtle-core", "gitturtle-theme", "gitturtle-diff-model", "gitturtle-prefs", "gitturtle-github", "gitturtle-updater", "gitturtle-ui", "gitturtle-diff-ui", "gitturtle")))
+    violations.extend(_check_cargo_toml(root, "crates/ui", ("gitturtle-diff-ui", "gitturtle"), forbidden_prefixes=()))
+    violations.extend(_check_cargo_toml(root, "crates/diff-ui", ("gitturtle",), forbidden_prefixes=()))
     violations.extend(_check_cargo_toml(root, "crates/app", (), forbidden_prefixes=()))
 
     # 2–4. Source scans across all workspace crates.
-    for crate_name in ("git-core", "preview", "theme", "diff-model", "prefs", "github", "updater", "app"):
+    for crate_name in ("git-core", "preview", "theme", "diff-model", "prefs", "github", "updater", "helper", "ui", "diff-ui", "app"):
         src_root = root / "crates" / crate_name / "src"
         if not src_root.is_dir():
             continue
@@ -484,11 +493,12 @@ def check_repo(root: Path) -> list[Violation]:
             need_git = rel not in ALLOWED_GIT_COMMAND_FILES and bool(GIT_COMMAND_RE.search(raw))
             need_preview = crate_name == "preview" and bool(PREVIEW_FORBIDDEN_RE.search(raw))
             need_render = (
-                crate_name == "app"
+                crate_name in ("ui", "diff-ui", "app")
                 and bool(RENDER_FN_RE.search(raw))
                 and bool(RENDER_BLOCKING_RE.search(raw))
             )
-            if not (need_git or need_preview or need_render):
+            need_model3d = crate_name == "app" and bool(MODEL3D_UNCONFINED_RE.search(raw))
+            if not (need_git or need_preview or need_render or need_model3d):
                 continue
 
             with_strings, no_strings = sanitize_rust(raw, need_with_strings=need_git)
@@ -530,6 +540,17 @@ def check_repo(root: Path) -> list[Violation]:
                                 f"blocking I/O or process spawn `{match.group(0).strip()}` inside fn render()",
                             )
                         )
+
+            if need_model3d:
+                for match in MODEL3D_UNCONFINED_RE.finditer(no_strings):
+                    violations.append(
+                        Violation(
+                            rel,
+                            _line_number(no_strings, match.start()),
+                            "model3d-confinement",
+                            f"unconfined 3D decoder call `{match.group(0).strip()}` in crates/app/src/; route via gitturtle_helper::mesh_helper::decode_geometry",
+                        )
+                    )
 
     return violations
 

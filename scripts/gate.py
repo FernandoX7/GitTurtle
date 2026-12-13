@@ -81,11 +81,14 @@ GIT_ISOLATION_PREFIX = (
 FALLBACK_CRATES = {
     "crates/app": "gitturtle",
     "crates/diff-model": "gitturtle-diff-model",
+    "crates/diff-ui": "gitturtle-diff-ui",
     "crates/git-core": "gitturtle-core",
     "crates/github": "gitturtle-github",
+    "crates/helper": "gitturtle-helper",
     "crates/prefs": "gitturtle-prefs",
     "crates/preview": "gitturtle-preview",
     "crates/theme": "gitturtle-theme",
+    "crates/ui": "gitturtle-ui",
     "crates/updater": "gitturtle-updater",
 }
 WIDEN_PREFIXES = ("vendor/", ".cargo/", ".config/")
@@ -349,7 +352,7 @@ def removed_tests(root: Path, base: str | None) -> int:
     return sum(1 for line in out.splitlines() if REMOVED_TEST.match(line))
 
 
-SIBLING_TEST_PATH = re.compile(r'#\s*\[\s*path\s*=\s*"([^"]+_tests\.rs)"\s*\]')
+SIBLING_TEST_PATH = re.compile(r'#\s*\[\s*path\s*=\s*"([^"]+_tests(?:\.rs|/mod\.rs))"\s*\]')
 
 
 def gpui_test_names(root: Path, sources: tuple[str, ...]) -> list[str]:
@@ -357,16 +360,20 @@ def gpui_test_names(root: Path, sources: tuple[str, ...]) -> list[str]:
     seen: set[Path] = set()
     for relative in sources:
         path = root / relative
-        if not path.exists() or path in seen:
+        if not path.is_file() or path in seen:
             continue
         seen.add(path)
         text = path.read_text(encoding="utf-8", errors="replace")
         names.extend(GPUI_TEST_FN.findall(text))
         for sibling_name in SIBLING_TEST_PATH.findall(text):
             sibling = path.parent / sibling_name
-            if sibling.is_file() and sibling not in seen:
-                seen.add(sibling)
-                names.extend(GPUI_TEST_FN.findall(sibling.read_text(encoding="utf-8", errors="replace")))
+            if not sibling.is_file():
+                continue
+            candidates = sorted(sibling.parent.rglob("*.rs")) if sibling.name == "mod.rs" else [sibling]
+            for candidate in candidates:
+                if candidate.is_file() and candidate not in seen:
+                    seen.add(candidate)
+                    names.extend(GPUI_TEST_FN.findall(candidate.read_text(encoding="utf-8", errors="replace")))
     return sorted(set(names))
 
 

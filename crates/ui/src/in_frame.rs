@@ -25,28 +25,28 @@
 //! leaves the frame beneath it at least the rule's pixel and, where a click
 //! answered, the line's one whole line.
 
-use crate::*;
+use gpui_kit::*;
 
 /// What an [`InFrame`] builds, for its bounds in the frame being drawn.
 type Build = Box<dyn FnOnce(Bounds<Pixels>, &mut Window, &mut App) -> AnyElement>;
 
 /// The element [`in_frame`] returns.
-pub(crate) struct InFrame {
+pub struct InFrame {
     build: Option<Build>,
     /// The name its frames are recorded under in tests ([`probe`]).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     name: Option<&'static str>,
 }
 
 /// An element that takes the room its parent leaves it, at least none, and
 /// holds what `build` makes for its bounds in each frame, laid out there.
 /// Its parent must give it a set height, as the module's notes say.
-pub(crate) fn in_frame(
+pub fn in_frame(
     build: impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) -> AnyElement + 'static,
 ) -> InFrame {
     InFrame {
         build: Some(Box::new(build)),
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         name: None,
     }
 }
@@ -54,15 +54,15 @@ pub(crate) fn in_frame(
 impl InFrame {
     /// Names the region, so a test can read where each frame laid it and
     /// its [`probed`] parts out ([`probe`]); outside tests it does nothing.
-    pub(crate) fn named(self, name: &'static str) -> Self {
-        #[cfg(test)]
+    pub fn named(self, name: &'static str) -> Self {
+        #[cfg(any(test, feature = "test-support"))]
         {
             Self {
                 name: Some(name),
                 ..self
             }
         }
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         {
             let _ = name;
             self
@@ -123,7 +123,7 @@ impl Element for InFrame {
         cx: &mut App,
     ) -> Option<AnyElement> {
         let build = self.build.take()?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(name) = self.name {
             probe::open(name, bounds);
         }
@@ -140,7 +140,7 @@ impl Element for InFrame {
             cx,
         );
         element.prepaint_at(bounds.origin, window, cx);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if self.name.is_some() {
             probe::close();
         }
@@ -188,21 +188,21 @@ fn on_whole_device_pixels(length: Pixels, scale: f32) -> Pixels {
     px(snapped)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     /// How many elements [`measured_height`] has laid out, for a test.
-    pub(crate) static MEASURES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static MEASURES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The height `element` takes laid out `width` wide, for a choice made while
 /// an [`InFrame`] builds; the element is laid out and dropped, never drawn.
-pub(crate) fn measured_height(
+pub fn measured_height(
     element: impl IntoElement,
     width: Pixels,
     window: &mut Window,
     cx: &mut App,
 ) -> Pixels {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     MEASURES.set(MEASURES.get() + 1);
     div()
         .w(width)
@@ -218,13 +218,13 @@ pub(crate) fn measured_height(
 
 /// `element`, whose bounds a test reads as `name` in the frame its named
 /// region was laid out in ([`probe`]); outside tests, `element` as it is.
-pub(crate) fn probed<E: ParentElement>(element: E, name: &'static str) -> E {
-    #[cfg(test)]
+pub fn probed<E: ParentElement>(element: E, name: &'static str) -> E {
+    #[cfg(any(test, feature = "test-support"))]
     {
         use gpui_kit::base::ElementExt as _;
         element.on_prepaint(move |bounds, _, _| probe::part(name, bounds))
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     {
         let _ = name;
         element
@@ -235,23 +235,23 @@ pub(crate) fn probed<E: ParentElement>(element: E, name: &'static str) -> E {
 /// with the bounds of its [`probed`] parts. A test window draws a frame that
 /// a layout asks for at once, inside the update that asked, so bounds read
 /// after that update show only the last of them; this record keeps each.
-#[cfg(test)]
-pub(crate) mod probe {
+#[cfg(any(test, feature = "test-support"))]
+pub mod probe {
     use super::*;
     use std::cell::RefCell;
 
     /// One frame's layout of a region.
     #[derive(Clone, Debug, PartialEq)]
-    pub(crate) struct Frame {
-        pub(crate) region: &'static str,
-        pub(crate) bounds: Bounds<Pixels>,
+    pub struct Frame {
+        pub region: &'static str,
+        pub bounds: Bounds<Pixels>,
         /// Each probed part drawn in it, in the order it was laid out.
-        pub(crate) parts: Vec<(&'static str, Bounds<Pixels>)>,
+        pub parts: Vec<(&'static str, Bounds<Pixels>)>,
     }
 
     impl Frame {
         /// The bounds of the part `name`, where it was drawn.
-        pub(crate) fn part(&self, name: &str) -> Option<Bounds<Pixels>> {
+        pub fn part(&self, name: &str) -> Option<Bounds<Pixels>> {
             self.parts
                 .iter()
                 .find(|(part, _)| *part == name)
@@ -268,18 +268,18 @@ pub(crate) mod probe {
     }
 
     /// Starts recording, forgetting anything recorded before.
-    pub(crate) fn watch() {
+    pub fn watch() {
         FRAMES.with_borrow_mut(|frames| *frames = Some(Vec::new()));
     }
 
     /// The frames recorded since [`watch`] or the last call, which keeps
     /// recording.
-    pub(crate) fn take() -> Vec<Frame> {
+    pub fn take() -> Vec<Frame> {
         FRAMES.with_borrow_mut(|frames| frames.as_mut().map(std::mem::take).unwrap_or_default())
     }
 
     /// Stops recording.
-    pub(crate) fn stop() {
+    pub fn stop() {
         FRAMES.with_borrow_mut(|frames| *frames = None);
     }
 

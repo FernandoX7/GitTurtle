@@ -34,13 +34,13 @@
 //! tree it was built from was clean, never by an absolute path, and no
 //! helper's reply is read past the largest the client accepts at that edge.
 //!
-//! Uses `gitturtle::pdf_helper` and `gitturtle::image_helper` from the app's library target directly.
+//! Uses `gitturtle_helper::pdf_helper` and `gitturtle_helper::image_helper` directly.
 #![cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 
-use gitturtle::{image_helper, pdf_helper};
+use gitturtle_helper::{image_helper, pdf_helper};
 
 use std::fs;
 use std::io::{Read, Write};
@@ -581,7 +581,7 @@ fn slowest_markdown_image(records: &[Value]) -> Value {
         "images_per_side": MARKDOWN_IMAGES,
         "document_deadline_us": micros(DEADLINE),
         "per_side_unbounded_us": slowest.map(|(slowest, _)| slowest.saturating_mul(MARKDOWN_IMAGES)),
-        // `crates/app/src/image_helper.rs`'s `DocumentImages` sends a side's
+        // `crates/helper/src/image_helper.rs`'s `DocumentImages` sends a side's
         // next confined image only while its helpers have run less than one
         // deadline in total, so the last one sent starts under it and runs
         // at most T more: under the deadline plus T, at most two deadlines.

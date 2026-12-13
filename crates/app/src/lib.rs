@@ -29,7 +29,7 @@ mod empty_state;
 mod file_history;
 #[cfg(test)]
 mod find_bench;
-mod focus_reveal;
+pub(crate) use gitturtle_ui::focus_reveal;
 mod focus_ring;
 mod folder_picker;
 mod gif_playback;
@@ -43,21 +43,8 @@ mod history_search;
 mod history_updates;
 mod ignore;
 mod image_compare;
-// Preview images: AVIF and JPEG 2000 in the confined helper on Linux, every
-// other image (and every image on other targets) through `decode_image`.
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
-#[doc(hidden)]
-pub mod image_helper;
-#[cfg(not(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-)))]
-mod image_helper;
-mod image_lifetime;
-mod in_frame;
+pub(crate) use gitturtle_ui::image_lifetime;
+pub(crate) use gitturtle_ui::in_frame;
 #[cfg(test)]
 mod inspector_bench;
 mod integration;
@@ -67,18 +54,6 @@ mod layout_grid;
 mod lfs_download;
 mod local_refresh;
 mod markdown_view;
-// Confined 3D mesh decoders (`ufbx` and GLB `meshopt`) on Linux x86-64/AArch64.
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
-#[doc(hidden)]
-pub mod mesh_helper;
-#[cfg(not(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-)))]
-mod mesh_helper;
 mod model_view;
 mod motion;
 mod native_accessibility;
@@ -87,14 +62,6 @@ mod operations;
 mod page_navigation;
 pub(crate) use gitturtle_diff_model::partial_view;
 mod path_filter;
-// The confined helper process, its runner and the PDF client, which `pdf_view`
-// renders Linux PDF pages through; `image_helper` shares the runner.
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
-#[doc(hidden)]
-pub mod pdf_helper;
 mod pdf_view;
 mod platform_polish;
 mod preferences;
@@ -112,8 +79,6 @@ mod repository_tabs;
 mod revision_inspection;
 mod rewrite_review;
 mod rich_preview;
-#[cfg(test)]
-mod scroll_tests;
 mod settings;
 mod shortcuts;
 #[cfg(target_os = "linux")]
@@ -196,7 +161,6 @@ gpui_kit::actions!(
         NextPane,
         NextTextChange,
         PreviousTextChange,
-        ClearSearch,
         ToggleSidebar,
         ToggleProjectPane,
         BackHistory,
@@ -233,6 +197,7 @@ gpui_kit::actions!(
         OpenRecentRepository9
     ]
 );
+pub(crate) use gitturtle_ui::ClearSearch;
 
 #[derive(rust_embed::RustEmbed)]
 #[folder = "../../assets/icons/"]
@@ -4046,386 +4011,18 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// What the shared helpers draw for an icon's `symbol`, formatted once per
-/// symbol ([`symbol_text`]).
-#[derive(Clone)]
-struct SymbolText {
-    /// The icon's asset, `icons/<symbol>.svg`.
-    path: SharedString,
-    /// An icon-only control's name until its caller names it
-    /// ([`button_frame`]): `<symbol> file path`.
-    name: SharedString,
-}
-
-thread_local! {
-    /// [`SymbolText`] for each symbol drawn, by symbol: the app's own icon
-    /// names, a fixed set.
-    static SYMBOL_TEXT: std::cell::RefCell<HashMap<Box<str>, SymbolText>> =
-        std::cell::RefCell::new(HashMap::new());
-}
-
+pub(crate) use gitturtle_ui::{
+    EDGE_LABEL_LINE, EDGE_LABEL_PADDING, ICON_INSET, LABEL_INSET, LABEL_TEXT, PhraseLine, button,
+    button_frame, control_icon, control_icon_at, counted, dialog_ghost_room, edge_button, edge_row,
+    ghost_pull, icon, icon_path, label_text_width, labelled_button_width, mono, phrase_line_count,
+    placed_button_width, placed_menu_width, primary_label, sanitize_single_line_display,
+    text_button_width, trace_enabled, widest_label_now,
+};
 #[cfg(test)]
-thread_local! {
-    /// How many times a symbol's text was formatted ([`symbol_text`]), for a
-    /// test.
-    static SYMBOL_TEXT_FORMATTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// How many times a symbol's text was asked for, for a test.
-    static SYMBOL_TEXT_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// What `read` takes from the text the shared helpers draw for `symbol`
-/// ([`button`], [`button_frame`], [`control_icon`], [`icon`]), formatted the
-/// first time the symbol is drawn and kept, so a frame at rest formats none
-/// of it. Each Button formatted its icon's path, and an icon-only one its
-/// placeholder name, on every frame.
-fn symbol_text<R>(symbol: &str, read: impl FnOnce(&SymbolText) -> R) -> R {
-    #[cfg(test)]
-    SYMBOL_TEXT_LOOKUPS.set(SYMBOL_TEXT_LOOKUPS.get() + 1);
-    SYMBOL_TEXT.with_borrow_mut(|kept| {
-        if let Some(text) = kept.get(symbol) {
-            return read(text);
-        }
-        #[cfg(test)]
-        SYMBOL_TEXT_FORMATTED.set(SYMBOL_TEXT_FORMATTED.get() + 1);
-        let text = SymbolText {
-            path: format!("icons/{symbol}.svg").into(),
-            name: format!("{symbol} file path").into(),
-        };
-        read(kept.entry(symbol.into()).or_insert(text))
-    })
-}
-
-/// The icon asset `symbol` names, `icons/<symbol>.svg` ([`symbol_text`]).
-fn icon_path(symbol: &str) -> SharedString {
-    symbol_text(symbol, |text| text.path.clone())
-}
-
-/// Empties [`SYMBOL_TEXT`], for a test that counts what it formats: a GPUI
-/// test's seeds share the thread and its cache.
-#[cfg(test)]
-fn forget_symbol_text() {
-    SYMBOL_TEXT.with_borrow_mut(HashMap::clear);
-}
-
-fn icon(name: &str, dimension: f32, color: u32) -> Svg {
-    svg()
-        .path(icon_path(name))
-        .size(px(dimension))
-        .text_color(rgb(color))
-        .flex_shrink_0()
-}
-fn button(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    symbol: &str,
-    active: bool,
-) -> Button {
-    let (id, label) = (id.into(), label.into());
-    let path = (!symbol.is_empty()).then(|| icon_path(symbol));
-    if let Some(path) = &path {
-        // Only tests read the icon back.
-        views::note_control_icon(&id, path);
-    }
-    let mut button = button_frame(id, &label, symbol, active);
-    if !label.is_empty() {
-        button = button.label(label);
-    }
-    if let Some(path) = path {
-        button = button.icon(control_icon_at(path));
-    }
-    button
-}
-
-/// The space beside a labelled compact Button's label, at the default
-/// interface size: text beside or below such a Button that takes it lines up
-/// with the Button's label.
-const LABEL_INSET: f32 = 10.;
-
-/// How far a ghost Button, a labelled control of the [`button`] helper,
-/// transparent at rest, standing at a dialog's or a Settings card's text edge
-/// stands its frame before that edge: its label inset, on the device pixel
-/// layout places that padding on, so its content, its leading icon, else its
-/// label, lands on the edge, its hover fill and focus ring spreading into the
-/// padding before it (DESIGN.md, "One left edge").
-pub(crate) fn ghost_pull(window: &Window) -> Pixels {
-    window.pixel_snap(appearance::ui_size(LABEL_INSET))
-}
-
-/// The line height of an [`edge_button`]'s label, of its text size: looser
-/// than a one-line Button's 1, so a wrapped label's lines keep their
-/// ascenders and descenders apart, and tighter than the dialog's text, so
-/// its lines read as one label.
-const EDGE_LABEL_LINE: f32 = 1.25;
-
-/// The space above and below an [`edge_button`]'s label at the default
-/// interface size: on one line the 28 px frame [`button`] gives a Button
-/// holds it, and each further line grows the frame by its line.
-const EDGE_LABEL_PADDING: f32 = 6.;
-
-/// A ghost Button with a label and no icon standing at a dialog's text edge,
-/// drawn as the shared [`button`] helper draws it, whose label wraps rather
-/// than run past the room its line gives it (DESIGN.md, "One left edge"):
-/// it never runs past the dialog's text column. Its caller stands it in a
-/// row pulled before the edge by [`ghost_pull`] ([`edge_row`]), so
-/// its label starts on the edge; where its label is wider than that row,
-/// it shrinks to the row, its frame ending on the column's right side, and
-/// its label wraps onto more lines, each starting where the first does, at
-/// word boundaries, or inside a word, such as a branch name, wider than the
-/// row; its frame grows by each line. On one line it is 28 px tall at the
-/// default size, with its label where `button` draws one. Its accessible
-/// name is its label. The profile form's Use current repository signing
-/// settings, about 389 px at 18 pt, ended in an ellipsis in a 461 px window,
-/// stretched across the form, and ran 26 px past the column standing as
-/// wide as its label.
-pub(crate) fn edge_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
-    let label = label.into();
-    crate::button_frame(id, &label, "", false)
-        .h_auto()
-        .min_h(appearance::ui_size(28.))
-        .py(appearance::ui_size(EDGE_LABEL_PADDING))
-        // The kit's Button keeps its width in a row; this one gives way to
-        // the row's.
-        .flex_shrink(1.)
-        .accessibility_label(label.clone())
-        .child(
-            // It fills the frame, so a wrapped label's lines start at its
-            // inset rather than centred in it.
-            div()
-                .flex_grow(1.)
-                .min_w_0()
-                .whitespace_normal()
-                .line_height(relative(EDGE_LABEL_LINE))
-                .child(label),
-        )
-}
-
-/// A row of ghost Buttons at a dialog's text edge, wrapping onto lines of
-/// their own where they do not fit beside each other: pulled before the
-/// edge by their label inset ([`ghost_pull`]), so each line's first
-/// Button stands its label, or its leading icon, on the edge and its frame
-/// and hover fill in the padding before it, and as wide as the text column
-/// past that, so none runs past the column ([`edge_button`]). A row holding
-/// a Button with a fill or an outline at rest, as a chosen toggle, is not
-/// one: such a row keeps its frames at the edge.
-pub(crate) fn edge_row(window: &Window) -> Div {
-    div()
-        .flex()
-        .flex_wrap()
-        .gap_2()
-        .ml(-crate::ghost_pull(window))
-}
-
-/// The kit's own padding at a dialog's sides, which [`dialog_ghost_room`]
-/// keeps where a ghost Button takes less.
-const DIALOG_SIDE_PADDING: Pixels = px(16.);
-
-/// The room a dialog's sides keep for such a Button: its pull and the room
-/// its focus ring takes outside its frame, at least the kit's own 16 px,
-/// rounded up to the device pixel. The kit pads a dialog's sides by the
-/// larger of this and its 16 px (`set_dialog_side_room`), which is this
-/// unchanged, so the ring stays whole inside the dialog: 16 px at 13 pt,
-/// where the two take 13, and 17 px at 18 pt, where they take 14 and 3. On
-/// the device pixel, layout draws the padding at exactly this width, so what
-/// reads it back through the kit's `dialog_side_padding`, the GitHub panel's
-/// Files fit and Keyboard Shortcuts' `help_width`, measures what is drawn;
-/// rounded up, the sides keep at least that room where it falls between two
-/// device pixels: 26 of them, 17.33 px, at scale 1.5 and 18 pt, where the
-/// sum, 25.5, lay between the two layout can draw, and 20, 16.67 px, at 1.2
-/// and 13 pt, where the kit's 16 px is 19.2. With only the pull and ring
-/// rounded, the kit's 16 px, larger at 13 pt, lay between two device pixels
-/// at scales 1.2, 4/3, 1.6, 5/3 and 1.8.
-pub(crate) fn dialog_ghost_room(window: &Window, cx: &App) -> Pixels {
-    let scale = window.scale_factor();
-    let room = (ghost_pull(window) + appearance::button_ring_room(cx)).max(DIALOG_SIDE_PADDING);
-    // Less a rounding error's worth, so a room already on a device pixel stays
-    // on it.
-    px((f32::from(room) * scale - 0.01).ceil() / scale)
-}
-
-/// A compact Button's label size at the default interface size, which
-/// [`button_frame`] sets.
-const LABEL_TEXT: f32 = 12.;
-
-/// The space beside an icon-only compact Button's 16 px icon, at the default
-/// interface size: its 28 px square less the icon, halved.
-const ICON_INSET: f32 = 6.;
-
-/// The compact frame [`button`] and `copy_feedback::copy_button` share,
-/// without content: 28 px high, with 10 px of padding beside a label and a
-/// 6 px icon/label gap, or, when `label` is empty, a 28 px square named after
-/// its `symbol` until the caller names it. A control that draws its own
-/// content, as Stashes' Review restore… draws its label and "Preparing…" in
-/// one cell, takes the frame alone, so it matches the controls beside it.
-fn button_frame(id: impl Into<ElementId>, label: &str, symbol: &str, active: bool) -> Button {
-    // Transparent at rest like the kit's ghost, with the palette's hover and
-    // pressed fills: the ghost's own hover darkens a hovered row. Selected, it
-    // keeps the `selected` surface.
-    let mut button = Button::new(id)
-        .small()
-        .with_variant(appearance::control_button_variant(active))
-        .h(appearance::ui_size(28.))
-        .min_w(appearance::ui_size(28.))
-        .px(appearance::ui_size(if label.is_empty() {
-            ICON_INSET
-        } else {
-            LABEL_INSET
-        }))
-        .gap(appearance::ui_size(6.))
-        .rounded(appearance::ui_size(7.))
-        .selected(active)
-        .text_size(crate::appearance::ui_text(LABEL_TEXT));
-    if active {
-        // The kit omits variant hover styles for selected controls. Tint their
-        // selected surface for gentle pointer feedback that leaves the focus
-        // ring alone.
-        button = button.hover(appearance::control_selected_hover);
-    }
-    if label.is_empty() {
-        button = button
-            .w(appearance::ui_size(28.))
-            .accessibility_label(symbol_text(symbol, |text| text.name.clone()));
-    }
-    button
-}
-
-/// The width [`button`] gives a labelled control with an icon, and
-/// `copy_feedback::copy_button` one whose label is the longer of its two
-/// contents, as layout places it on this display's device pixels
-/// ([`placed_button_width`]): `label` at 12 pt, laid out once per font and
-/// size in `cache`, after the icon. A layout that would rather show such a
-/// control as its icon than cut it compares this with the room it has.
-/// Summed unrounded, its 10 px insets, 16 px icon and 6 px gap at the
-/// interface size and the label in whole pixels, it missed the drawn
-/// control by up to two device pixels, so at 18 pt an open control was
-/// drawn labelled in a room two device pixels narrower than itself at scale
-/// 1.2, and as its icon in a room that held it labelled at 1.25.
-fn labelled_button_width(
-    label: &str,
-    cache: &'static std::thread::LocalKey<views::TextWidth>,
-    window: &Window,
-) -> Pixels {
-    placed_button_width(label_text_width(label, cache, window), true, window)
-}
-
-/// `label` at a compact Button's 12 pt in whole pixels, laid out once per
-/// font and size in `cache` ([`views::line_widths`]).
-fn label_text_width(
-    label: &str,
-    cache: &'static std::thread::LocalKey<views::TextWidth>,
-    window: &Window,
-) -> Pixels {
-    views::cached_text_width(cache, label, window, || {
-        views::line_widths(&[(label, appearance::ui_text(LABEL_TEXT))], window)
-    })
-}
-
-/// The width layout gives [`button`] reading a label `text` wide in whole
-/// pixels ([`views::line_widths`]), after its icon where `icon`, on this
-/// display's device pixels: its insets, the 16 px icon and its 6 px gap
-/// each on a whole device pixel, halves toward zero (`Window::pixel_snap`),
-/// as GPUI rounds a length before layout, and the label rounded up to a
-/// device pixel as its text is measured
-/// ([`views::laid_out_text_width`]), at least its 28 px square. Drawn this
-/// wide, the label is never cut, and a row of such controls measured from
-/// these widths is as wide as layout places it. Summed unrounded, a width
-/// fell up to two device pixels short of its label at scale 1.2, so the PDF
-/// page view's "Independent pages" was drawn "Independent pag…", the 3D
-/// model's Reset and Edges, drawn that wide, were cut a device pixel short
-/// of their labels at 13 pt and two short at 18 pt, and a row measured from
-/// such sums fit a line that layout wrapped. Rounded up to a device pixel
-/// after, as the find bar sized Close, Previous and Next, such a sum still
-/// fell a device pixel short at scales 1.1 to 1.75.
-fn placed_button_width(text: Pixels, icon: bool, window: &Window) -> Pixels {
-    let snap = |length: Pixels| window.pixel_snap(length);
-    let icon = if icon {
-        snap(appearance::ui_size(16.)) + snap(appearance::ui_size(6.))
-    } else {
-        Pixels::ZERO
-    };
-    image_compare::on_device_pixel(
-        (snap(appearance::ui_size(LABEL_INSET)) * 2.
-            + icon
-            + views::laid_out_text_width(text, window))
-        .max(snap(appearance::ui_size(28.))),
-        window,
-    )
-}
-
-/// The width [`button`] gives a control that reads one of `labels` without
-/// an icon, at the widest of them, as layout places it on this display's
-/// device pixels ([`placed_button_width`]): the widest label at 12 pt, laid
-/// out once per font and size in `cache`. A control whose label changes
-/// with its state, as a toggle's or a page number's does, so takes one form
-/// whatever it reads.
-fn text_button_width(
-    labels: &[&str],
-    cache: &'static std::thread::LocalKey<views::TextWidth>,
-    window: &Window,
-) -> Pixels {
-    placed_button_width(
-        views::cached_text_width(cache, &labels.join("\n"), window, || {
-            widest_label_now(labels, window)
-        }),
-        false,
-        window,
-    )
-}
-
-/// A menu's trigger reading a label `text` wide in whole pixels
-/// ([`views::line_widths`]), as layout places it on this display's device
-/// pixels: the label's control ([`placed_button_width`]), then the shared
-/// `button` helper's 6 px gap and the kit's 0.875 rem caret, each on its
-/// device pixel, halves toward zero (`Window::pixel_snap`).
-fn placed_menu_width(text: Pixels, window: &Window) -> Pixels {
-    image_compare::on_device_pixel(
-        placed_button_width(text, false, window)
-            + window.pixel_snap(appearance::ui_size(6.))
-            + window.pixel_snap(window.rem_size() * 0.875),
-        window,
-    )
-}
-
-#[cfg(test)]
-thread_local! {
-    /// The labels [`widest_label_now`] last laid out, for a test to
-    /// read what a width was measured from.
-    static LAID_OUT_LABELS: std::cell::RefCell<Vec<String>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// The labels [`widest_label_now`] last laid out.
-#[cfg(test)]
-fn laid_out_labels() -> Vec<String> {
-    LAID_OUT_LABELS.with_borrow(Clone::clone)
-}
-
-/// The widest of `labels` at a compact Button's 12 pt in whole pixels
-/// ([`views::line_widths`]), laid out now, for a caller that keeps it
-/// itself and places it as it draws ([`placed_button_width`]), as a side
-/// header's toggle and the 3D model's menus do
-/// (`system_preview::HeaderControl`), and the find bar's Close, Previous and
-/// Next (`editor_find::Widths::measure`): a placed width depends on the
-/// display's scale, which the font and sizes it is kept by do not.
-fn widest_label_now(labels: &[&str], window: &Window) -> Pixels {
-    #[cfg(test)]
-    LAID_OUT_LABELS.with_borrow_mut(|laid_out| {
-        *laid_out = labels.iter().map(|label| label.to_string()).collect();
-    });
-    labels
-        .iter()
-        .map(|label| views::line_widths(&[(label, appearance::ui_text(LABEL_TEXT))], window))
-        .fold(px(0.), Pixels::max)
-}
-
-/// A control's 16 px icon, `icons/<symbol>.svg`, tinted with its text.
-fn control_icon(symbol: &str) -> Icon {
-    control_icon_at(icon_path(symbol))
-}
-
-/// [`control_icon`] for the asset at `path`.
-fn control_icon_at(path: SharedString) -> Icon {
-    Icon::default().path(path).size(appearance::ui_size(16.))
-}
+pub(crate) use gitturtle_ui::{
+    PreparedPhrases, SYMBOL_TEXT, SYMBOL_TEXT_FORMATTED, SYMBOL_TEXT_LOOKUPS, forget_symbol_text,
+    phrase_runs, symbol_text,
+};
 /// A pane's title and explanation, as loading and failures keep them, read
 /// as one static text.
 fn empty(title: &str, detail: &str) -> AnyElement {
@@ -4576,423 +4173,6 @@ fn format_bytes(bytes: usize) -> String {
 /// The status bar's count of a commit's or comparison's changed files.
 fn changed_files(count: usize) -> String {
     counted(count, "changed file", "changed files")
-}
-/// One " · "-separated phrase of a line of phrases ([`phrase_runs`]).
-#[derive(Clone, Debug, PartialEq)]
-struct Phrase {
-    /// The phrase's words in the runs a line never breaks inside ([`PhraseLine`]): each key
-    /// name is one run, "Page Up" with its space included; a "/" between two keys ends the
-    /// run before it; and the separator ("·") ends the phrase's last run, so no line starts
-    /// with either. GPUI's line wrapper breaks before `+`, `/`, `↑` and `·` wherever they
-    /// stand, so inside one wrapping text "Shift+↑" could end a line at "Shift" and the
-    /// separator could start one alone.
-    runs: Vec<SharedString>,
-}
-/// The " · "-separated phrases of `text`, for a line laid out by phrase: it breaks between
-/// two phrases, and inside one only where that phrase alone is wider than the line, so no
-/// word of a phrase is left alone on a line, and there only between its runs. An empty
-/// phrase, as in " · b", "a ·  · b" or "a · ", draws nothing, and a separator ends only a
-/// phrase another is drawn after, so no "·" stands alone, starts a line or ends the text.
-fn phrase_runs(text: &str) -> Vec<Phrase> {
-    let parts: Vec<&str> = text
-        .split(" · ")
-        .filter(|part| !part.trim_matches(' ').is_empty())
-        .collect();
-    let last = parts.len().saturating_sub(1);
-    parts
-        .into_iter()
-        .enumerate()
-        .map(|(index, part)| Phrase {
-            runs: unbreakable_runs(part, index < last),
-        })
-        .collect()
-}
-/// The key names the toolkit spells with a space ("Page Up", "Page Down"), whose space a
-/// phrase never breaks at ([`Phrase::runs`]).
-static SPACED_KEY_NAMES: std::sync::LazyLock<[String; 2]> =
-    std::sync::LazyLock::new(|| ["pageup", "pagedown"].map(shortcuts::key_label));
-/// `phrase`'s words in the runs a line never breaks inside ([`Phrase::runs`]), the separator
-/// ending the last of them where `separated`.
-fn unbreakable_runs(phrase: &str, separated: bool) -> Vec<SharedString> {
-    let held: Vec<std::ops::Range<usize>> = SPACED_KEY_NAMES
-        .iter()
-        .flat_map(|name| phrase.match_indices(name.as_str()))
-        .map(|(at, name)| at..at + name.len())
-        .collect();
-    let breaks = phrase
-        .match_indices(' ')
-        .map(|(at, _)| at)
-        .filter(|at| !held.iter().any(|name| name.contains(at)))
-        .chain([phrase.len()]);
-    let mut runs: Vec<String> = Vec::new();
-    let mut start = 0;
-    for end in breaks {
-        let word = &phrase[start..end];
-        start = end + 1;
-        match runs.last_mut() {
-            _ if word.is_empty() => {}
-            Some(run) if word == "/" => run.push_str(" /"),
-            _ => runs.push(word.to_owned()),
-        }
-    }
-    if separated && let Some(run) = runs.last_mut() {
-        run.push_str(" ·");
-    }
-    runs.into_iter().map(Into::into).collect()
-}
-/// A line of " · "-separated phrases laid out by phrase ([`phrase_runs`]), each run
-/// ([`Phrase::runs`]) drawn as `{id}-{index}-{run}` and the runs spaced by a space's width in
-/// the text's style, so on one line they read as the text does. The line flows as text does,
-/// a line breaking only between two runs and its gap never ending one (a separator's
-/// trailing space, laid out as text, ran past the line's end and wrapped the "·" before it
-/// onto a line of its own): a phrase that does not fit the rest of its line starts the next
-/// line whole, and a phrase wider than the whole line starts where the line has room and
-/// breaks between its runs, the next phrase following on its last line ([`Flow`]). Laid out
-/// as one wrapping block per phrase, the phrase after a wrapped one started a line of its
-/// own, which took Keyboard Shortcuts' help at 18 pt in a 461 × 490 window to five lines, one
-/// past its dialog's clip.
-struct PhraseLine {
-    id: &'static str,
-    text: SharedString,
-}
-impl PhraseLine {
-    fn new(id: &'static str, text: impl Into<SharedString>) -> Self {
-        Self {
-            id,
-            text: text.into(),
-        }
-    }
-}
-/// A [`PhraseLine`]'s phrases with the width of its gap and of each of its runs, measured in
-/// the text style it is drawn in. The line keeps them in the frames that draw it, and gives
-/// them up with the first that does not ([`PreparedPhrases::prepare`]).
-struct PreparedPhrases {
-    /// The text the phrases are of.
-    text: SharedString,
-    /// The font and size the widths were measured in.
-    font: Font,
-    size: Pixels,
-    phrases: Vec<Phrase>,
-    gap: Pixels,
-    /// Each phrase's runs' widths, in the order of [`Phrase::runs`].
-    widths: Vec<Vec<Pixels>>,
-    /// The width the layout last measured the line at, with `None` for no limit, until the
-    /// line's prepaint flows at it. GPUI snaps a box on both edges, so the box's own width
-    /// can be nearly a device pixel from the width measured, and a line whose extent lay in
-    /// between would draw another number of lines than it was given room for.
-    measured: std::cell::Cell<Option<Option<Pixels>>>,
-}
-/// How many lines a [`PhraseLine`] of `text` takes `room` wide, at `size` in the window's
-/// text style.
-fn phrase_line_count(text: &str, size: Pixels, room: Pixels, window: &Window) -> usize {
-    let mut style = window.text_style();
-    style.font_size = size.into();
-    let text = SharedString::from(text.to_owned());
-    PreparedPhrases::prepare(None, &text, &style, window)
-        .flow(Some(room), |_, _| {})
-        .lines
-}
-/// How many lines of a given width a [`PhraseLine`]'s runs take ([`PreparedPhrases::flow`]).
-struct Flow {
-    lines: usize,
-    /// The widest line's width.
-    width: Pixels,
-}
-impl PreparedPhrases {
-    /// `kept`, what the line kept from the frame before, where it holds `text` measured in
-    /// `style`; otherwise `text` measured in `style`, from the phrases `kept` holds where only
-    /// the style changed. Built and measured in every frame, the line built its phrases and
-    /// shaped each of its runs again whenever its panel or dialog drew.
-    fn prepare(
-        kept: Option<std::rc::Rc<Self>>,
-        text: &SharedString,
-        style: &TextStyle,
-        window: &Window,
-    ) -> std::rc::Rc<Self> {
-        let font = style.font();
-        let size = style.font_size.to_pixels(window.rem_size());
-        let phrases = match kept {
-            Some(kept) if kept.text == *text && kept.font == font && kept.size == size => {
-                return kept;
-            }
-            Some(kept) if kept.text == *text => kept.phrases.clone(),
-            _ => {
-                #[cfg(test)]
-                phrase_tests::PREPARED.with(|count| count.set(count.get() + 1));
-                phrase_runs(text)
-            }
-        };
-        #[cfg(test)]
-        phrase_tests::MEASURED.with(|count| count.set(count.get() + 1));
-        let text_system = window.text_system();
-        // Each run as wide as its text, which a text element would round up to a whole
-        // pixel, and in 1/64 px, so a line sums its runs and gaps exactly in any order and
-        // one laid out at its own width keeps them on one line.
-        let width = |text: &str| {
-            let width = text_system
-                .layout_line(text, size, &[style.to_run(text.len())], None)
-                .width;
-            px((f32::from(width) * 64.).ceil() / 64.)
-        };
-        std::rc::Rc::new(Self {
-            gap: width(" "),
-            widths: phrases
-                .iter()
-                .map(|phrase| phrase.runs.iter().map(|run| width(run)).collect())
-                .collect(),
-            text: text.clone(),
-            font,
-            size,
-            phrases,
-            measured: Default::default(),
-        })
-    }
-
-    /// The runs laid out in lines `width` wide, or on one line where `width` is `None`: each
-    /// phrase on the line it starts on where the rest of that line holds it, else on the next
-    /// line where a whole line does, and otherwise from where the line has room, its runs
-    /// breaking where they must. `place` is told each run's line and its left edge on that
-    /// line, phrase by phrase and run by run, so a frame's layout of a line keeps no list of
-    /// them. Half a pixel of slack absorbs a layout rounding the line's width below the sum
-    /// of its runs.
-    fn flow(&self, width: Option<Pixels>, mut place: impl FnMut(usize, Pixels)) -> Flow {
-        let fits = |extent: Pixels| width.is_none_or(|width| extent <= width + px(0.5));
-        let mut flow = Flow {
-            lines: 0,
-            width: px(0.),
-        };
-        // The right edge of the line's last run, where the line holds any.
-        let mut end: Option<Pixels> = None;
-        for widths in &self.widths {
-            let whole = widths.iter().copied().sum::<Pixels>()
-                + self.gap * widths.len().saturating_sub(1) as f32;
-            if let Some(at) = end
-                && !fits(at + self.gap + whole)
-                && fits(whole)
-            {
-                end = None;
-            }
-            for &run in widths {
-                let mut left = end.map_or(px(0.), |at| at + self.gap);
-                if end.is_some() && !fits(left + run) {
-                    end = None;
-                    left = px(0.);
-                }
-                if end.is_none() {
-                    flow.lines += 1;
-                }
-                place(flow.lines - 1, left);
-                end = Some(left + run);
-                flow.width = flow.width.max(left + run);
-            }
-        }
-        flow
-    }
-}
-impl IntoElement for PhraseLine {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-/// What a [`PhraseLine`] lays out with: its prepared phrases, its line height, and its runs'
-/// elements, laid out in its prepaint at the places its [`Flow`] gives them.
-struct PhraseLineLayout {
-    prepared: std::rc::Rc<PreparedPhrases>,
-    line_height: Pixels,
-    runs: Vec<AnyElement>,
-}
-impl Element for PhraseLine {
-    type RequestLayoutState = PhraseLineLayout;
-    /// In tests, a box over each phrase's runs, named `{id}-{index}`.
-    type PrepaintState = Vec<AnyElement>;
-
-    fn id(&self) -> Option<ElementId> {
-        Some(self.id.into())
-    }
-
-    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        global_id: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        window: &mut Window,
-        _: &mut App,
-    ) -> (LayoutId, Self::RequestLayoutState) {
-        // In the style of the text this line is drawn in, which its parent sets.
-        let style = window.text_style();
-        // A line as tall as a text element draws one, snapped to the device's pixels, where
-        // `line_height_in_pixels` rounds it to a whole pixel: 19 px, not 19.5, at 13 pt.
-        let line_height = window.pixel_snap(
-            style
-                .line_height
-                .to_pixels(style.font_size, window.rem_size()),
-        );
-        let prepared = window.with_element_state(
-            global_id.expect("a phrase line has an id"),
-            |kept, window| {
-                let prepared = PreparedPhrases::prepare(kept, &self.text, &style, window);
-                (prepared.clone(), prepared)
-            },
-        );
-        let id = self.id;
-        let mut runs = Vec::new();
-        for (index, (phrase, widths)) in prepared.phrases.iter().zip(&prepared.widths).enumerate() {
-            for (place, (run, &width)) in phrase.runs.iter().zip(widths).enumerate() {
-                runs.push(
-                    div()
-                        .debug_selector(move || format!("{id}-{index}-{place}"))
-                        .w(width)
-                        .whitespace_nowrap()
-                        .child(run.clone())
-                        .into_any_element(),
-                );
-            }
-        }
-        let flowed = prepared.clone();
-        let layout =
-            window.request_measured_layout(Style::default(), move |known, available, _, _| {
-                let width = known.width.or(match available.width {
-                    AvailableSpace::Definite(width) => Some(width),
-                    AvailableSpace::MinContent => Some(px(0.)),
-                    AvailableSpace::MaxContent => None,
-                });
-                flowed.measured.set(Some(width));
-                let flow = flowed.flow(width, |_, _| {});
-                size(
-                    known.width.unwrap_or(flow.width),
-                    line_height * flow.lines as f32,
-                )
-            });
-        (
-            layout,
-            PhraseLineLayout {
-                prepared,
-                line_height,
-                runs,
-            },
-        )
-    }
-
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        layout: &mut Self::RequestLayoutState,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Self::PrepaintState {
-        let unbounded = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
-        let at = |(line, left): (usize, Pixels)| {
-            bounds.origin + point(left, layout.line_height * line as f32)
-        };
-        // At the width it was measured at, so it draws the lines it was given room for; the
-        // box's own width where that measurement was not of this box.
-        let device_pixel = px(1. / window.scale_factor());
-        let width = layout
-            .prepared
-            .measured
-            .take()
-            .filter(|width| {
-                width.is_none_or(|width| (width - bounds.size.width).abs() <= device_pixel)
-            })
-            .unwrap_or(Some(bounds.size.width));
-        #[cfg(test)]
-        let mut places = Vec::new();
-        let mut runs = layout.runs.iter_mut();
-        layout.prepared.flow(width, |line, left| {
-            #[cfg(test)]
-            places.push((line, left));
-            if let Some(run) = runs.next() {
-                run.prepaint_as_root(at((line, left)), unbounded, window, cx);
-            }
-        });
-        #[cfg_attr(not(test), expect(unused_mut))]
-        let mut phrases = Vec::new();
-        #[cfg(test)]
-        {
-            let id = self.id;
-            let mut places = places.into_iter();
-            for (index, widths) in layout.prepared.widths.iter().enumerate() {
-                let runs: Vec<_> = places.by_ref().take(widths.len()).zip(widths).collect();
-                let (Some(&((first, _), _)), Some(&((last, _), _))) = (runs.first(), runs.last())
-                else {
-                    continue;
-                };
-                let left = runs
-                    .iter()
-                    .map(|&((_, left), _)| left)
-                    .fold(bounds.size.width, Pixels::min);
-                let right = runs
-                    .iter()
-                    .map(|&((_, left), width)| left + *width)
-                    .fold(px(0.), Pixels::max);
-                let mut phrase = div()
-                    .debug_selector(move || format!("{id}-{index}"))
-                    .w(right - left)
-                    .h(layout.line_height * (last - first + 1) as f32)
-                    .into_any_element();
-                phrase.prepaint_as_root(at((first, left)), unbounded, window, cx);
-                phrases.push(phrase);
-            }
-        }
-        phrases
-    }
-
-    fn paint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
-        layout: &mut Self::RequestLayoutState,
-        phrases: &mut Self::PrepaintState,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        for element in layout.runs.iter_mut().chain(phrases) {
-            element.paint(window, cx);
-        }
-    }
-}
-/// `count` with the noun that agrees with it: `one` for exactly one, `many`
-/// otherwise, as in "1 match", "0 matches" and "2 matches". Every count shown
-/// or announced with its noun is built here, so none reads "1 shortcuts" or
-/// "1 matches", as Keyboard Shortcuts and Quick Open once did; a noun phrase
-/// can carry its verb ("path differs", "paths differ").
-fn counted<T>(count: T, one: &str, many: &str) -> String
-where
-    T: std::fmt::Display + PartialEq + From<u8>,
-{
-    format!("{count} {}", if count == T::from(1) { one } else { many })
-}
-fn mono() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "Menlo"
-    } else {
-        "DejaVu Sans Mono"
-    }
-}
-fn primary_label() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "⌘"
-    } else {
-        "Ctrl+"
-    }
-}
-
-/// Sanitizes untrusted repository or branch strings into a bounded single-line
-/// display string for window titles, menus, and Quick Look titles.
-pub(crate) fn sanitize_single_line_display(raw: &str, max_chars: usize) -> String {
-    let cleaned: String = gitturtle_core::strip_bidi_controls(raw)
-        .chars()
-        .filter(|ch| !ch.is_control() && !matches!(*ch, '\u{2028}' | '\u{2029}'))
-        .collect();
-    cleaned.trim().chars().take(max_chars).collect()
 }
 
 impl GitTurtle {
@@ -5570,11 +4750,7 @@ fn bring_all_windows_to_front(cx: &mut App) {
 pub fn run() {
     // Exactly `--gitturtle-pdf-helper <version> <parent pid>` runs the
     // confined PDF helper and never returns; anything else starts the app.
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
-    pdf_helper::run_if_requested();
+    gitturtle_helper::run_if_requested();
     if let Some(code) = gitturtle_core::run_askpass_if_requested() {
         std::process::exit(code);
     }
@@ -6133,21 +5309,7 @@ pub(crate) fn restore_single_instance_listener(cx: &mut App) {
 /// Stop and reap all active confined helper processes (`pdf_helper`,
 /// `image_helper`, `mesh_helper`) on Linux x86-64/AArch64.
 pub(crate) fn stop_confined_helpers_within(timeout: std::time::Duration) -> bool {
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
-    {
-        pdf_helper::stop_all_helpers_within(timeout)
-    }
-    #[cfg(not(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    )))]
-    {
-        let _ = timeout;
-        true
-    }
+    gitturtle_helper::pdf_helper::stop_all_helpers_within(timeout)
 }
 
 /// Non-destructively flushes every open window's debounced and retry-queued
@@ -6246,12 +5408,6 @@ pub(crate) fn quit_if_idle(cx: &mut App) {
     if !any_window_operation_busy(cx) {
         updater::AppUpdater::begin_graceful_quit(cx);
     }
-}
-
-/// Opt-in `gitturtle.*_frame_ms` interaction traces; see
-/// `docs/benchmarks/metrics.md` for each metric's boundary.
-fn trace_enabled() -> bool {
-    std::env::var_os("GITTURTLE_TRACE").is_some()
 }
 
 /// The font that text beside `probe` in `container` is shaped with
@@ -7349,6 +6505,12 @@ mod icon_symbol_tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut files = Vec::new();
         sources(&root, &mut files);
+        for extra in ["../ui/src", "../diff-ui/src"] {
+            sources(
+                &Path::new(env!("CARGO_MANIFEST_DIR")).join(extra),
+                &mut files,
+            );
+        }
         files.sort();
         let mut checked = 0;
         let mut missing = Vec::new();
@@ -7483,12 +6645,7 @@ pub(crate) mod phrase_tests {
         }
     }
 
-    thread_local! {
-        /// How many times a [`PhraseLine`] on this thread built its phrases.
-        pub(crate) static PREPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-        /// How many times a [`PhraseLine`] on this thread measured its runs.
-        pub(crate) static MEASURED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    }
+    pub(crate) use gitturtle_ui::{MEASURED, PREPARED};
 
     /// A phrase line builds its phrases once per text and measures its runs once per text and
     /// text style, however many frames draw it, a narrower line included, and keeps them only
@@ -8371,5 +7528,68 @@ pub(crate) mod phrase_tests {
                 .unwrap()
         });
         assert!(has_dialog, "About dialog opened cleanly after Root::new");
+    }
+}
+
+#[cfg(test)]
+mod model3d_boundary_tests {
+    use std::path::Path;
+
+    fn non_test_prefix(source: &str) -> &str {
+        source.split("\n#[cfg(test)]").next().unwrap_or(source)
+    }
+
+    fn visit_rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                visit_rs_files(&path, out);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    /// Defense-in-depth: production code in `crates/app/src` must route 3D model
+    /// geometry decoding through `gitturtle_helper::mesh_helper::decode_geometry` so native
+    /// `ufbx` and `meshopt` decoders never bypass Linux seccomp confinement.
+    #[test]
+    fn app_production_code_never_calls_unconfined_model3d_decoders_directly() {
+        let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        visit_rs_files(&src_dir, &mut files);
+        let mut violations = Vec::new();
+        for file in files {
+            let rel = file
+                .strip_prefix(&src_dir)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if rel.ends_with("_tests.rs") || rel.contains("_tests/") || rel.contains("/tests") {
+                continue;
+            }
+            let content = std::fs::read_to_string(&file).unwrap();
+            let prod = non_test_prefix(&content);
+            for forbidden in [
+                "model3d::decode_geometry(",
+                "decode_ufbx_triangles(",
+                "decode_meshopt_job(",
+                "decode_glb_geometry_with_meshopt(",
+            ] {
+                if prod.contains(forbidden) {
+                    violations.push(format!(
+                        "{rel}: calls `{forbidden}` instead of gitturtle_helper::mesh_helper::decode_geometry"
+                    ));
+                }
+            }
+        }
+        assert!(
+            violations.is_empty(),
+            "unconfined 3D decoder call(s) in production app code:\n{}",
+            violations.join("\n")
+        );
     }
 }

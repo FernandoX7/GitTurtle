@@ -16,29 +16,25 @@
 //! switch and `apply_appearance` all read it, and it changes (notifying its observers) only
 //! when what it holds changes, so a reread that finds the same theme applies nothing.
 
-use gitturtle_theme::omarchy as palette;
+pub use gitturtle_theme::omarchy as palette;
 
 use super::Palette;
 use super::custom::{ResolvedTheme, ThemeSelection};
-#[cfg(test)]
-use crate::appearance::ResolvedThemeExt as _;
-#[cfg(test)]
-use crate::preferences::AppSettingsExt as _;
 use futures::{StreamExt as _, channel::mpsc, channel::oneshot, future::Either};
 use gpui_kit::{App, AsyncApp, Global, Task};
+#[cfg(test)]
+use palette::MAX_NAME_BYTES;
 use palette::Mapped;
 use palette::{
     COLORS_FILE, LIGHT_MARKER, MAX_NAME_FILE_BYTES, NAME_FILE, THEME_DIRECTORY, default_root,
     display_name,
 };
-#[cfg(test)]
-use palette::{MAX_NAME_BYTES, runs_omarchy};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// A switch's writes settle when this passes without another (the local-refresh quiet period).
-pub(crate) const QUIET_PERIOD: Duration = Duration::from_millis(250);
+pub const QUIET_PERIOD: Duration = Duration::from_millis(250);
 /// A stream of writes that never settles is read after this anyway.
 const LONGEST_SETTLE: Duration = Duration::from_secs(2);
 /// How long launch waits for the first read before opening the window.
@@ -46,17 +42,17 @@ const STARTUP_WAIT: Duration = Duration::from_millis(200);
 
 /// What one read of `current/` found.
 #[derive(Clone, Debug, PartialEq)]
-struct Reading {
+pub struct Reading {
     /// `colors.toml` is a regular file, so Settings offers the card.
-    available: bool,
+    pub available: bool,
     /// The title-cased `theme.name`, when it holds a usable name.
-    name: Option<String>,
+    pub name: Option<String>,
     /// The mapped palette, or why there is none.
-    outcome: Result<Mapped, String>,
+    pub outcome: Result<Mapped, String>,
 }
 
 /// Read, parse and map the theme under `root`, timing it for `gitturtle.omarchy_reread_ms`.
-fn read(root: &Path) -> Reading {
+pub fn read(root: &Path) -> Reading {
     let started = Instant::now();
     let name = read_name(&root.join(NAME_FILE));
     let theme = root.join(THEME_DIRECTORY);
@@ -148,7 +144,7 @@ fn read_name(path: &Path) -> Option<String> {
 
 /// What the reads found: the one owner the picker card, the Follow system switch and the
 /// application path read. It changes only when what it holds does.
-pub(crate) struct Omarchy {
+pub struct Omarchy {
     shown: Shown,
     /// Bumped with every change of `shown`.
     revision: u64,
@@ -159,20 +155,20 @@ pub(crate) struct Omarchy {
 impl Global for Omarchy {}
 
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Shown {
+pub struct Shown {
     /// No read has finished yet.
-    pending: bool,
-    available: bool,
-    name: Option<String>,
-    problem: Option<String>,
+    pub pending: bool,
+    pub available: bool,
+    pub name: Option<String>,
+    pub problem: Option<String>,
     /// The last palette read successfully this session, and the name read with it.
-    last_good: Option<(Mapped, Option<String>)>,
+    pub last_good: Option<(Mapped, Option<String>)>,
 }
 
 impl Shown {
     /// The state after `reading`: its availability, name and problem, and its palette when it
     /// has one. A reading without one keeps the last good palette.
-    fn after(&self, reading: Reading) -> Self {
+    pub fn after(&self, reading: Reading) -> Self {
         let (problem, last_good) = match reading.outcome {
             Ok(mapped) => (None, Some((mapped, reading.name.clone()))),
             Err(problem) => (Some(problem), self.last_good.clone()),
@@ -189,12 +185,12 @@ impl Shown {
     /// The card's description line, short enough for the card: what it follows, or, while
     /// it is unavailable (which the name line says), the palette that stays in use. The
     /// reason is [`Card::reason`].
-    fn description(&self) -> String {
+    pub fn description(&self) -> String {
         self.fallback().unwrap_or_else(|| self.following())
     }
 
     /// The whole state in one sentence, reason included: the card's tooltip.
-    fn status(&self) -> String {
+    pub fn status(&self) -> String {
         match (&self.problem, self.fallback()) {
             (Some(problem), Some(kept)) => format!("Unavailable: {problem}. {kept}."),
             _ => self.following(),
@@ -212,7 +208,7 @@ impl Shown {
     }
 
     /// Which palette stays in use while the theme cannot be read, or `None` when it can.
-    fn fallback(&self) -> Option<String> {
+    pub fn fallback(&self) -> Option<String> {
         if self.pending || self.problem.is_none() {
             return None;
         }
@@ -225,19 +221,19 @@ impl Shown {
 }
 
 /// The machinery behind [`Omarchy`]: the reread queue and the watch.
-struct Follower {
+pub struct Follower {
     root: PathBuf,
     /// Whether `root` tracks [`default_root`] dynamically across focus
     /// refreshes and rereads (true in production, false for injected test roots).
     uses_default_root: bool,
     /// The latest reread started; a result from an older one is dropped.
-    generation: u64,
+    pub generation: u64,
     requests: mpsc::UnboundedSender<Request>,
     /// The Omarchy theme is selected.
     following: bool,
     /// Settings is open, so the card, while offered, shows what the latest read found.
     showing: bool,
-    watch: Watch,
+    pub watch: Watch,
     /// Bumped whenever the watch starts or stops, so a watcher that finishes starting after
     /// that is dropped, and a lost watch is only the current one.
     epoch: u64,
@@ -249,16 +245,16 @@ struct Follower {
     _rereads: Task<()>,
     /// Test-only: the paths of every event the watcher delivered, whether or not it asked
     /// for a reread, in delivery order.
-    #[cfg(test)]
-    delivered: Delivered,
+    #[cfg(any(test, feature = "test-support"))]
+    pub delivered: Delivered,
 }
 
 impl Global for Follower {}
 
-#[cfg(test)]
-type Delivered = std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>;
+#[cfg(any(test, feature = "test-support"))]
+pub type Delivered = std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>;
 
-enum Watch {
+pub enum Watch {
     Off,
     Starting,
     On(#[expect(dead_code, reason = "held so the watch lasts")] notify::RecommendedWatcher),
@@ -283,10 +279,10 @@ enum Request {
 }
 
 /// Launch's wait for the first read (see [`ready`]).
-pub(crate) struct Initial(Option<oneshot::Receiver<()>>);
+pub struct Initial(pub Option<oneshot::Receiver<()>>);
 
 /// Read the desktop's Omarchy theme and follow it while it is `selected`.
-pub(crate) fn start(selected: bool, cx: &mut App) -> Initial {
+pub fn start(selected: bool, cx: &mut App) -> Initial {
     let initial = install_with_mode(default_root(), true, cx);
     follow(selected, cx);
     if selected { initial } else { Initial(None) }
@@ -295,8 +291,8 @@ pub(crate) fn start(selected: bool, cx: &mut App) -> Initial {
 /// [`start`] for an explicit `root` (used by tests). Launch waits only for a read it will
 /// apply: with another theme selected, the first read still offers the card, but nothing
 /// waits for it.
-#[cfg(test)]
-fn start_at(root: Option<PathBuf>, selected: bool, cx: &mut App) -> Initial {
+#[cfg(any(test, feature = "test-support"))]
+pub fn start_at(root: Option<PathBuf>, selected: bool, cx: &mut App) -> Initial {
     let initial = install(root, cx);
     follow(selected, cx);
     if selected { initial } else { Initial(None) }
@@ -304,7 +300,7 @@ fn start_at(root: Option<PathBuf>, selected: bool, cx: &mut App) -> Initial {
 
 /// Launch waits this long at most for the first read, so the first frame already shows a
 /// selected Omarchy theme.
-pub(crate) async fn ready(initial: Initial, cx: &AsyncApp) {
+pub async fn ready(initial: Initial, cx: &AsyncApp) {
     if let Some(first) = initial.0 {
         let deadline = cx.background_executor().timer(STARTUP_WAIT);
         futures::future::select(first, deadline).await;
@@ -313,8 +309,8 @@ pub(crate) async fn ready(initial: Initial, cx: &AsyncApp) {
 
 /// Own the state for `root` (the directory standing in for `current/`) and start its first
 /// read. Without a root nothing is read and no card is offered.
-#[cfg(test)]
-pub(crate) fn install(root: Option<PathBuf>, cx: &mut App) -> Initial {
+#[cfg(any(test, feature = "test-support"))]
+pub fn install(root: Option<PathBuf>, cx: &mut App) -> Initial {
     install_with_mode(root, false, cx)
 }
 
@@ -338,7 +334,7 @@ fn install_with_mode(root: Option<PathBuf>, uses_default_root: bool, cx: &mut Ap
         waiting: Vec::new(),
         ready: Some(ready),
         _rereads: rereads,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         delivered: Default::default(),
     });
     cx.set_global(Omarchy {
@@ -520,7 +516,7 @@ fn finish(generation: u64, reading: Reading, cx: &mut App) {
 /// after this call has been taken, so the choice applies what `current/` holds now rather
 /// than what an earlier read found. A read already under way finishes first, and a watched
 /// switch still settling is joined, as focus return joins it. `None` without the reader.
-pub(crate) fn read_now(cx: &mut App) -> Option<oneshot::Receiver<()>> {
+pub fn read_now(cx: &mut App) -> Option<oneshot::Receiver<()>> {
     cx.try_global::<Follower>()?;
     let follower = cx.global_mut::<Follower>();
     let (answer, answered) = oneshot::channel();
@@ -531,7 +527,7 @@ pub(crate) fn read_now(cx: &mut App) -> Option<oneshot::Receiver<()>> {
 
 /// Follow the Omarchy theme while it is `selected`: watch `current/`, which reads it again
 /// when the watch starts, so a theme changed while nothing watched is picked up.
-pub(crate) fn follow(selected: bool, cx: &mut App) {
+pub fn follow(selected: bool, cx: &mut App) {
     let Some(follower) = cx.try_global::<Follower>() else {
         return;
     };
@@ -546,7 +542,7 @@ pub(crate) fn follow(selected: bool, cx: &mut App) {
 /// watched as for a selected theme, so the card's caption and miniature stay current; a
 /// reread then applies nothing unless the theme is selected. The watch lasts while Settings
 /// stays open, even when the card goes ([`wanted`]).
-pub(crate) fn show(open: bool, cx: &mut App) {
+pub fn show(open: bool, cx: &mut App) {
     let Some(follower) = cx.try_global::<Follower>() else {
         return;
     };
@@ -592,7 +588,7 @@ fn sync_watch(cx: &mut App) {
 }
 
 /// A window regained focus: read again, and retry a watch that could not start.
-pub(crate) fn refresh(cx: &mut App) {
+pub fn refresh(cx: &mut App) {
     if !cx.has_global::<Follower>() {
         return;
     }
@@ -614,14 +610,14 @@ fn start_watch(cx: &mut App) {
     let epoch = follower.epoch;
     let root = follower.root.clone();
     let requests = follower.requests.clone();
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let delivered = follower.delivered.clone();
     let starting = cx.background_executor().spawn(async move {
         watch(
             root,
             epoch,
             requests,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             delivered,
         )
     });
@@ -644,7 +640,7 @@ fn watch(
     root: PathBuf,
     epoch: u64,
     requests: mpsc::UnboundedSender<Request>,
-    #[cfg(test)] delivered: Delivered,
+    #[cfg(any(test, feature = "test-support"))] delivered: Delivered,
 ) -> notify::Result<notify::RecommendedWatcher> {
     use notify::Watcher as _;
     use std::sync::{
@@ -685,7 +681,7 @@ fn watch(
             let _ = requests.unbounded_send(request);
         }
         // Recorded after the request is queued, so a test that sees the path knows it is.
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Ok(event) = &event {
             delivered
                 .lock()
@@ -746,7 +742,7 @@ fn settles(root: &Path, event: &notify::Event) -> bool {
 
 /// The Omarchy theme's palette for a resolved Omarchy selection, once a read has found one;
 /// any other selection unchanged.
-pub(crate) fn resolve(resolved: ResolvedTheme, cx: &App) -> ResolvedTheme {
+pub fn resolve(resolved: ResolvedTheme, cx: &App) -> ResolvedTheme {
     if resolved.selection != ThemeSelection::Omarchy {
         return resolved;
     }
@@ -765,7 +761,7 @@ pub(crate) fn resolve(resolved: ResolvedTheme, cx: &App) -> ResolvedTheme {
 
 /// What the Settings picker shows for the Omarchy theme.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Card {
+pub struct Card {
     /// `colors.toml` is a regular file: the card is offered even when not selected.
     pub offered: bool,
     /// The palette its miniature draws: the one the theme applies.
@@ -788,8 +784,8 @@ pub(crate) struct Card {
 /// Test-only: every description the card can show, for a theme named `name`: reading,
 /// following it or an unnamed theme, and, unavailable, using the default, keeping it or
 /// keeping unnamed colors.
-#[cfg(test)]
-pub(crate) fn every_description(name: &str) -> Vec<String> {
+#[cfg(any(test, feature = "test-support"))]
+pub fn every_description(name: &str) -> Vec<String> {
     let kept = |name: Option<&str>| {
         let palette = super::ThemeChoice::default().palette();
         let mapped = Mapped {
@@ -830,7 +826,7 @@ pub(crate) fn every_description(name: &str) -> Vec<String> {
 }
 
 /// The card, or `None` when nothing is read on this desktop.
-pub(crate) fn card(cx: &App) -> Option<Card> {
+pub fn card(cx: &App) -> Option<Card> {
     let state = cx.try_global::<Omarchy>()?;
     let shown = &state.shown;
     Some(Card {
@@ -860,20 +856,18 @@ pub(crate) fn card(cx: &App) -> Option<Card> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::appearance::ThemeChoice;
-    use gpui_kit::{self as gpui, AppContext as _, Entity, TestAppContext, VisualTestContext};
-    use std::cell::Cell;
-    use std::rc::Rc;
+    use gpui_kit::{AppContext as _, TestAppContext};
 
-    const TOKYO_NIGHT: &[u8] = include_bytes!("../../tests/fixtures/omarchy/tokyo-night.toml");
-    const WHITE: &[u8] = include_bytes!("../../tests/fixtures/omarchy/white.toml");
-    const LATTE: &[u8] = include_bytes!("../../tests/fixtures/omarchy/catppuccin-latte.toml");
+    const TOKYO_NIGHT: &[u8] =
+        include_bytes!("../../../app/tests/fixtures/omarchy/tokyo-night.toml");
+    const WHITE: &[u8] = include_bytes!("../../../app/tests/fixtures/omarchy/white.toml");
+    const LATTE: &[u8] =
+        include_bytes!("../../../app/tests/fixtures/omarchy/catppuccin-latte.toml");
 
     fn mapped(bytes: &[u8]) -> Mapped {
         palette::map(&palette::parse(bytes, false).unwrap())
     }
 
-    /// A stand-in for `current/`: `theme/colors.toml`, `theme.name` and a `background` link.
     fn current(parent: &Path, colors: &[u8], name: &str) -> PathBuf {
         let root = parent.join("current");
         std::fs::create_dir_all(root.join(THEME_DIRECTORY).join("backgrounds")).unwrap();
@@ -909,152 +903,6 @@ mod tests {
         assert!(accented.len() <= MAX_NAME_BYTES && accented.starts_with('É'));
     }
 
-    /// A first launch takes Omarchy's defaults exactly when Settings would offer the card: a
-    /// regular `colors.toml`, linked or not, even an unusable one; never a missing file, a
-    /// directory, a FIFO, a dangling link or a missing `current/`.
-    #[test]
-    fn a_first_launch_finds_omarchy_where_the_card_is_offered() {
-        let fixture = tempfile::tempdir().unwrap();
-        assert!(!runs_omarchy(&fixture.path().join("current")));
-        let root = current(fixture.path(), TOKYO_NIGHT, "tokyo-night");
-        let colors = root.join(THEME_DIRECTORY).join(COLORS_FILE);
-        let agrees = |expected: bool| {
-            assert_eq!(runs_omarchy(&root), expected);
-            assert_eq!(read(&root).available, expected);
-        };
-        agrees(true);
-        std::fs::write(&colors, b"not = [toml").unwrap();
-        agrees(true);
-
-        let elsewhere = fixture.path().join("white.toml");
-        std::fs::write(&elsewhere, WHITE).unwrap();
-        std::fs::remove_file(&colors).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, &colors).unwrap();
-        agrees(true);
-        std::fs::remove_file(&elsewhere).unwrap();
-        agrees(false);
-        std::fs::remove_file(&colors).unwrap();
-        agrees(false);
-
-        std::fs::create_dir(&colors).unwrap();
-        agrees(false);
-        std::fs::remove_dir(&colors).unwrap();
-        let fifo = std::ffi::CString::new(colors.as_os_str().as_encoded_bytes()).unwrap();
-        // SAFETY: `fifo` is a valid NUL-terminated path inside the test tempdir.
-        let created = unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) };
-        assert_eq!(created, 0);
-        agrees(false);
-    }
-
-    /// A readable theme is offered with its name; a missing, special, oversized, malformed or
-    /// unnamed one says why or falls back to the plain caption, without blocking on a FIFO.
-    #[test]
-    fn reads_report_what_they_found() {
-        let fixture = tempfile::tempdir().unwrap();
-        let root = current(fixture.path(), TOKYO_NIGHT, "tokyo-night");
-        let colors = root.join(THEME_DIRECTORY).join(COLORS_FILE);
-        assert_eq!(
-            read(&root),
-            Reading {
-                available: true,
-                name: Some("Tokyo Night".into()),
-                outcome: Ok(mapped(TOKYO_NIGHT)),
-            }
-        );
-
-        // A linked colors.toml is followed.
-        let elsewhere = fixture.path().join("white.toml");
-        std::fs::write(&elsewhere, WHITE).unwrap();
-        std::fs::remove_file(&colors).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, &colors).unwrap();
-        assert_eq!(read(&root).outcome, Ok(mapped(WHITE)));
-        std::fs::remove_file(&colors).unwrap();
-
-        let unavailable = |problem: &str| (false, Err::<Mapped, String>(problem.into()));
-        let seen = |root: &Path| {
-            let reading = read(root);
-            (reading.available, reading.outcome)
-        };
-        assert_eq!(seen(&root), unavailable("colors.toml is missing"));
-        std::fs::create_dir(&colors).unwrap();
-        assert_eq!(
-            seen(&root),
-            unavailable("colors.toml is not a regular file")
-        );
-        std::fs::remove_dir(&colors).unwrap();
-        let fifo = std::ffi::CString::new(colors.as_os_str().as_encoded_bytes()).unwrap();
-        // SAFETY: `fifo` is a valid NUL-terminated path inside the test tempdir.
-        let created = unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) };
-        assert_eq!(created, 0);
-        assert_eq!(
-            seen(&root),
-            unavailable("colors.toml is not a regular file")
-        );
-        std::fs::remove_file(&colors).unwrap();
-
-        let mut oversized = TOKYO_NIGHT.to_vec();
-        oversized.resize(palette::MAX_COLORS_BYTES + 4096, b'\n');
-        std::fs::write(&colors, &oversized).unwrap();
-        assert_eq!(
-            seen(&root),
-            (true, Err("colors.toml is larger than 16 KiB".into()))
-        );
-        std::fs::write(&colors, "[colors]\nbackground = \"#000000\"\n").unwrap();
-        assert_eq!(
-            seen(&root),
-            (
-                true,
-                Err("colors.toml is missing a background color (background, bg or color0)".into())
-            )
-        );
-
-        // A light theme that names no mode is light when light.mode sits beside it.
-        let unnamed = std::str::from_utf8(TOKYO_NIGHT)
-            .unwrap()
-            .replace("mode = \"dark\"", "");
-        std::fs::write(&colors, &unnamed).unwrap();
-        assert!(!read(&root).outcome.unwrap().is_light);
-        std::fs::write(root.join(THEME_DIRECTORY).join(LIGHT_MARKER), b"").unwrap();
-        assert!(read(&root).outcome.unwrap().is_light);
-
-        // A file it may not read keeps the card, with the error's kind as the reason, as does
-        // a theme directory it may not search. Root reads either, so this needs a user.
-        // SAFETY: `geteuid` has no preconditions and cannot fail.
-        if unsafe { libc::geteuid() } != 0 {
-            use std::os::unix::fs::PermissionsExt as _;
-            let mode = |path: &Path, mode| {
-                std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
-            };
-            let denied = (
-                true,
-                Err("colors.toml could not be read (permission denied)".into()),
-            );
-            mode(&colors, 0o000);
-            assert_eq!(seen(&root), denied);
-            mode(&colors, 0o600);
-            let theme = root.join(THEME_DIRECTORY);
-            mode(&theme, 0o000);
-            assert_eq!(seen(&root), denied);
-            mode(&theme, 0o700);
-        }
-
-        std::fs::write(&colors, TOKYO_NIGHT).unwrap();
-        for unusable in [&b""[..], b"\xff\xfe", &[b'a'; MAX_NAME_FILE_BYTES + 1]] {
-            std::fs::write(root.join(NAME_FILE), unusable).unwrap();
-            assert_eq!(read(&root).name, None);
-        }
-        std::fs::remove_file(root.join(NAME_FILE)).unwrap();
-        let reading = read(&root);
-        assert_eq!(reading.name, None);
-        assert_eq!(
-            Shown::default().after(reading).description(),
-            "Follows your desktop"
-        );
-    }
-
-    /// A failed read keeps the last good palette for the session and says why; without one,
-    /// the default theme stands in. The caption stays short, the palette kept in use, and the
-    /// reason goes to its own line and, with that palette, to the card's status.
     #[test]
     fn a_failed_read_keeps_the_last_good_palette_and_says_why() {
         let pending = Shown {
@@ -1112,7 +960,6 @@ mod tests {
                 reason.map(Into::into),
             )
         );
-        // A palette read without a name is kept by description alone.
         let unnamed = Shown::default()
             .after(Reading {
                 available: true,
@@ -1123,9 +970,7 @@ mod tests {
         assert_eq!(unnamed.description(), "Keeping the last colors");
     }
 
-    /// Of two rereads, the one started last wins even when the older result arrives after
-    /// it, and a reread that finds what is already held changes nothing.
-    #[gpui::test]
+    #[gpui_kit::test]
     fn a_stale_reread_never_replaces_a_newer_one(cx: &mut TestAppContext) {
         let fixture = tempfile::tempdir().unwrap();
         let root = current(fixture.path(), TOKYO_NIGHT, "tokyo-night");
@@ -1152,393 +997,7 @@ mod tests {
         assert_eq!(revision(), 2, "the same theme again changes nothing");
     }
 
-    fn open_app(cx: &mut TestAppContext) -> (Entity<crate::GitTurtle>, &mut VisualTestContext) {
-        // GitTurtle::new starts a real preferences worker, and the watcher delivers from
-        // its own thread.
-        cx.executor().allow_parking();
-        crate::views::tests::init_app(cx);
-        cx.update(|cx| {
-            crate::theme_editor::init(cx);
-        });
-        let captured: Rc<std::cell::RefCell<Option<Entity<crate::GitTurtle>>>> = Rc::default();
-        let output = captured.clone();
-        let (_, cx) = cx.add_window_view(move |window, cx| {
-            let app = cx.new(|cx| {
-                crate::GitTurtle::new(
-                    None,
-                    crate::Preferences::default(),
-                    crate::repository_tabs::Session::default(),
-                    crate::activity::State::default(),
-                    crate::recovery_drafts::State::default(),
-                    window,
-                    cx,
-                )
-            });
-            *output.borrow_mut() = Some(app.clone());
-            gpui_kit::component::Root::new(app, window, cx)
-        });
-        let app = captured.borrow().clone().unwrap();
-        (app, cx)
-    }
-
-    /// Wait (in real time, bounded) until the watcher has delivered an event for `path`.
-    /// Inotify keeps a watch's events in order, so every earlier write's event, and the
-    /// reread it asked for, is queued by then.
-    fn delivered(cx: &TestAppContext, path: &Path) {
-        for _ in 0..500 {
-            let seen = cx.read(|cx| {
-                cx.global::<Follower>()
-                    .delivered
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .any(|delivered| delivered == path)
-            });
-            if seen {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        panic!("the watcher delivered no event for {path:?}");
-    }
-
-    /// What `omarchy-theme-set` does: stage the next theme, remove `theme/`, move the staged
-    /// one into place, and only then rewrite `theme.name`; then an unrelated sentinel write
-    /// the test waits for.
-    fn switch(root: &Path, colors: &[u8], name: &str, sentinel: &str) {
-        let next = root.join("next-theme");
-        std::fs::create_dir_all(next.join("backgrounds")).unwrap();
-        std::fs::write(next.join(COLORS_FILE), colors).unwrap();
-        std::fs::remove_dir_all(root.join(THEME_DIRECTORY)).unwrap();
-        std::fs::rename(&next, root.join(THEME_DIRECTORY)).unwrap();
-        std::fs::write(root.join(NAME_FILE), format!("{name}\n")).unwrap();
-        std::fs::write(root.join(sentinel), b"").unwrap();
-    }
-
-    /// While selected, a theme switch applies its palette once, after the writes settle; a
-    /// change of wallpaper applies nothing and reads nothing; rewriting the same theme reads
-    /// it again and applies nothing; and choosing another theme stops the watch.
-    #[gpui::test]
-    fn a_selected_theme_follows_each_switch_once(cx: &mut TestAppContext) {
-        crate::local_refresh::require_native_watch();
-        let fixture = tempfile::tempdir().unwrap();
-        let root = current(fixture.path(), TOKYO_NIGHT, "tokyo-night");
-        cx.update(|cx| drop(install(Some(root.clone()), cx)));
-        let (app, cx) = open_app(cx);
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            app.update(cx, |app, cx| {
-                app.choose_theme(ThemeSelection::Omarchy, window, cx)
-            })
-        });
-        cx.run_until_parked();
-        assert!(cx.read(|cx| matches!(cx.global::<Follower>().watch, Watch::On(_))));
-        assert_eq!(
-            cx.read(crate::appearance::palette),
-            mapped(TOKYO_NIGHT).palette
-        );
-        let applied = Rc::new(Cell::new(0));
-        let count = applied.clone();
-        cx.update(|_, cx| {
-            cx.observe_global::<crate::appearance::GlobalPalette>(move |_| {
-                count.set(count.get() + 1)
-            })
-            .detach()
-        });
-        let generation =
-            |cx: &mut VisualTestContext| cx.read(|cx| cx.global::<Follower>().generation);
-
-        switch(&root, WHITE, "white", "switched");
-        delivered(cx, &root.join("switched"));
-        cx.run_until_parked();
-        assert_eq!(applied.get(), 0, "nothing applies before the writes settle");
-        cx.executor().advance_clock(QUIET_PERIOD);
-        cx.run_until_parked();
-        assert_eq!(applied.get(), 1, "the switch applies once");
-        assert_eq!(cx.read(crate::appearance::palette), mapped(WHITE).palette);
-        assert_eq!(cx.read(|cx| card(cx).unwrap().description), "Follows White");
-
-        let read_so_far = generation(cx);
-        std::fs::remove_file(root.join("background")).unwrap();
-        std::os::unix::fs::symlink(root.join("switched"), root.join("background")).unwrap();
-        std::fs::write(root.join("wallpaper-changed"), b"").unwrap();
-        delivered(cx, &root.join("wallpaper-changed"));
-        cx.run_until_parked();
-        cx.executor().advance_clock(QUIET_PERIOD * 2);
-        cx.run_until_parked();
-        assert_eq!(applied.get(), 1, "a wallpaper change applies nothing");
-        assert_eq!(generation(cx), read_so_far, "and reads nothing");
-
-        std::fs::write(root.join(NAME_FILE), "white\n").unwrap();
-        std::fs::write(root.join("rewritten"), b"").unwrap();
-        delivered(cx, &root.join("rewritten"));
-        cx.executor().advance_clock(QUIET_PERIOD);
-        cx.run_until_parked();
-        assert_eq!(generation(cx), read_so_far + 1, "the rewrite is read");
-        assert_eq!(applied.get(), 1, "the same theme applies nothing");
-
-        switch(&root, LATTE, "catppuccin-latte", "switched-again");
-        delivered(cx, &root.join("switched-again"));
-        cx.executor().advance_clock(QUIET_PERIOD);
-        cx.run_until_parked();
-        assert_eq!(applied.get(), 2, "the next switch applies once more");
-        assert_eq!(cx.read(crate::appearance::palette), mapped(LATTE).palette);
-
-        cx.update(|window, cx| {
-            app.update(cx, |app, cx| {
-                app.choose_theme(ThemeSelection::BuiltIn(ThemeChoice::Nord), window, cx)
-            })
-        });
-        cx.run_until_parked();
-        assert!(cx.read(|cx| matches!(cx.global::<Follower>().watch, Watch::Off)));
-    }
-
-    /// The watch's state, by name.
-    fn watch_state(cx: &mut VisualTestContext) -> &'static str {
-        cx.read(|cx| match cx.global::<Follower>().watch {
-            Watch::Off => "off",
-            Watch::Starting => "starting",
-            Watch::On(_) => "on",
-            Watch::Failed => "failed",
-        })
-    }
-
-    /// Record every palette applied from now on.
-    fn applications(cx: &mut VisualTestContext) -> Rc<std::cell::RefCell<Vec<Palette>>> {
-        let applied = Rc::<std::cell::RefCell<Vec<Palette>>>::default();
-        let record = applied.clone();
-        cx.update(|_, cx| {
-            cx.observe_global::<crate::appearance::GlobalPalette>(move |cx| {
-                record.borrow_mut().push(crate::appearance::palette(cx))
-            })
-            .detach()
-        });
-        applied
-    }
-
-    fn choose(app: &Entity<crate::GitTurtle>, cx: &mut VisualTestContext, theme: ThemeSelection) {
-        cx.update(|window, cx| app.update(cx, |app, cx| app.choose_theme(theme, window, cx)));
-    }
-
-    /// While Settings is open, the card follows the desktop even when another theme is
-    /// selected: a switch updates its caption and miniature once the writes settle and
-    /// applies nothing. Closing Settings stops the watch unless the Omarchy theme is
-    /// selected, which keeps it.
-    #[gpui::test]
-    fn open_settings_keep_an_unselected_card_current(cx: &mut TestAppContext) {
-        crate::local_refresh::require_native_watch();
-        let fixture = tempfile::tempdir().unwrap();
-        let root = current(fixture.path(), TOKYO_NIGHT, "tokyo-night");
-        cx.update(|cx| drop(install(Some(root.clone()), cx)));
-        let (app, cx) = open_app(cx);
-        cx.run_until_parked();
-        assert_eq!(
-            watch_state(cx),
-            "off",
-            "nothing watches while Settings is closed"
-        );
-        cx.update(|window, cx| app.update(cx, |app, cx| app.show_settings(window, cx)));
-        cx.run_until_parked();
-        assert_eq!(watch_state(cx), "on", "Settings shows the card");
-        let applied = applications(cx);
-        let before = cx.read(|cx| {
-            cx.try_global::<crate::appearance::GlobalPalette>()
-                .map(|p| p.0)
-        });
-
-        switch(&root, WHITE, "white", "switched");
-        delivered(cx, &root.join("switched"));
-        cx.run_until_parked();
-        let shown = |cx: &mut VisualTestContext| {
-            cx.read(|cx| {
-                let miniature = app
-                    .read(cx)
-                    .theme_preview_body(ThemeSelection::Omarchy)
-                    .read(cx)
-                    .palette();
-                (card(cx).unwrap().description, miniature)
-            })
-        };
-        assert_eq!(
-            shown(cx),
-            ("Follows Tokyo Night".into(), mapped(TOKYO_NIGHT).palette),
-            "nothing is read before the writes settle"
-        );
-        cx.executor().advance_clock(QUIET_PERIOD);
-        cx.run_until_parked();
-        assert_eq!(shown(cx), ("Follows White".into(), mapped(WHITE).palette));
-        assert!(
-            applied.borrow().is_empty(),
-            "an unselected card applies nothing"
-        );
-        assert_eq!(
-            cx.read(|cx| cx
-                .try_global::<crate::appearance::GlobalPalette>()
-                .map(|p| p.0)),
-            before
-        );
-
-        let close = |cx: &mut VisualTestContext| {
-            cx.update(|window, cx| app.update(cx, |app, cx| app.return_from_page(window, cx)));
-            cx.run_until_parked();
-        };
-        close(cx);
-        assert_eq!(watch_state(cx), "off", "closing Settings stops the watch");
-
-        cx.update(|window, cx| app.update(cx, |app, cx| app.show_settings(window, cx)));
-        cx.run_until_parked();
-        choose(&app, cx, ThemeSelection::Omarchy);
-        cx.run_until_parked();
-        assert_eq!(*applied.borrow(), vec![mapped(WHITE).palette]);
-        close(cx);
-        assert_eq!(watch_state(cx), "on", "a selected theme stays watched");
-    }
-
-    /// With Settings open and another theme selected, a read that lands while `theme/` is
-    /// gone (a switch pausing longer than the quiet period between removing it and moving the
-    /// next one in) withdraws the card but keeps the watch, so the theme coming back offers
-    /// the card again, current, without a focus return, and applies nothing. Closing
-    /// Settings while the card is withdrawn drops the watch.
-    #[gpui::test]
-    fn open_settings_keep_watching_while_the_theme_is_gone(cx: &mut TestAppContext) {
-        crate::local_refresh::require_native_watch();
-        let fixture = tempfile::tempdir().unwrap();
-        let root = current(fixture.path(), TOKYO_NIGHT, "tokyo-night");
-        cx.update(|cx| drop(install(Some(root.clone()), cx)));
-        let (app, cx) = open_app(cx);
-        cx.update(|window, cx| app.update(cx, |app, cx| app.show_settings(window, cx)));
-        cx.run_until_parked();
-        assert_eq!(watch_state(cx), "on");
-        let applied = applications(cx);
-        let offered = |cx: &mut VisualTestContext| {
-            let drawn = crate::settings::page_shows(cx, "settings-theme-omarchy");
-            (cx.read(|cx| card(cx).unwrap().offered), drawn)
-        };
-        assert_eq!(offered(cx), (true, true));
-        let remove = |cx: &mut VisualTestContext, sentinel: &str| {
-            std::fs::remove_dir_all(root.join(THEME_DIRECTORY)).unwrap();
-            std::fs::write(root.join(sentinel), b"").unwrap();
-            delivered(cx, &root.join(sentinel));
-            cx.executor().advance_clock(QUIET_PERIOD);
-            cx.run_until_parked();
-        };
-
-        remove(cx, "removed");
-        assert_eq!(offered(cx), (false, false), "no colors.toml, no card");
-        assert_eq!(watch_state(cx), "on", "open Settings keeps watching");
-
-        let next = root.join("next-theme");
-        std::fs::create_dir_all(next.join("backgrounds")).unwrap();
-        std::fs::write(next.join(COLORS_FILE), WHITE).unwrap();
-        std::fs::rename(&next, root.join(THEME_DIRECTORY)).unwrap();
-        std::fs::write(root.join(NAME_FILE), "white\n").unwrap();
-        std::fs::write(root.join("moved"), b"").unwrap();
-        delivered(cx, &root.join("moved"));
-        cx.executor().advance_clock(QUIET_PERIOD);
-        cx.run_until_parked();
-        assert_eq!(offered(cx), (true, true), "the card is back");
-        let miniature = cx.read(|cx| {
-            app.read(cx)
-                .theme_preview_body(ThemeSelection::Omarchy)
-                .read(cx)
-                .palette()
-        });
-        assert_eq!(
-            (cx.read(|cx| card(cx).unwrap().description), miniature),
-            ("Follows White".into(), mapped(WHITE).palette)
-        );
-        assert!(
-            applied.borrow().is_empty(),
-            "an unselected card applies nothing"
-        );
-
-        remove(cx, "removed-again");
-        assert_eq!(watch_state(cx), "on");
-        cx.update(|window, cx| app.update(cx, |app, cx| app.return_from_page(window, cx)));
-        cx.run_until_parked();
-        assert_eq!(watch_state(cx), "off", "closing Settings drops the watch");
-    }
-
-    /// Choosing the card reads `current/` first: after a switch nothing saw (Settings
-    /// closed, no focus return), the card still shows the old theme, and the choice applies
-    /// the new one once, when its read lands, never the stale one. Chosen again while that
-    /// reading is current, it applies exactly once more.
-    #[gpui::test]
-    fn choosing_the_card_applies_what_its_read_finds_once(cx: &mut TestAppContext) {
-        let fixture = tempfile::tempdir().unwrap();
-        let root = current(fixture.path(), TOKYO_NIGHT, "tokyo-night");
-        cx.update(|cx| drop(install(Some(root.clone()), cx)));
-        let (app, cx) = open_app(cx);
-        cx.run_until_parked();
-        switch(&root, WHITE, "white", "switched");
-        cx.run_until_parked();
-        assert_eq!(watch_state(cx), "off");
-        assert_eq!(
-            cx.read(|cx| card(cx).unwrap().description),
-            "Follows Tokyo Night",
-            "the card has not seen the switch"
-        );
-        let applied = applications(cx);
-
-        choose(&app, cx, ThemeSelection::Omarchy);
-        assert!(
-            applied.borrow().is_empty(),
-            "nothing applies before the read"
-        );
-        cx.run_until_parked();
-        assert_eq!(*applied.borrow(), vec![mapped(WHITE).palette]);
-        assert_eq!(cx.read(|cx| card(cx).unwrap().description), "Follows White");
-
-        let nord = ThemeChoice::Nord;
-        choose(&app, cx, ThemeSelection::BuiltIn(nord));
-        cx.run_until_parked();
-        choose(&app, cx, ThemeSelection::Omarchy);
-        cx.run_until_parked();
-        assert_eq!(
-            *applied.borrow(),
-            vec![mapped(WHITE).palette, nord.palette(), mapped(WHITE).palette]
-        );
-    }
-
-    /// A read slower than the choice's 100 ms wait, here one that joins a switch whose
-    /// writes are still settling, lets the cached palette apply at the wait's end, and the
-    /// read's own palette applies when it lands.
-    #[gpui::test]
-    fn a_slow_read_applies_the_cached_palette_then_the_new_one(cx: &mut TestAppContext) {
-        crate::local_refresh::require_native_watch();
-        let fixture = tempfile::tempdir().unwrap();
-        let root = current(fixture.path(), TOKYO_NIGHT, "tokyo-night");
-        cx.update(|cx| drop(install(Some(root.clone()), cx)));
-        let (app, cx) = open_app(cx);
-        cx.update(|window, cx| app.update(cx, |app, cx| app.show_settings(window, cx)));
-        cx.run_until_parked();
-        assert_eq!(watch_state(cx), "on");
-        let applied = applications(cx);
-
-        switch(&root, WHITE, "white", "switched");
-        delivered(cx, &root.join("switched"));
-        cx.run_until_parked();
-        choose(&app, cx, ThemeSelection::Omarchy);
-        cx.run_until_parked();
-        assert!(
-            applied.borrow().is_empty(),
-            "the read waits for the writes to settle"
-        );
-        cx.executor()
-            .advance_clock(crate::settings::OMARCHY_CHOICE_WAIT);
-        cx.run_until_parked();
-        assert_eq!(*applied.borrow(), vec![mapped(TOKYO_NIGHT).palette]);
-        cx.executor().advance_clock(QUIET_PERIOD);
-        cx.run_until_parked();
-        assert_eq!(
-            *applied.borrow(),
-            vec![mapped(TOKYO_NIGHT).palette, mapped(WHITE).palette]
-        );
-    }
-
-    /// Launch waits for the first read only when it will apply it; with another theme
-    /// selected the read still runs and offers the card.
-    #[gpui::test]
+    #[gpui_kit::test]
     fn launch_waits_only_for_a_selected_theme(cx: &mut TestAppContext) {
         let fixture = tempfile::tempdir().unwrap();
         let root = current(fixture.path(), TOKYO_NIGHT, "tokyo-night");
@@ -1548,220 +1007,5 @@ mod tests {
         assert!(cx.read(|cx| card(cx).unwrap().offered));
         let selected = cx.update(|cx| start_at(Some(root), true, cx));
         assert!(selected.0.is_some());
-    }
-
-    /// With the Omarchy theme stored, launch applies the stored selection before its read
-    /// lands (the default palette) and waits for the read; one that beats the wait is applied
-    /// by the window's first take of it, deferred from `GitTurtle::new`, before opening the
-    /// window returns to the event loop. The draw `open_window` makes first is never
-    /// presented: that application marks the window dirty, so the first frame the platform
-    /// requests draws again, in the Omarchy palette, before it presents. That first take is
-    /// not a switch, so `omarchy_apply_frame_ms` does not print for it.
-    #[gpui::test]
-    fn a_launch_read_applies_before_the_first_frame(cx: &mut TestAppContext) {
-        let fixture = tempfile::tempdir().unwrap();
-        let root = current(fixture.path(), TOKYO_NIGHT, "tokyo-night");
-        cx.executor().allow_parking();
-        crate::views::tests::init_app(cx);
-        cx.update(|cx| {
-            crate::theme_editor::init(cx);
-        });
-        let mut preferences = crate::Preferences::default();
-        preferences.settings.theme = ThemeSelection::Omarchy;
-        let applied = |cx: &mut TestAppContext| cx.read(crate::appearance::palette);
-        let initial = cx.update(|cx| start_at(Some(root), true, cx));
-        assert!(initial.0.is_some(), "launch waits for this read");
-        cx.update(|cx| {
-            preferences
-                .settings
-                .effective_theme(cx, &preferences.custom_themes)
-                .apply(None, cx)
-        });
-        let before = applied(cx);
-        assert_ne!(before, mapped(TOKYO_NIGHT).palette);
-        cx.run_until_parked();
-        assert_eq!(
-            cx.read(|cx| card(cx).unwrap().description),
-            "Follows Tokyo Night"
-        );
-        assert_eq!(applied(cx), before, "no window has applied the read yet");
-
-        cx.update(|cx| {
-            cx.open_window(Default::default(), |window, cx| {
-                let app = cx.new(|cx| {
-                    crate::GitTurtle::new(
-                        None,
-                        preferences,
-                        crate::repository_tabs::Session::default(),
-                        crate::activity::State::default(),
-                        crate::recovery_drafts::State::default(),
-                        window,
-                        cx,
-                    )
-                });
-                cx.new(|cx| gpui_kit::component::Root::new(app, window, cx))
-            })
-            .unwrap();
-        });
-        assert_eq!(applied(cx), mapped(TOKYO_NIGHT).palette);
-    }
-
-    /// When `current/` and its parent directory are moved aside (as a full state migration
-    /// does), the watch marks failed on loss, and the next focus return watches the recreated
-    /// directory and follows switches again.
-    #[gpui::test]
-    fn a_lost_directory_is_read_and_watched_again_on_focus_return(cx: &mut TestAppContext) {
-        crate::local_refresh::require_native_watch();
-        cx.executor().allow_parking();
-        let fixture = tempfile::tempdir().unwrap();
-        let parent = fixture.path().join("omarchy");
-        std::fs::create_dir_all(&parent).unwrap();
-        let root = current(&parent, TOKYO_NIGHT, "tokyo-night");
-        cx.update(|cx| {
-            drop(install(Some(root.clone()), cx));
-            follow(true, cx);
-        });
-        cx.run_until_parked();
-        let watch_on = |cx: &TestAppContext| {
-            cx.read(|cx| matches!(cx.global::<Follower>().watch, Watch::On(_)))
-        };
-        assert!(watch_on(cx));
-        let caption = |cx: &TestAppContext| cx.read(|cx| card(cx).unwrap().description);
-        assert_eq!(caption(cx), "Follows Tokyo Night");
-
-        std::fs::rename(&root, parent.join("current.old")).unwrap();
-        std::fs::rename(&parent, fixture.path().join("omarchy.old")).unwrap();
-        delivered(cx, &root);
-        delivered(cx, &parent);
-        cx.run_until_parked();
-        cx.executor().advance_clock(QUIET_PERIOD);
-        cx.run_until_parked();
-        assert!(cx.read(|cx| matches!(cx.global::<Follower>().watch, Watch::Failed)));
-        assert_eq!(caption(cx), "Keeping Tokyo Night");
-
-        std::fs::create_dir_all(&parent).unwrap();
-        current(&parent, WHITE, "white");
-        cx.update(refresh);
-        cx.run_until_parked();
-        assert!(watch_on(cx), "focus return watches the new directory");
-        assert_eq!(caption(cx), "Follows White");
-        switch(&root, LATTE, "catppuccin-latte", "switched");
-        delivered(cx, &root.join("switched"));
-        cx.executor().advance_clock(QUIET_PERIOD);
-        cx.run_until_parked();
-        assert_eq!(caption(cx), "Follows Catppuccin Latte");
-    }
-
-    /// Watching the parent `omarchy/` directory keeps live reload working across atomic
-    /// `current/` directory/symlink swaps and late creation of `current/` without requiring a
-    /// window focus return.
-    #[gpui::test]
-    fn parent_watch_recovers_atomic_current_replacement_and_late_creation(cx: &mut TestAppContext) {
-        crate::local_refresh::require_native_watch();
-        cx.executor().allow_parking();
-        let fixture = tempfile::tempdir().unwrap();
-        let parent = fixture.path().join("omarchy");
-        std::fs::create_dir_all(&parent).unwrap();
-        let root = parent.join("current");
-
-        // Start before `current/` exists: parent watch attaches immediately.
-        cx.update(|cx| {
-            drop(install(Some(root.clone()), cx));
-            follow(true, cx);
-        });
-        cx.run_until_parked();
-        assert!(cx.read(|cx| matches!(cx.global::<Follower>().watch, Watch::On(_))));
-
-        // Late-created `current/` is detected via the parent watch and reattaches `current/`.
-        current(&parent, TOKYO_NIGHT, "tokyo-night");
-        delivered(cx, &root);
-        cx.executor().advance_clock(QUIET_PERIOD);
-        cx.run_until_parked();
-        let caption = |cx: &TestAppContext| cx.read(|cx| card(cx).unwrap().description);
-        assert_eq!(caption(cx), "Follows Tokyo Night");
-
-        // Atomic replacement of `current/` (rename old aside, move new directory in) recovers
-        // live reload without focus return and continues following switches inside `current/`.
-        cx.read(|cx| cx.global::<Follower>().delivered.lock().unwrap().clear());
-        let staged = parent.join("current.next");
-        std::fs::create_dir_all(staged.join(THEME_DIRECTORY)).unwrap();
-        std::fs::write(staged.join(THEME_DIRECTORY).join(COLORS_FILE), WHITE).unwrap();
-        std::fs::write(staged.join(NAME_FILE), "white\n").unwrap();
-        std::fs::rename(&root, parent.join("current.prev")).unwrap();
-        std::fs::rename(&staged, &root).unwrap();
-        let sentinel = parent.join("swap-done");
-        std::fs::write(&sentinel, b"1").unwrap();
-        delivered(cx, &sentinel);
-        cx.executor().advance_clock(QUIET_PERIOD);
-        cx.run_until_parked();
-        assert_eq!(caption(cx), "Follows White");
-
-        switch(&root, LATTE, "catppuccin-latte", "switched-after-swap");
-        delivered(cx, &root.join("switched-after-swap"));
-        cx.executor().advance_clock(QUIET_PERIOD);
-        cx.run_until_parked();
-        assert_eq!(caption(cx), "Follows Catppuccin Latte");
-    }
-
-    /// A window regaining focus between `omarchy-theme-set` removing `theme/` and moving the
-    /// next one into place joins the settling writes instead of reading the half-done
-    /// switch: the switch still applies once, and the card never says the theme is gone.
-    #[gpui::test]
-    fn a_focus_return_mid_switch_joins_the_settling_writes(cx: &mut TestAppContext) {
-        crate::local_refresh::require_native_watch();
-        let fixture = tempfile::tempdir().unwrap();
-        let root = current(fixture.path(), TOKYO_NIGHT, "tokyo-night");
-        cx.update(|cx| drop(install(Some(root.clone()), cx)));
-        let (app, cx) = open_app(cx);
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            app.update(cx, |app, cx| {
-                app.choose_theme(ThemeSelection::Omarchy, window, cx)
-            })
-        });
-        cx.run_until_parked();
-        assert_eq!(
-            cx.read(crate::appearance::palette),
-            mapped(TOKYO_NIGHT).palette
-        );
-        let applied = Rc::new(Cell::new(0));
-        let captions = Rc::new(std::cell::RefCell::new(Vec::new()));
-        let (count, seen) = (applied.clone(), captions.clone());
-        cx.update(|_, cx| {
-            cx.observe_global::<crate::appearance::GlobalPalette>(move |_| {
-                count.set(count.get() + 1)
-            })
-            .detach();
-            cx.observe_global::<Omarchy>(move |cx| {
-                seen.borrow_mut().push(card(cx).unwrap().status)
-            })
-            .detach();
-        });
-
-        let next = root.join("next-theme");
-        std::fs::create_dir(&next).unwrap();
-        std::fs::write(next.join(COLORS_FILE), WHITE).unwrap();
-        std::fs::remove_dir_all(root.join(THEME_DIRECTORY)).unwrap();
-        std::fs::write(root.join("removed"), b"").unwrap();
-        delivered(cx, &root.join("removed"));
-        cx.update(|_, cx| refresh(cx));
-        cx.run_until_parked();
-        std::fs::rename(&next, root.join(THEME_DIRECTORY)).unwrap();
-        std::fs::write(root.join(NAME_FILE), "white\n").unwrap();
-        std::fs::write(root.join("moved"), b"").unwrap();
-        delivered(cx, &root.join("moved"));
-        cx.executor().advance_clock(QUIET_PERIOD);
-        cx.run_until_parked();
-
-        assert_eq!(applied.get(), 1, "the switch applies once");
-        assert_eq!(cx.read(crate::appearance::palette), mapped(WHITE).palette);
-        let captions = captions.borrow();
-        assert!(
-            captions
-                .iter()
-                .all(|caption| !caption.starts_with("Unavailable")),
-            "{captions:?}"
-        );
-        assert_eq!(captions.last().map(String::as_str), Some("Follows White"));
     }
 }

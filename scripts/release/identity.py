@@ -36,11 +36,14 @@ SUPPORTED_PLATFORMS = ("aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86
 MEMBERS = {
     "crates/app": "gitturtle",
     "crates/diff-model": "gitturtle-diff-model",
+    "crates/diff-ui": "gitturtle-diff-ui",
     "crates/git-core": "gitturtle-core",
     "crates/github": "gitturtle-github",
+    "crates/helper": "gitturtle-helper",
     "crates/prefs": "gitturtle-prefs",
     "crates/preview": "gitturtle-preview",
     "crates/theme": "gitturtle-theme",
+    "crates/ui": "gitturtle-ui",
     "crates/updater": "gitturtle-updater",
 }
 MAX_OUTPUT_BYTES = 4 * 1024 * 1024
