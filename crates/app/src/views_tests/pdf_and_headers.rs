@@ -1798,8 +1798,14 @@ async fn a_model_s_details_give_way_within_their_own_scroll(cx: &mut TestAppCont
             .unwrap_or_else(|| panic!("{selector} is drawn"))
     };
     let mut probe_foot = |h: u16| -> Pixels {
-        cx.simulate_resize(size(px(461.), px(h as f32)));
+        // Approach `h` from `980` (the top-down walk) so `ScrollCue`'s
+        // header gutter stays in the descending state across probes.
+        cx.simulate_resize(size(px(461.), px(980.)));
         draw(cx);
+        if h != 980 {
+            cx.simulate_resize(size(px(461.), px(h as f32)));
+            draw(cx);
+        }
         bounds("model-side-1/foot", cx).size.height
     };
     let whole = probe_foot(980);
@@ -1932,8 +1938,14 @@ async fn a_model_s_details_cue_their_scroll_while_they_overflow(cx: &mut TestApp
         draw(cx);
         let max_room = bounds("model-details-1", cx).size.height;
         let mut probe_area = |h: u16| -> Pixels {
-            cx.simulate_resize(size(px(461.), px(h as f32)));
+            // Approach `h` from `980` (the top-down walk) so `ScrollCue`'s
+            // header gutter stays in the descending state across probes.
+            cx.simulate_resize(size(px(461.), px(980.)));
             draw(cx);
+            if h != 980 {
+                cx.simulate_resize(size(px(461.), px(h as f32)));
+                draw(cx);
+            }
             bounds("model-details-1", cx).size.height
         };
         let a_490 = probe_area(490);

@@ -2603,13 +2603,15 @@ async fn an_image_comparison_is_laid_out_in_the_frame_it_is_drawn(cx: &mut TestA
         cx.update(|window, cx| appearance::apply_text_sizes(text, 12, window, cx));
         // Dynamically discover `footer_t` per text size & platform font.
         let mut probe_footer = |h: u16| -> bool {
+            crate::in_frame::probe::take();
             cx.simulate_resize(size(px(461.), px(h as f32)));
             draw(cx);
-            let cmp_b = cx
-                .debug_bounds("image-comparison")
-                .expect("image-comparison");
-            let stage = cx.debug_bounds("image-stage-room").expect("the stage");
-            stage.bottom() < cmp_b.bottom() - px(0.5)
+            let settled = crate::in_frame::probe::take()
+                .into_iter()
+                .rfind(|frame| frame.region == "image-comparison")
+                .expect("image-comparison is drawn");
+            let stage = settled.part("image-stage-room").expect("the stage");
+            stage.bottom() < settled.bounds.bottom() - px(0.5)
         };
         let fl_490 = probe_footer(490);
         let fl_980 = probe_footer(980);
