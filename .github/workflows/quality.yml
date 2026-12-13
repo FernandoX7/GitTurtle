@@ -849,7 +849,8 @@ jobs:
             base-devel git openssh python ca-certificates \
             fontconfig freetype2 wayland libxkbcommon libxkbcommon-x11 libx11 libxcb dav1d \
             vulkan-icd-loader openssl zstd shared-mime-info
-          mkdir -p "$RUNNER_TEMP/nextest-bundle/arch-pkgs/pkgs"
+          rm -rf "$RUNNER_TEMP/arch-pkgs"
+          mkdir -p "$RUNNER_TEMP/arch-pkgs/pkgs" "$RUNNER_TEMP/nextest-bundle"
           pkgs=(/var/cache/pacman/pkg/*.pkg.tar.zst)
           sigs=(/var/cache/pacman/pkg/*.pkg.tar.zst.sig)
           if [ "${#pkgs[@]}" -eq 0 ] || [ "${#pkgs[@]}" -ne "${#sigs[@]}" ]; then
@@ -862,9 +863,13 @@ jobs:
               exit 1
             fi
           done
-          cp -a "${pkgs[@]}" "${sigs[@]}" "$RUNNER_TEMP/nextest-bundle/arch-pkgs/pkgs/"
-          pacman -Q > "$RUNNER_TEMP/nextest-bundle/arch-pkgs/runtime-packages.txt"
-          echo "Snapshotted ${#pkgs[@]} signed Arch runtime packages ($(du -sh "$RUNNER_TEMP/nextest-bundle/arch-pkgs/pkgs" | cut -f1))"
+          cp -a "${pkgs[@]}" "${sigs[@]}" "$RUNNER_TEMP/arch-pkgs/pkgs/"
+          pacman -Q > "$RUNNER_TEMP/arch-pkgs/runtime-packages.txt"
+          # Wrap in a tar archive so package epoch colons (e.g. fontconfig 2:*)
+          # never appear in upload-artifact path names while preserving exact filenames.
+          tar -cf "$RUNNER_TEMP/nextest-bundle/arch-pkgs.tar" -C "$RUNNER_TEMP/arch-pkgs" .
+          rm -rf "$RUNNER_TEMP/arch-pkgs"
+          echo "Snapshotted ${#pkgs[@]} signed Arch runtime packages ($(du -sh "$RUNNER_TEMP/nextest-bundle/arch-pkgs.tar" | cut -f1))"
           # Now install build-only packages on the already-upgraded system.
           pacman -S --noconfirm --noprogressbar --needed \
             clang cmake rustup vulkan-headers
@@ -1006,8 +1011,16 @@ jobs:
       - name: Install signed Arch runtime packages offline with strict LocalFileSigLevel
         shell: bash --noprofile --norc -euo pipefail {0}
         run: |
+          archive="$RUNNER_TEMP/nextest-bundle/arch-pkgs.tar"
+          if [ ! -f "$archive" ] || [ -L "$archive" ]; then
+            echo "::error::Arch offline runtime bundle archive missing or invalid"
+            exit 1
+          fi
           bundle="$RUNNER_TEMP/nextest-bundle/arch-pkgs"
-          if [ ! -d "$bundle/pkgs" ] || [ ! -f "$bundle/runtime-packages.txt" ]; then
+          rm -rf "$bundle"
+          mkdir -p "$bundle"
+          tar --no-same-owner --no-same-permissions -xf "$archive" -C "$bundle"
+          if [ ! -d "$bundle/pkgs" ] || [ ! -f "$bundle/runtime-packages.txt" ] || [ -L "$bundle/pkgs" ] || [ -L "$bundle/runtime-packages.txt" ]; then
             echo "::error::Arch offline runtime bundle is incomplete"
             exit 1
           fi

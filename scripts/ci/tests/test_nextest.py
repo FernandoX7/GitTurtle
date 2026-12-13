@@ -664,11 +664,14 @@ class WorkflowPolicyTests(unittest.TestCase):
         self.assertIn("pacman-key --init", build_upgrade)
         self.assertIn("pacman-key --populate archlinux", build_upgrade)
         self.assertIn('if [ ! -f "${pkg}.sig" ]; then', build_upgrade)
+        self.assertIn("arch-pkgs.tar", build_upgrade)
         # Offline Arch test shards MUST enforce LocalFileSigLevel = PackageRequired PackageTrustedOnly,
         # verify it via pacman-conf, verify 1:1 .pkg.tar.zst/.sig pairing, initialize pacman-key and
         # populate archlinux when installing archlinux-keyring first, install offline via pacman -U
         # (never -Sy/-Su), and verify exact pacman -Q parity.
         offline_step = test_root[0]
+        self.assertIn("arch-pkgs.tar", offline_step)
+        self.assertIn("tar --no-same-owner --no-same-permissions -xf", offline_step)
         self.assertIn("LocalFileSigLevel = PackageRequired PackageTrustedOnly", offline_step)
         self.assertIn("pacman-conf --config", offline_step)
         self.assertIn(".pkg.tar.zst.sig", offline_step)
