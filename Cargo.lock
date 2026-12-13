@@ -2534,6 +2534,7 @@ dependencies = [
  "gitturtle-theme",
  "gitturtle-ui",
  "gpui-kit",
+ "gpui-pre-wgpu",
  "tempfile",
  "unicode-segmentation",
 ]

@@ -2,6 +2,8 @@ use super::*;
 use crate::settings_widgets::{
     SWITCHES, beside_title, page_shows, rem, segment_built, shown, switch_built, title_line,
 };
+#[cfg(target_os = "linux")]
+use gitturtle_ui::appearance::PaletteExt as _;
 use gitturtle_ui::{
     a11y::written,
     appearance::{ResolvedThemeExt as _, ThemeChoiceExt as _},
@@ -2044,9 +2046,85 @@ mod picker_tests {
     }
 
     #[cfg(target_os = "linux")]
+    struct StandIn(tempfile::TempDir);
+
+    #[cfg(target_os = "linux")]
+    impl StandIn {
+        const SCRIPT: &str = r#"d=$1; shift
+mkdir "$d/running" 2>/dev/null || echo overlap >> "$d/overlap"
+echo "$$ $*" >> "$d/log"
+case "$*" in
+*sans-serif) printf 'True|1' ;;
+*monospace) while [ -d "$d" ] && [ ! -e "$d/family" ]; do sleep 0.005; done; cat "$d/family" 2>/dev/null ;;
+esac
+rmdir "$d/running""#;
+
+        fn new() -> Self {
+            Self(tempfile::tempdir().unwrap())
+        }
+
+        fn program(&self) -> Box<dyn Fn() -> std::process::Command + Send> {
+            let dir = self.0.path().to_owned();
+            Box::new(move || {
+                let mut command = std::process::Command::new("sh");
+                command.args(["-c", Self::SCRIPT, "fc-match"]).arg(&dir);
+                command
+            })
+        }
+
+        fn answer(&self, family: &str) {
+            let staged = self.0.path().join("family.staged");
+            std::fs::write(&staged, family).unwrap();
+            std::fs::rename(staged, self.0.path().join("family")).unwrap();
+        }
+
+        fn queries(&self) -> Vec<(i32, String)> {
+            std::fs::read_to_string(self.0.path().join("log"))
+                .unwrap_or_default()
+                .lines()
+                .map(|line| {
+                    let (pid, args) = line.split_once(' ').unwrap();
+                    let pattern = args.rsplit(' ').next().unwrap().to_owned();
+                    (pid.parse().unwrap(), pattern)
+                })
+                .collect()
+        }
+
+        fn code_font_queries(&self) -> usize {
+            self.queries()
+                .iter()
+                .filter(|(_, pattern)| pattern == "monospace")
+                .count()
+        }
+
+        fn reaped(&self) -> bool {
+            self.queries()
+                .iter()
+                .all(|(pid, _)| gitturtle_ui::desktop_text::reaped(*pid))
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn run_code_font_lookup(
+        program: Box<dyn Fn() -> std::process::Command + Send>,
+        cx: &mut App,
+    ) -> Task<()> {
+        let text = gpui_kit::TextSystem::new(std::sync::Arc::new(
+            gpui_wgpu::CosmicTextSystem::new_without_system_fonts("IBM Plex Sans"),
+        ));
+        text.add_fonts(gitturtle_ui::desktop_text::code_font_faces())
+            .unwrap();
+        gitturtle_ui::desktop_text::run_code_font_lookup_with_text(
+            program,
+            std::sync::Arc::new(text),
+            cx,
+        )
+    }
+
+    #[cfg(target_os = "linux")]
     #[gpui::test]
     fn the_code_font_row_stays_pending_through_a_slow_lookup(cx: &mut TestAppContext) {
-        use gitturtle_ui::desktop_text::{self, CODE_FONT_WAIT, StandIn, SystemCodeFont};
+        use gitturtle_ui::desktop_text::{self, CODE_FONT_WAIT, SystemCodeFont};
         use std::time::Duration;
 
         let (_app, cx) = open_app(cx);
@@ -2069,7 +2147,7 @@ mod picker_tests {
         };
         let lookup = |cx: &mut VisualTestContext, fake: &StandIn| {
             let program = fake.program();
-            cx.update(|_, cx| desktop_text::run_code_font_lookup(program, cx))
+            cx.update(|_, cx| run_code_font_lookup(program, cx))
         };
         let until = |cx: &mut VisualTestContext, done: &dyn Fn(&mut VisualTestContext) -> bool| {
             let started = std::time::Instant::now();

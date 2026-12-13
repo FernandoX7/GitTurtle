@@ -27,6 +27,7 @@ pub(crate) mod tests {
     pub(crate) mod linux {
         use super::*;
         use crate::*;
+        use core::prelude::v1::test;
         pub(crate) use gitturtle_preview_ui::pdf_view::test_support::linux::*;
 
         fn commits(documents: &[&[u8]]) -> Vec<u8> {

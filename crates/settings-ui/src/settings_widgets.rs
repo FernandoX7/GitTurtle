@@ -1061,7 +1061,7 @@ fn background_quad(bounds: Bounds<Pixels>, radii: Corners<Pixels>, color: u32) -
 /// caption: the old name, check badge or glyph, or a badge in the previous
 /// accent.
 pub struct ThemeCardBody {
-    key: Option<CardKey>,
+    pub(crate) key: Option<CardKey>,
     /// The applied palette its status marks draw in; only the tokens in the
     /// key are read.
     active: appearance::Palette,

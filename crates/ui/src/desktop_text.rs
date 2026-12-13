@@ -518,7 +518,7 @@ pub fn interface_text() -> std::sync::Arc<gpui_kit::TextSystem> {
 
 /// Tests: lets real time and the test executor's clock pass together by one
 /// read poll, so a real child's output reaches a query timed on that clock.
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(any(test, feature = "test-support"), target_os = "linux"))]
 pub fn pass_real_time(executor: &gpui_kit::BackgroundExecutor) {
     std::thread::sleep(portal::READ_POLL);
     executor.advance_clock(portal::READ_POLL);
@@ -539,8 +539,8 @@ pub fn exited_unreaped(pid: libc::pid_t) -> bool {
 
 /// Tests: whether `pid` has exited and been reaped: a zombie would still
 /// accept signal zero.
-#[cfg(all(test, target_os = "linux"))]
-fn reaped(pid: libc::pid_t) -> bool {
+#[cfg(all(any(test, feature = "test-support"), target_os = "linux"))]
+pub fn reaped(pid: libc::pid_t) -> bool {
     let Some(pid) = rustix::process::Pid::from_raw(pid) else {
         return true;
     };
@@ -555,7 +555,7 @@ fn reaped(pid: libc::pid_t) -> bool {
 /// can take tens of milliseconds to start one, and waiting with
 /// [`pass_real_time`] would spend them from the query's bound, which runs on
 /// that clock from the spawn.
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(any(test, feature = "test-support"), target_os = "linux"))]
 pub fn pass_real_time_only(executor: &gpui_kit::BackgroundExecutor) {
     std::thread::sleep(portal::READ_POLL);
     executor.run_until_parked();
