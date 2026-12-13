@@ -12,10 +12,12 @@ use gpui_kit::prelude::FluentBuilder;
 use std::{cell::RefCell, rc::Rc};
 
 #[cfg(test)]
+pub(super) use gitturtle_prefs::recovery_drafts::NO_CAPTURE;
+#[cfg(test)]
 use gitturtle_prefs::recovery_drafts::path_from_bytes;
 pub(super) use gitturtle_prefs::recovery_drafts::{
-    Batch, Draft, Key, Kind, NO_CAPTURE, SavedRewrite, latest_rewrite, now, path_bytes, read,
-    save_at, store_path, validate_budget,
+    Batch, Draft, Key, Kind, SavedRewrite, now, path_bytes, read, save_at, store_path,
+    validate_budget,
 };
 #[cfg(test)]
 use std::path::Path;

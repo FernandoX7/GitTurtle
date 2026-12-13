@@ -5,14 +5,28 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
 pub mod a11y;
+pub mod actions;
 pub mod appearance;
+#[cfg(any(test, feature = "test-support"))]
+pub mod appearance_tests;
 pub mod controls;
+pub mod copy_feedback;
 pub mod desktop_text;
+pub mod empty_state;
 pub mod focus_reveal;
 pub mod focus_ring;
 pub mod image_lifetime;
 pub mod in_frame;
+pub mod menu;
+#[cfg(test)]
+mod menu_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod omarchy_tests;
+pub mod operations;
+pub mod scroll_cue;
 pub mod shortcuts;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 pub mod text_layout;
 
 pub use appearance::AppSettingsExt;

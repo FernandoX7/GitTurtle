@@ -1,42 +1,236 @@
 //! Revision and path inspections reuse the workspace preview and retained views.
-use crate::native_accessibility::LiveRegion as _;
+
 use crate::*;
-use gitturtle_core::{ComparisonMode, PathScope, RevisionComparison, TrackedPath, TrackedPaths};
-use gpui_kit::component::{WindowExt, dialog::DialogFooter};
-use gpui_kit::prelude::FluentBuilder;
-use std::sync::atomic::{AtomicBool, Ordering};
+use futures::FutureExt as _;
+use gitturtle_core::{ComparisonMode, PathScope, RevisionComparison, TrackedPath};
+#[cfg(all(test, target_os = "linux"))]
+use gitturtle_history_ui::revision_inspection::QUICK_SOURCE_FOCUS_PATH;
+#[cfg(test)]
+pub(crate) use gitturtle_history_ui::revision_inspection::settle_quick_open;
+pub(crate) use gitturtle_history_ui::revision_inspection::{
+    CompareForm, ModeMenuNote, QuickForm, Target, open_apply_patch_dialog, open_compare_dialog,
+    open_export_range_patch_dialog, open_quick_dialog, render_quick_source_pane,
+    render_revision_inspector,
+};
+#[cfg(test)]
+use gitturtle_history_ui::revision_inspection::{WORKING_SCOPE, WORKING_SCOPE_ID};
+use std::rc::Rc;
 
-fn claim_modal_result(closed: &AtomicBool, accepted: &AtomicBool) -> bool {
-    !closed.load(Ordering::Acquire)
-        && accepted
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
+struct AppInspectionWorker {
+    worker: Arc<Worker>,
+    cache: Option<Arc<std::sync::Mutex<worker::TrackedPathCache>>>,
 }
 
-fn cancel_modal_read(
-    closed: &AtomicBool,
-    reader: &Worker,
-    return_focus: Option<&FocusHandle>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    if closed.swap(true, Ordering::AcqRel) {
-        return;
+impl gitturtle_history_ui::host::InspectionWorker for AppInspectionWorker {
+    fn cancel(&self) {
+        self.worker.cancel();
     }
-    reader.cancel();
-    window.close_dialog(cx);
-    // The workspace embeds Root's dialog layer; invalidating Root alone can
-    // leave its previously painted layer cached in the workspace view.
-    window.refresh();
-    if let Some(focus) = return_focus {
-        focus.focus(window, cx);
+
+    fn submit_revision_targets(
+        &self,
+        repo: GitRepository,
+    ) -> futures::future::BoxFuture<'static, anyhow::Result<Vec<String>>> {
+        let rx = self.worker.submit(Job::RevisionTargets { repo });
+        async move {
+            match rx.await {
+                Ok(Ok(Output::RevisionTargets(targets))) => Ok(targets),
+                Ok(Ok(_)) => anyhow::bail!("Unexpected revision targets result."),
+                Ok(Err(e)) => Err(e),
+                Err(_) => anyhow::bail!("Revision targets cancelled."),
+            }
+        }
+        .boxed()
+    }
+
+    fn submit_compare_revisions(
+        &self,
+        repo: GitRepository,
+        before: String,
+        after: String,
+        mode: ComparisonMode,
+    ) -> futures::future::BoxFuture<'static, anyhow::Result<RevisionComparison>> {
+        let rx = self.worker.submit(Job::CompareRevisions {
+            repo,
+            before,
+            after,
+            mode,
+        });
+        async move {
+            match rx.await {
+                Ok(Ok(Output::RevisionComparison(comparison))) => Ok(comparison),
+                Ok(Ok(_)) => anyhow::bail!("Comparison cancelled or unavailable. Try again."),
+                Ok(Err(e)) => Err(e),
+                Err(_) => anyhow::bail!("Comparison cancelled or unavailable. Try again."),
+            }
+        }
+        .boxed()
+    }
+
+    fn submit_tracked_paths(
+        &self,
+        repo: GitRepository,
+        scope: PathScope,
+        query: String,
+    ) -> futures::future::BoxFuture<'static, anyhow::Result<gitturtle_core::TrackedPaths>> {
+        let cache = self.cache.as_ref().map(Arc::clone);
+        let rx = self.worker.submit(Job::TrackedPaths {
+            repo,
+            scope,
+            query,
+            cache,
+        });
+        async move {
+            match rx.await {
+                Ok(Ok(Output::TrackedPaths(page))) => Ok(page),
+                Ok(Ok(_)) => anyhow::bail!("File search cancelled. Edit the query to retry."),
+                Ok(Err(e)) => Err(e),
+                Err(_) => anyhow::bail!("File search cancelled. Edit the query to retry."),
+            }
+        }
+        .boxed()
+    }
+
+    #[cfg(test)]
+    fn wait_idle(&self) {
+        self.worker.wait_idle();
     }
 }
 
-/// The key of the probe recording the ID path of the node that holds Quick
-/// source's pane focus while it shows no text, for tests: GPUI derives a
-/// node's ID from that path, so a path that stays is a focus that stays.
-pub(crate) const QUICK_SOURCE_FOCUS_PATH: &str = "quick-source-focus";
+struct AppRevisionInspectionHost {
+    owner: WeakEntity<GitTurtle>,
+    quick_open_cache: Arc<std::sync::Mutex<worker::TrackedPathCache>>,
+    preferences_writer: operations::SerialExecutor,
+}
+
+impl gitturtle_history_ui::host::RevisionInspectionHost for AppRevisionInspectionHost {
+    fn create_worker(&self) -> Arc<dyn gitturtle_history_ui::host::InspectionWorker> {
+        Arc::new(AppInspectionWorker {
+            worker: Arc::new(Worker::new()),
+            cache: None,
+        })
+    }
+
+    fn create_quick_worker(&self) -> Arc<dyn gitturtle_history_ui::host::InspectionWorker> {
+        Arc::new(AppInspectionWorker {
+            worker: Arc::new(Worker::new()),
+            cache: Some(Arc::clone(&self.quick_open_cache)),
+        })
+    }
+
+    fn can_accept_for(&self, repo_path: &std::path::Path, cx: &App) -> bool {
+        self.owner.upgrade().is_some_and(|app| {
+            let owner = app.read(cx);
+            owner.path.as_deref() == Some(repo_path) && owner.operation_busy.is_none()
+        })
+    }
+
+    fn show_revision_comparison(
+        &self,
+        repo_path: &std::path::Path,
+        comparison: RevisionComparison,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let _ = self.owner.update(cx, |owner, cx| {
+            if owner.path.as_deref() == Some(repo_path) && owner.operation_busy.is_none() {
+                owner.show_revision_comparison(comparison, window, cx);
+                owner.defer_inspection_focus(window, cx);
+            }
+        });
+    }
+
+    fn show_tracked_file(
+        &self,
+        repo_path: &std::path::Path,
+        scope: PathScope,
+        entry: TrackedPath,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let _ = self.owner.update(cx, |owner, cx| {
+            if owner.path.as_deref() == Some(repo_path) && owner.operation_busy.is_none() {
+                owner.show_tracked_file(scope, entry, window, cx);
+                owner.defer_inspection_focus(window, cx);
+            }
+        });
+    }
+
+    fn open_revision_comparison(&self, window: &mut Window, cx: &mut App) {
+        let _ = self.owner.update(cx, |this, cx| {
+            this.open_revision_comparison(window, cx);
+        });
+    }
+
+    fn open_export_range_patch(
+        &self,
+        base_oid: String,
+        head_oid: String,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let _ = self.owner.update(cx, |this, cx| {
+            this.export_range_as_patch_dialog(base_oid, head_oid, window, cx);
+        });
+    }
+
+    fn submit_patch_read(
+        &self,
+        repo: GitRepository,
+        base_oid: String,
+        head_oid: String,
+        cancel: gitturtle_core::HistoryCancellation,
+    ) -> Option<futures::future::BoxFuture<'static, anyhow::Result<String>>> {
+        let rx = self
+            .preferences_writer
+            .submit_read(move || repo.format_patch_range(&base_oid, &head_oid, &cancel));
+        Some(
+            async move {
+                match rx.await {
+                    Ok(res) => res,
+                    Err(_) => anyhow::bail!("Patch export stopped unexpectedly."),
+                }
+            }
+            .boxed(),
+        )
+    }
+
+    fn submit_save_patch(
+        &self,
+        path: PathBuf,
+        bytes: Vec<u8>,
+    ) -> Option<futures::future::BoxFuture<'static, anyhow::Result<()>>> {
+        let rx = self
+            .preferences_writer
+            .submit(move || preferences::atomic_write(&path, &bytes));
+        Some(
+            async move {
+                match rx.await {
+                    Ok(res) => res,
+                    Err(_) => anyhow::bail!("Could not save patch."),
+                }
+            }
+            .boxed(),
+        )
+    }
+
+    fn apply_patch_write(
+        &self,
+        plan: Arc<gitturtle_core::PatchApplyPlan>,
+        patch_bytes: Vec<u8>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let _ = self.owner.update(cx, |this, cx| {
+            this.write_from(
+                gitturtle_core::WriteCommand::ApplyPatch { plan, patch_bytes },
+                "Applying patch…",
+                None,
+                window,
+                cx,
+            );
+        });
+    }
+}
 
 #[derive(Default)]
 pub(super) struct State {
@@ -102,27 +296,7 @@ struct Inspection {
     mode_menu_held: std::cell::Cell<bool>,
 }
 
-/// The inspection a press that opened the collapsed modes' menu found focus
-/// in the text pane of ([`GitTurtle::take_mode_menu_note`]): its repository
-/// tab, by the tab's path, and the file it inspects, so the menu's choice
-/// acts on that focus only where it lands on the same inspection
-/// ([`GitTurtle::mode_menu_note_holds`]). Another tab shown closes the menu
-/// (`native_accessibility::close_tab_menus`), so a choice should never land
-/// in another tab; were one to, the same path in another repository, as its
-/// README.md, would not pass. The tab's place in the strip, once noted here,
-/// named another tab once the tab before it closed; its path does not move.
-#[derive(Clone, PartialEq)]
-pub(super) struct ModeMenuNote {
-    tab: Option<PathBuf>,
-    file: PathBuf,
-}
-enum Target {
-    Comparison(RevisionComparison),
-    File {
-        scope: PathScope,
-        entry: TrackedPath,
-    },
-}
+// Target moved to gitturtle-history-ui.
 impl State {
     pub(super) fn rescale_lists(&self, scales: settings::ListScales) {
         if let Some(active) = &self.active {
@@ -193,13 +367,7 @@ impl State {
     }
 }
 
-/// A working file's scope, the last line of Quick source's identities, drawn
-/// by phrase (`crate::PhraseLine`, its phrases named `{WORKING_SCOPE_ID}-{index}`),
-/// so it breaks between its words and its "·" never starts a line
-/// (`DESIGN.md`, one responsive order). Drawn as text, it wrapped "· raw local
-/// content" onto a line of its own at 18 pt in a 140 px room.
-const WORKING_SCOPE: &str = "Current working file · raw local content";
-const WORKING_SCOPE_ID: &str = "revision-scope";
+// WORKING_SCOPE moved to gitturtle-history-ui.
 
 impl GitTurtle {
     pub(super) fn inspection_preview_origins(&self) -> Option<markdown_view::Origins> {
@@ -362,66 +530,18 @@ impl GitTurtle {
             ),
             _ => ("HEAD~1".into(), "HEAD".into(), ComparisonMode::Endpoints),
         };
-        let owner = cx.entity().downgrade();
         let return_focus = crate::native_accessibility::pointer_menu_return(window, cx)
             .unwrap_or_else(|| window.focused(cx));
         crate::native_accessibility::close_tab_menus(window, cx);
-        let form = cx.new(|cx| {
-            CompareForm::new(owner, repo, (before, after, mode), return_focus, window, cx)
-        });
-        let opened = form.clone();
-        let focus_form = form.downgrade();
-        window.open_alert_dialog(cx, move |dialog, window, cx| {
-            let submit = form.clone();
-            let cancel = form.clone();
-            let confirm = form.clone();
-            let cancel_action = form.clone();
-            let shown = form.clone();
-            dialog
-                .title("Compare local revisions")
-                .width(appearance::dialog_width(px(660.), window))
-                .max_h(appearance::dialog_max_height(window))
-                // In the dialog's content, as the profile form is: the form
-                // takes what the cap leaves it and scrolls the rest,
-                // revealing the control Tab moves onto, with the ring's room
-                // below its last choice, which the footer's gap gives back.
-                .gap(crate::tags::DIALOG_FOOTER_GAP - appearance::button_ring_room(cx))
-                .content(move |content, _, _| content.min_h_0().child(shown.clone()))
-                .footer(
-                    DialogFooter::new()
-                        .child(
-                            button("cancel-revision-comparison", "Cancel", "", false).on_click(
-                                move |_, window, cx| {
-                                    cancel.update(cx, |form, cx| form.cancel(window, cx))
-                                },
-                            ),
-                        )
-                        .child(
-                            button("submit-revision-comparison", "Compare", "", true)
-                                .disabled(form.read(cx).busy)
-                                .on_click(move |_, window, cx| {
-                                    confirm.update(cx, |form, cx| form.submit(window, cx))
-                                }),
-                        ),
-                )
-                .on_ok(move |_, window, cx| {
-                    submit.update(cx, |form, cx| form.submit(window, cx));
-                    false
-                })
-                .on_cancel(move |_, window, cx| {
-                    cancel_action.update(cx, |form, cx| form.cancel(window, cx));
-                    false // cancel closes directly; do not pop another dialog.
-                })
-        });
-        window.refresh();
-        window.on_next_frame(move |window, cx| {
-            let _ = focus_form.update(cx, |form, cx| {
-                if !form.closed.load(Ordering::Acquire) {
-                    form.before.read(cx).focus_handle(cx).focus(window, cx);
-                }
-            });
-        });
-        Some(opened)
+        let host = self.inspection_host(cx);
+        Some(open_compare_dialog(
+            repo,
+            (before, after, mode),
+            return_focus,
+            host,
+            window,
+            cx,
+        ))
     }
 
     pub(super) fn open_quick_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -452,92 +572,15 @@ impl GitTurtle {
             .and_then(|i| self.commits.get(i))
             .map_or("HEAD", |c| &c.oid)
             .to_owned();
-        let owner = cx.entity().downgrade();
         let return_focus = crate::native_accessibility::pointer_menu_return(window, cx)
             .unwrap_or_else(|| window.focused(cx));
         crate::native_accessibility::close_tab_menus(window, cx);
-        let quick_open_cache = Arc::clone(&self.quick_open_cache);
-        let form = cx.new(|cx| {
-            QuickForm::new(
-                owner,
-                repo,
-                revision,
-                quick_open_cache,
-                return_focus,
-                window,
-                cx,
-            )
-        });
-        #[cfg(test)]
-        OPENED_QUICK_FORM.with(|opened| *opened.borrow_mut() = Some(form.downgrade()));
+        let host = self.inspection_host(cx);
+        let form = open_quick_dialog(repo, revision, return_focus, host, window, cx);
         let query_focus = form.read(cx).query.read(cx).focus_handle(cx);
         self.dialog_hints
             .register(&query_focus, shortcuts::DialogKeys::QuickOpen);
-        let opened = form.clone();
-        window.open_alert_dialog(cx, move |dialog, window, cx| {
-            let submit = form.clone();
-            let cancel = form.clone();
-            let activate = form.clone();
-            let cancel_action = form.clone();
-            // A picker of files floats as the menus and the command palette
-            // do: on the raised surface with their fitted edge, read on every
-            // frame so a theme switch retints it with them.
-            let surface = palette(cx);
-            // The dialog clips its body to the body's bounds, and the form
-            // keeps the focus ring's room inside them around its controls.
-            // The title's margin and the footer's gap give the room back, so
-            // nothing in the dialog moves.
-            let room = appearance::button_ring_room(cx);
-            dialog
-                .title(
-                    native_accessibility::dialog_title("quick-open-title", "Quick Open File")
-                        .mb(-room),
-                )
-                .width(appearance::dialog_width(px(700.), window))
-                .max_h(appearance::dialog_max_height(window))
-                .gap(crate::tags::DIALOG_FOOTER_GAP - room)
-                .bg(rgb(surface.raised()))
-                .border_color(rgb(surface.raised_edge()))
-                .child(form.clone())
-                .footer(
-                    DialogFooter::new()
-                        .child(
-                            shortcuts::DialogKeys::QuickOpen
-                                .dismiss_button("cancel-quick-file", false)
-                                .on_click(move |_, window, cx| {
-                                    cancel.update(cx, |form, cx| form.cancel(window, cx))
-                                }),
-                        )
-                        .child(
-                            button("activate-quick-file", "Open file", "", true)
-                                .disabled(
-                                    form.read(cx).busy
-                                        || form
-                                            .read(cx)
-                                            .page
-                                            .as_ref()
-                                            .is_none_or(|page| page.entries.is_empty()),
-                                )
-                                .on_click(move |_, window, cx| {
-                                    activate.update(cx, |form, cx| form.activate(window, cx))
-                                }),
-                        ),
-                )
-                .on_ok(move |_, window, cx| {
-                    submit.update(cx, |form, cx| form.activate(window, cx));
-                    false
-                })
-                .on_cancel(move |_, window, cx| {
-                    cancel_action.update(cx, |form, cx| form.cancel(window, cx));
-                    false
-                })
-        });
-        // Focus after open_alert_dialog installs its shell, in the same action.
-        // A key-triggered redraw can run before any on_next_frame callback;
-        // waiting for that callback drops the beginning of an immediate query.
-        query_focus.focus(window, cx);
-        window.refresh();
-        Some(opened)
+        Some(form)
     }
 
     fn begin_revision_inspection(
@@ -864,58 +907,20 @@ impl GitTurtle {
     /// reading line was read twice, "Reading tracked file…" and "Reading
     /// tracked file…. ". The information beside it stays one Tab away.
     pub(super) fn quick_source_pane(&self, content: AnyElement) -> AnyElement {
-        if !self.quick_source_holds_pane() {
-            return content;
-        }
-        // A decoded image's comparison root holds it, its sides inside it.
-        if self.quick_source_image_holds() {
-            return content;
-        }
-        let (reason, said) = self.quick_source_reason();
-        // Where the image held focus as a re-read began, the image's root's
-        // ID, at the same place, so focus stays on its node
-        // ([`Inspection::held_on_image`]).
         let held_on_image = self
             .revision_inspection
             .active
             .as_deref()
             .is_some_and(|active| active.held_on_image);
-        let pane = div()
-            .id(if held_on_image {
-                crate::image_compare::IMAGE_ROOT
-            } else {
-                "quick-source-pane"
-            })
-            .debug_selector(|| "quick-source-pane".into())
-            .size_full()
-            .role(Role::Group)
-            .aria_label(reason)
-            // A stop where the text will be one, so Tab and Shift+Tab meet
-            // the stops they meet from the text, and come back to it. The
-            // handle's stop is shared by its clones and read as it is
-            // tracked, so the information, tracking it in other frames,
-            // sets it back.
-            .track_focus(&self.source_focus.clone().tab_stop(true))
-            .children(native_accessibility::node_path_probe(|| {
-                QUICK_SOURCE_FOCUS_PATH.into()
-            }))
-            .child(native_accessibility::hidden_from_assistive_technology(
-                div().size_full().child(content),
-                said,
-            ));
-        // An image that decoded into nothing keeps the tree its comparison
-        // writes, read as in any comparison, its sides' names and the line
-        // that says why: the group above it is the pane's, not the image's,
-        // its node written for tests as it is built, outside the wrappers
-        // whose nesting that tree keeps. Anything else is wrapped to write
-        // its node where a test reads it.
-        if matches!(self.content.as_deref(), Some(Content::Images { .. })) {
-            #[cfg(test)]
-            native_accessibility::written::built(&pane);
-            pane.into_any_element()
-        } else {
-            native_accessibility::clips_children(pane).into_any_element()
-        }
+        render_quick_source_pane(
+            content,
+            self.quick_source_holds_pane(),
+            self.quick_source_image_holds(),
+            held_on_image,
+            matches!(self.content.as_deref(), Some(Content::Images { .. })),
+            self.quick_source_reason(),
+            &self.source_focus,
+        )
     }
 
     /// Whether the image comparison's own root holds the pane's focus
@@ -1344,119 +1349,34 @@ impl GitTurtle {
     }
 
     pub(super) fn render_revision_inspector(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = palette(cx);
         let Some(active) = self.revision_inspection.active.as_ref() else {
             return div().into_any_element();
         };
-        // The identities as drawn, and a working file's scope beneath them,
-        // drawn by phrase ([`WORKING_SCOPE`]).
-        let (title, details, scope_line) = match &active.target {
-            Target::Comparison(c) => (
-                SharedString::new_static("Revision comparison"),
-                format!(
-                    "Before: {}\n{}\n\nAfter: {}{}\n\n{}{}",
-                    c.before.expression,
-                    c.before.oid,
-                    c.after.expression,
-                    if c.after_working {
-                        String::new()
-                    } else {
-                        format!("\n{}", c.after.oid)
-                    },
-                    if c.after_working {
-                        "Commit → current working tree"
-                    } else if c.mode == ComparisonMode::Endpoints {
-                        "Endpoints · Before → After"
-                    } else {
-                        "Changes since branching · merge base → After"
-                    },
-                    if !c.after_working && c.mode == ComparisonMode::SinceBranching {
-                        format!("\nMerge base: {}", c.base_oid)
-                    } else {
-                        String::new()
-                    }
-                ),
-                None,
-            ),
-            // The file's mode leads its identities: Quick source draws no
-            // footer beneath its pane (`render_preview`), which carried it.
-            // Beside the title, "Tracked file · mode 100644" wrapped its "·"
-            // at 18 pt in a 461 × 490 window. The blank line closing the
-            // mode and path keeps the scope a line apart, as one text drew
-            // it.
-            Target::File { scope, entry } => {
-                let identities = format!(
-                    "Mode {}\n{}\n",
-                    active.landed_mode.as_deref().unwrap_or(&entry.mode),
-                    entry.path.display(),
-                );
-                match scope {
-                    PathScope::Worktree => ("Tracked file".into(), identities, Some(WORKING_SCOPE)),
-                    PathScope::Revision(oid) => (
-                        "Tracked file".into(),
-                        format!("{identities}\nRevision {oid}"),
-                        None,
-                    ),
-                }
-            }
+        let quick_source = self.is_quick_source();
+        let files_element = (!quick_source).then(|| self.render_files(cx));
+        let view = gitturtle_history_ui::revision_inspection::RevisionInspectorView {
+            target: &active.target,
+            landed_mode: active.landed_mode.as_deref(),
+            targets_focus: &active.targets_focus,
+            quick_source,
+            quick_source_holds_pane: self.quick_source_holds_pane(),
+            source_focus: &self.source_focus,
+            focus_ring: &self.focus_ring,
+            files_element,
         };
-        // Read as one text, the scope its last line, as it was drawn.
-        let spoken: SharedString = match scope_line {
-            Some(scope) => format!("{details}\n{scope}").into(),
-            None => details.clone().into(),
-        };
-        let export_range = match &active.target {
-            Target::Comparison(c) if !c.after_working => {
-                Some((c.base_oid.clone(), c.after.oid.clone()))
-            }
-            _ => None,
-        };
-        div().id("revision-inspector").debug_selector(|| "revision-inspector".into()).size_full().min_h_0().flex().flex_col().bg(rgb(p.panel)).border_l_1().border_color(rgb(p.border))
-            // Quick source omits the changed-file list. Focus waits on this
-            // visible inspector while the file is read (`files_focus`), so
-            // the app's shortcuts work, and moves to the text as it lands
-            // (`focus_quick_source_text`); the inspector holds no selection
-            // and its controls are their own stops, so it is no Tab stop.
-            .when(self.is_quick_source(), |element| element.relative().role(Role::Group).aria_label("Tracked source information"))
-            // No stop here: the handle's stop is set as it is tracked, and
-            // the pane makes it one while it holds it.
-            .when(self.is_quick_source() && !self.quick_source_holds_pane(), |element| element.track_focus(&self.source_focus.clone().tab_stop(false)))
-            .child(crate::native_accessibility::clips_children(div().id("revision-metadata").min_h_0().overflow_y_scroll().flex_shrink_0()
-                .when(!self.is_quick_source(), |element| element.max_h(px(260.)))
-                .p_3().flex().flex_col().gap_2()
-                .child(native_accessibility::text("revision-title", title).font_weight(FontWeight::SEMIBOLD))
-                .child(native_accessibility::static_text(div().id("revision-identities").debug_selector(|| "revision-identities".into()).child(details).children(scope_line.map(|scope| crate::PhraseLine::new(WORKING_SCOPE_ID, scope))), spoken).text_size(crate::appearance::ui_text(11.)))
-                .child(div().text_size(crate::appearance::ui_text(11.)).text_color(rgb(p.muted)).child("Targets stay pinned while you inspect files. Refresh reviews current refs. No checkout or download."))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(button("change-revisions","Choose targets…","",false).track_focus(&active.targets_focus).on_click(cx.listener(|this,_,window,cx|this.open_revision_comparison(window,cx))))
-                        .when_some(export_range, |row, (base_oid, head_oid)| {
-                            row.child(
-                                button("export-range-patch", "Export .patch…", "", false)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.export_range_as_patch_dialog(
-                                            base_oid.clone(),
-                                            head_oid.clone(),
-                                            window,
-                                            cx,
-                                        );
-                                    })),
-                            )
-                        }),
-                )))
-            .when(!self.is_quick_source(), |element| element.child(self.render_files(cx)))
-            // Where a click has put focus here beside the text, and through a
-            // re-read that leaves it here. Not while the text pane holds it,
-            // reading the file or showing no text, and draws its ring.
-            .when(self.is_quick_source() && !self.quick_source_holds_pane(), |element| {
-                element.children(self.focus_ring.edge(&self.source_focus, rgb(p.accent)).map(|edge| {
-                    edge.debug_selector(|| "quick-source-information-ring".into())
-                }))
-            })
-            .into_any_element()
+        let host = self.inspection_host(cx);
+        render_revision_inspector(view, host, cx)
+    }
+
+    fn inspection_host(
+        &self,
+        cx: &Context<Self>,
+    ) -> Rc<dyn gitturtle_history_ui::host::RevisionInspectionHost> {
+        Rc::new(AppRevisionInspectionHost {
+            owner: cx.entity().downgrade(),
+            quick_open_cache: Arc::clone(&self.quick_open_cache),
+            preferences_writer: self.preferences_writer.clone(),
+        })
     }
 
     pub(super) fn export_range_as_patch_dialog(
@@ -1469,218 +1389,8 @@ impl GitTurtle {
         let Some(repo) = self.repository.clone() else {
             return;
         };
-        let return_focus = window.focused(cx);
-        let cancel = gitturtle_core::HistoryCancellation::default();
-        let cancel_worker = cancel.clone();
-        let base_label = short_oid(&base_oid);
-        let head_label = short_oid(&head_oid);
-        let state: Entity<(bool, Result<String, String>)> = cx.new(|_| (true, Ok(String::new())));
-        let state_ref = state.downgrade();
-        let response = self
-            .preferences_writer
-            .submit_read(move || repo.format_patch_range(&base_oid, &head_oid, &cancel_worker));
-        cx.spawn_in(window, async move |_, cx| {
-            let result = response
-                .await
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("Patch export stopped unexpectedly.")));
-            let _ = cx.update(|window, cx| {
-                let _ = state_ref.update(cx, |entry, cx| {
-                    *entry = (false, result.map_err(|err| format!("{err:#}")));
-                    cx.notify();
-                });
-                window.refresh();
-            });
-        })
-        .detach();
-        let repo_root = self.repository.as_ref().map(|r| r.path().to_path_buf());
-        let owner = cx.entity().downgrade();
-        let save_status: Entity<Option<String>> = cx.new(|_| None);
-        window.open_alert_dialog(cx, move |dialog, window, cx| {
-            let colors = appearance::palette(cx);
-            let accent_label = colors.small_label(colors.accent, &[colors.panel]);
-            let removed_label = colors.small_label(colors.removed, &[colors.panel]);
-            let (loading, result) = state.read(cx).clone();
-            let note = save_status.read(cx).clone();
-            let cancel_close = cancel.clone();
-            let cancel_dismiss = cancel.clone();
-            let close_focus = return_focus.clone();
-            let dismiss_focus = return_focus.clone();
-            let suggested_name = format!("{base_label}-{head_label}.patch");
-            let body = if loading {
-                use crate::native_accessibility::LiveRegion as _;
-                div()
-                    .id("export-patch-loading")
-                    .role(Role::Status)
-                    .aria_label("Formatting patch range…")
-                    .aria_value("Formatting patch range…")
-                    .live_region(gpui::accesskit::Live::Polite, true)
-                    .text_size(appearance::ui_text(12.))
-                    .text_color(rgb(colors.muted))
-                    .child("Formatting patch range…")
-                    .into_any_element()
-            } else {
-                match &result {
-                    Ok(patch) => {
-                        let preview: String = patch.chars().take(16_384).collect();
-                        let truncated = patch.len() > preview.len();
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_size(appearance::ui_text(11.))
-                                    .text_color(rgb(colors.muted))
-                                    .child(format!(
-                                        "{} formatted ({base_label}..{head_label}){}",
-                                        crate::counted(patch.len(), "byte", "bytes"),
-                                        if truncated {
-                                            " · preview truncated, copy/save keeps full patch"
-                                        } else {
-                                            ""
-                                        }
-                                    )),
-                            )
-                            .child(crate::native_accessibility::static_text(
-                                div()
-                                    .id("export-patch-preview")
-                                    .max_h(px(300.))
-                                    .overflow_y_scroll()
-                                    .p_2()
-                                    .rounded(px(7.))
-                                    .border_1()
-                                    .border_color(rgb(colors.border))
-                                    .bg(rgb(colors.canvas))
-                                    .text_size(appearance::code_text())
-                                    .child(preview.clone()),
-                                preview,
-                            ))
-                            .when_some(note, |el, msg| {
-                                use crate::native_accessibility::LiveRegion as _;
-                                el.child(
-                                    div()
-                                        .id("export-patch-save-status")
-                                        .role(Role::Status)
-                                        .aria_label(msg.clone())
-                                        .aria_value(msg.clone())
-                                        .polite()
-                                        .text_size(appearance::ui_text(11.))
-                                        .text_color(rgb(accent_label))
-                                        .child(msg),
-                                )
-                            })
-                            .into_any_element()
-                    }
-                    Err(error) => {
-                        use crate::native_accessibility::LiveRegion as _;
-                        div()
-                            .id("export-patch-error")
-                            .alert(error.clone())
-                            .text_size(appearance::ui_text(12.))
-                            .text_color(rgb(removed_label))
-                            .child(error.clone())
-                            .into_any_element()
-                    }
-                }
-            };
-            let patch_ok = (!loading)
-                .then(|| result.ok())
-                .flatten()
-                .filter(|text| !text.is_empty());
-            let mut footer = DialogFooter::new();
-            if let Some(patch_copy) = patch_ok {
-                let save_patch = patch_copy.clone();
-                let save_dir = repo_root.clone();
-                let save_owner = owner.clone();
-                let save_status_handle = save_status.clone();
-                footer = footer
-                    .child(
-                        button("copy-exported-patch", "Copy patch", "copy", false).on_click(
-                            move |_, window, cx| {
-                                copy_feedback::copy(window, cx, None, "patch", patch_copy.clone());
-                            },
-                        ),
-                    )
-                    .child(
-                        button("save-exported-patch", "Save .patch…", "", true).on_click(
-                            move |_, window, cx| {
-                                let dir = save_dir
-                                    .clone()
-                                    .or_else(|| std::env::current_dir().ok())
-                                    .unwrap_or_else(|| PathBuf::from("."));
-                                let prompt = cx.prompt_for_new_path(&dir, Some(&suggested_name));
-                                let bytes = save_patch.as_bytes().to_vec();
-                                let owner = save_owner.clone();
-                                let status = save_status_handle.downgrade();
-                                window
-                                    .spawn(cx, async move |cx| {
-                                        let Ok(Ok(Some(dest))) = prompt.await else {
-                                            return;
-                                        };
-                                        let write_path = dest.clone();
-                                        let req = cx.update(|_, cx| {
-                                            owner
-                                                .update(cx, |this, _| {
-                                                    this.preferences_writer.submit(move || {
-                                                        preferences::atomic_write(
-                                                            &write_path,
-                                                            &bytes,
-                                                        )
-                                                    })
-                                                })
-                                                .ok()
-                                        });
-                                        let msg = match req {
-                                            Ok(Some(rx)) => match rx.await {
-                                                Ok(Ok(())) => {
-                                                    format!("Saved patch to {}", dest.display())
-                                                }
-                                                Ok(Err(err)) => {
-                                                    format!("Could not save patch: {err:#}")
-                                                }
-                                                Err(_) => "Could not save patch.".into(),
-                                            },
-                                            _ => "Could not save patch.".into(),
-                                        };
-                                        let _ = cx.update(|window, cx| {
-                                            let _ = status.update(cx, |slot, cx| {
-                                                *slot = Some(msg);
-                                                cx.notify();
-                                            });
-                                            window.refresh();
-                                        });
-                                    })
-                                    .detach();
-                            },
-                        ),
-                    );
-            }
-            footer = footer.child(
-                crate::tags::dialog_cancel("close-export-patch", "Close").on_click(
-                    move |_, window, cx| {
-                        cancel_close.cancel();
-                        window.close_dialog(cx);
-                        if let Some(focus) = &close_focus {
-                            focus.focus(window, cx);
-                        }
-                        window.refresh();
-                    },
-                ),
-            );
-            dialog
-                .title(format!("Export patch · {base_label}..{head_label}"))
-                .width(appearance::dialog_width(px(680.), window))
-                .max_h(appearance::dialog_max_height(window))
-                .child(body)
-                .footer(footer)
-                .on_cancel(move |_, window, cx| {
-                    cancel_dismiss.cancel();
-                    if let Some(focus) = &dismiss_focus {
-                        focus.focus(window, cx);
-                    }
-                    true
-                })
-        });
+        let host = self.inspection_host(cx);
+        open_export_range_patch_dialog(repo, base_oid, head_oid, host, window, cx);
     }
 
     pub(super) fn apply_patch_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1695,363 +1405,24 @@ impl GitTurtle {
             cx.notify();
             return;
         }
-        let return_focus = window.focused(cx);
-        let owner = cx.entity().downgrade();
-        let input = cx.new(|cx| {
-            TextareaState::new(window, cx).rows(10).placeholder(
-                "Paste unified diff or git format-patch output, or load a .patch file…",
-            )
-        });
-        #[derive(Default)]
-        struct ApplyPatchState {
-            apply_to_index: bool,
-            three_way: bool,
-            checking: bool,
-            check_gen: u64,
-            status: String,
-            plan: Option<(gitturtle_core::PatchApplyPlan, Vec<u8>)>,
-            _input_sub: Option<Subscription>,
-        }
-        let state = cx.new(|cx| {
-            let mut s = ApplyPatchState {
-                apply_to_index: false,
-                three_way: true,
-                checking: false,
-                check_gen: 0,
-                status: "Paste or load a patch, then choose Check patch before applying.".into(),
-                plan: None,
-                _input_sub: None,
-            };
-            // Editing patch text immediately invalidates any checked plan and
-            // bumps `check_gen` so stale check replies are discarded.
-            s._input_sub = Some(cx.subscribe(
-                &input,
-                |this: &mut ApplyPatchState, _, event: &InputEvent, cx| {
-                    if matches!(event, InputEvent::Change) && (this.plan.is_some() || this.checking)
-                    {
-                        this.check_gen = this.check_gen.wrapping_add(1);
-                        this.checking = false;
-                        this.plan = None;
-                        this.status =
-                            "Patch edited. Choose Check patch to verify before applying.".into();
-                        cx.notify();
-                    }
-                },
-            ));
-            s
-        });
-        let opened = input.clone();
-        window.open_alert_dialog(cx, move |dialog, window, cx| {
-            let colors = appearance::palette(cx);
-            let accent_label = colors.small_label(colors.accent, &[colors.panel]);
-            let snapshot = state.read(cx);
-            let apply_to_index = snapshot.apply_to_index;
-            let three_way = snapshot.three_way;
-            let checking = snapshot.checking;
-            let status = snapshot.status.clone();
-            let ready = snapshot.plan.clone();
-            let state_idx = state.clone();
-            let state_3w = state.clone();
-            let state_load = state.clone();
-            let input_load = input.clone();
-            let state_check = state.clone();
-            let input_check = input.clone();
-            let repo_check = repo.clone();
-            let owner_apply = owner.clone();
-            let close_focus = return_focus.clone();
-            let dismiss_focus = return_focus.clone();
-            let apply_focus = return_focus.clone();
-            let state_cancel = state.clone();
-            dialog
-                .title("Apply patch")
-                .width(appearance::dialog_width(px(680.), window))
-                .max_h(appearance::dialog_max_height(window))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_3()
-                                .child(
-                                    button("load-patch-file", "Load .patch file…", "", false)
-                                        .on_click(move |_, window, cx| {
-                                            let prompt = cx.prompt_for_paths(
-                                                gpui_kit::PathPromptOptions {
-                                                    files: true,
-                                                    directories: false,
-                                                    multiple: false,
-                                                    prompt: Some("Choose a .patch file".into()),
-                                                },
-                                            );
-                                            let input = input_load.clone();
-                                            let state = state_load.clone();
-                                            window
-                                                .spawn(cx, async move |cx| {
-                                                    let Ok(Ok(Some(paths))) = prompt.await else {
-                                                        return;
-                                                    };
-                                                    let Some(path) = paths.into_iter().next() else {
-                                                        return;
-                                                    };
-                                                    // Run patch file read off the preferences_writer
-                                                    // lane, verifying regular file on the opened fd
-                                                    // with bounded Read::take.
-                                                    let read = cx
-                                                        .background_executor()
-                                                        .spawn(async move {
-                                                            read_bounded_patch_file(&path)
-                                                        })
-                                                        .await;
-                                                    let _ = cx.update(|window, cx| {
-                                                        match read {
-                                                            Ok(text) => {
-                                                                input.update(cx, |ed, cx| {
-                                                                    ed.set_value(text, window, cx)
-                                                                });
-                                                                state.update(cx, |s, cx| {
-                                                                    s.check_gen =
-                                                                        s.check_gen.wrapping_add(1);
-                                                                    s.checking = false;
-                                                                    s.plan = None;
-                                                                    s.status = "Loaded patch file. Choose Check patch to verify before applying.".into();
-                                                                    cx.notify();
-                                                                });
-                                                            }
-                                                            Err(err) => {
-                                                                state.update(cx, |s, cx| {
-                                                                    s.plan = None;
-                                                                    s.status = format!("Could not read patch file: {err:#}");
-                                                                    cx.notify();
-                                                                });
-                                                            }
-                                                        }
-                                                        window.refresh();
-                                                    });
-                                                })
-                                                .detach();
-                                        }),
-                                )
-                                .child(
-                                    gpui_kit::component::checkbox::Checkbox::new("apply-patch-3way")
-                                        .label("3-way fallback (-3)")
-                                        .checked(three_way)
-                                        .on_click(move |checked, window, cx| {
-                                            state_3w.update(cx, |s, cx| {
-                                                s.three_way = *checked;
-                                                s.check_gen = s.check_gen.wrapping_add(1);
-                                                s.checking = false;
-                                                s.plan = None;
-                                                cx.notify();
-                                            });
-                                            window.refresh();
-                                        }),
-                                )
-                                .child(
-                                    gpui_kit::component::checkbox::Checkbox::new("apply-patch-index")
-                                        .label("Stage to index (--index)")
-                                        .checked(apply_to_index)
-                                        .on_click(move |checked, window, cx| {
-                                            state_idx.update(cx, |s, cx| {
-                                                s.apply_to_index = *checked;
-                                                s.check_gen = s.check_gen.wrapping_add(1);
-                                                s.checking = false;
-                                                s.plan = None;
-                                                cx.notify();
-                                            });
-                                            window.refresh();
-                                        }),
-                                ),
-                        )
-                        .child(
-                            gpui_kit::component::input::Textarea::new(&input)
-                                .aria_label("Patch content")
-                                .h(px(220.)),
-                        )
-                        .child({
-                            use crate::native_accessibility::LiveRegion as _;
-                            div()
-                                .id("apply-patch-status")
-                                .role(Role::Status)
-                                .aria_label(status.clone())
-                                .aria_value(status.clone())
-                                .live_region(gpui::accesskit::Live::Polite, checking)
-                                .text_size(appearance::ui_text(11.))
-                                .text_color(rgb(if ready.is_some() {
-                                    accent_label
-                                } else {
-                                    colors.muted
-                                }))
-                                .child(status)
-                        }),
-                )
-                .footer(
-                    DialogFooter::new()
-                        .child(
-                            crate::tags::dialog_cancel("cancel-apply-patch", "Cancel").on_click(
-                                move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                    if let Some(focus) = &close_focus {
-                                        focus.focus(window, cx);
-                                    }
-                                    window.refresh();
-                                },
-                            ),
-                        )
-                        .child(
-                            button("check-apply-patch", "Check patch", "", false)
-                                .disabled(checking)
-                                .on_click(move |_, window, cx| {
-                                    let bytes = input_check.read(cx).value().as_bytes().to_vec();
-                                    let (idx, three, expected_gen) = state_check.update(cx, |s, cx| {
-                                        s.check_gen = s.check_gen.wrapping_add(1);
-                                        s.checking = true;
-                                        s.plan = None;
-                                        s.status = "Checking patch with git apply --check…".into();
-                                        cx.notify();
-                                        (s.apply_to_index, s.three_way, s.check_gen)
-                                    });
-                                    window.refresh();
-                                    let repo = repo_check.clone();
-                                    let state_ref = state_check.downgrade();
-                                    window
-                                        .spawn(cx, async move |cx| {
-                                            let res = cx
-                                                .background_executor()
-                                                .spawn(async move {
-                                                    let plan =
-                                                        repo.plan_apply_patch(&bytes, idx, three)?;
-                                                    Ok::<_, anyhow::Error>((plan, bytes))
-                                                })
-                                                .await;
-                                            let _ = cx.update(|window, cx| {
-                                                let _ = state_ref.update(cx, |s, cx| {
-                                                    if s.check_gen != expected_gen {
-                                                        return;
-                                                    }
-                                                    s.checking = false;
-                                                    match res {
-                                                        Ok((plan, bytes)) => {
-                                                            s.status = format!(
-                                                                "Patch applies cleanly:\n{}",
-                                                                plan.stat_summary
-                                                            );
-                                                            s.plan = Some((plan, bytes));
-                                                        }
-                                                        Err(err) => {
-                                                            s.plan = None;
-                                                            s.status = format!("{err:#}");
-                                                        }
-                                                    }
-                                                    cx.notify();
-                                                });
-                                                window.refresh();
-                                            });
-                                        })
-                                        .detach();
-                                }),
-                        )
-                        .child(
-                            button("confirm-apply-patch", "Apply patch", "", true)
-                                .disabled(ready.is_none() || checking)
-                                .on_click(move |_, window, cx| {
-                                    if let Some((plan, patch_bytes)) = ready.clone() {
-                                        window.close_dialog(cx);
-                                        if let Some(focus) = &apply_focus {
-                                            focus.focus(window, cx);
-                                        }
-                                        let _ = owner_apply.update(cx, |this, cx| {
-                                            this.write_from(
-                                                gitturtle_core::WriteCommand::ApplyPatch {
-                                                    plan: Arc::new(plan),
-                                                    patch_bytes,
-                                                },
-                                                "Applying patch…",
-                                                None,
-                                                window,
-                                                cx,
-                                            );
-                                        });
-                                        window.refresh();
-                                    }
-                                }),
-                        ),
-                )
-                .on_cancel(move |_, window, cx| {
-                    state_cancel.update(cx, |s, _| {
-                        s.check_gen = s.check_gen.wrapping_add(1);
-                        s.checking = false;
-                    });
-                    if let Some(focus) = &dismiss_focus {
-                        focus.focus(window, cx);
-                    }
-                    true
-                })
-        });
-        window.on_next_frame(move |window, cx| {
-            opened.update(cx, |ed, cx| ed.focus(window, cx));
-        });
+        let host = self.inspection_host(cx);
+        open_apply_patch_dialog(repo, host, window, cx);
     }
 }
 
-fn read_bounded_patch_file(path: &std::path::Path) -> anyhow::Result<String> {
-    use std::io::Read;
-    const MAX_PATCH_BYTES: usize = 4 * 1024 * 1024;
-    let link_meta = std::fs::symlink_metadata(path)?;
-    anyhow::ensure!(
-        !link_meta.file_type().is_symlink(),
-        "Patch file cannot be a symbolic link."
-    );
-    let mut file = std::fs::File::open(path)?;
-    let meta = file.metadata()?;
-    anyhow::ensure!(
-        meta.file_type().is_file(),
-        "Patch path must be a regular file."
-    );
-    anyhow::ensure!(
-        meta.len() <= MAX_PATCH_BYTES as u64,
-        "Patch file exceeds the 4 MiB limit."
-    );
-    let mut bytes = Vec::with_capacity((meta.len() as usize).min(MAX_PATCH_BYTES));
-    std::io::Read::by_ref(&mut file)
-        .take((MAX_PATCH_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)?;
-    anyhow::ensure!(
-        bytes.len() <= MAX_PATCH_BYTES && !bytes.contains(&0),
-        "Patch file must be plain UTF-8 text of at most 4 MiB."
-    );
-    String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("Patch file is not valid UTF-8."))
-}
-
-/// The width walk (`width_walk`) reads Compare local revisions once its
-/// branch and tag choices have landed. They are read on the form's own
-/// worker, which neither `run_until_parked` nor the drain of the app's
-/// executor waits for, and a reply that landed mid-walk added the choices
-/// matching the field the walk read. A read that answers lists HEAD at least.
 #[cfg(test)]
 impl crate::focus_ring::sweep::Opened for Option<Entity<CompareForm>> {
     fn finish(self, cx: &mut gpui::VisualTestContext) {
         let Some(compare) = self else {
             return;
         };
-        // The worker answers before it idles, and the reply lands on this
-        // thread when it next runs.
         compare.read_with(cx, |compare, _| compare.worker.wait_idle());
         cx.executor().run_until_parked();
         if compare.read_with(cx, |compare, _| compare.targets.is_empty()) {
-            // A read that answers lists HEAD at least, so this one failed,
-            // whose error the form drops, or its reply never landed: the
-            // same read again on the form's worker names which.
             let again = compare.read_with(cx, |compare, _| {
-                compare.worker.submit(Job::RevisionTargets {
-                    repo: compare.repo.clone(),
-                })
+                compare.worker.submit_revision_targets(compare.repo.clone())
             });
-            let again = futures::executor::block_on(again).map(|read| read.map(|_| ()));
+            let again = futures::executor::block_on(again).map(|_| ());
             panic!(
                 "the comparison's branch and tag choices never landed; read again, they answer \
                  {again:?}"
@@ -2060,358 +1431,6 @@ impl crate::focus_ring::sweep::Opened for Option<Entity<CompareForm>> {
     }
 }
 
-pub(crate) struct CompareForm {
-    owner: WeakEntity<GitTurtle>,
-    repo: GitRepository,
-    before: Entity<InputState>,
-    after: Entity<InputState>,
-    mode: ComparisonMode,
-    targets: Vec<String>,
-    selected_side: usize,
-    worker: Arc<Worker>,
-    task: Option<Task<()>>,
-    busy: bool,
-    error: Option<String>,
-    subscriptions: Vec<Subscription>,
-    closed: Arc<AtomicBool>,
-    accepted: Arc<AtomicBool>,
-    focus: FocusHandle,
-    return_focus: Option<FocusHandle>,
-    /// The form's scroll, which reveals the control Tab moves onto: its
-    /// choices lie below its fold in a half tile.
-    body: crate::focus_reveal::FocusReveal,
-}
-impl CompareForm {
-    /// Empties the field the choices follow, so the first branches and tags
-    /// the read lists are its choices, for the walk of dialogs' ghost
-    /// Buttons (`dialog_sides`).
-    #[cfg(test)]
-    pub(crate) fn show_every_choice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let field = if self.selected_side == 0 {
-            &self.before
-        } else {
-            &self.after
-        };
-        field.update(cx, |input, cx| input.set_value("", window, cx));
-    }
-
-    fn new(
-        owner: WeakEntity<GitTurtle>,
-        repo: GitRepository,
-        initial: (String, String, ComparisonMode),
-        return_focus: Option<FocusHandle>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let (before, after, mode) = initial;
-        let before = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(before)
-                .placeholder("Branch, tag, or commit revision")
-        });
-        let after = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(after)
-                .placeholder("Branch, tag, or commit revision")
-        });
-        let mut form = Self {
-            owner,
-            repo,
-            before,
-            after,
-            mode,
-            targets: vec![],
-            selected_side: 0,
-            worker: Arc::new(Worker::new()),
-            task: None,
-            busy: false,
-            error: None,
-            subscriptions: vec![],
-            closed: Arc::new(AtomicBool::new(false)),
-            accepted: Arc::new(AtomicBool::new(false)),
-            focus: cx.focus_handle(),
-            return_focus,
-            body: crate::focus_reveal::FocusReveal::new(crate::focus_reveal::Trigger::Keyboard),
-        };
-        // Return compares through the dialog's default action alone, which
-        // runs once per press, as the key goes down, never on a held key's
-        // repeats, under X11 too. The field's own `PressEnter`, which it
-        // sends for every Enter key-down, submitted the form as well, so
-        // after a comparison that failed at once each repeat read another.
-        for (side, input) in [form.before.clone(), form.after.clone()]
-            .into_iter()
-            .enumerate()
-        {
-            form.subscriptions.push(cx.subscribe_in(
-                &input,
-                window,
-                move |this, _, event, _, cx| {
-                    if let InputEvent::Change | InputEvent::Focus = event {
-                        this.selected_side = side;
-                        cx.notify();
-                    }
-                },
-            ));
-        }
-        let response = form.worker.submit(Job::RevisionTargets {
-            repo: form.repo.clone(),
-        });
-        form.task = Some(cx.spawn_in(window, async move |this, cx| {
-            let result = response.await;
-            let _ = this.update_in(cx, |this, _, cx| {
-                if this.closed.load(Ordering::Acquire) {
-                    return;
-                }
-                if let Ok(Ok(Output::RevisionTargets(targets))) = result {
-                    this.targets = targets;
-                }
-                cx.notify();
-            });
-        }));
-        form
-    }
-
-    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.task = None;
-        self.busy = false;
-        cancel_modal_read(
-            &self.closed,
-            &self.worker,
-            self.return_focus.as_ref(),
-            window,
-            cx,
-        );
-    }
-
-    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.closed.load(Ordering::Acquire) || self.accepted.load(Ordering::Acquire)
-        {
-            return;
-        }
-        self.busy = true;
-        self.error = None;
-        // Disabled inputs leave the focus tree. Keep Escape in this modal
-        // while the worker resolves its captured values.
-        self.focus.focus(window, cx);
-        let response = self.worker.submit(Job::CompareRevisions {
-            repo: self.repo.clone(),
-            before: self.before.read(cx).value().to_string(),
-            after: self.after.read(cx).value().to_string(),
-            mode: self.mode,
-        });
-        self.task = Some(cx.spawn_in(window, async move |this, cx| {
-            let result = response.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if this.closed.load(Ordering::Acquire) {
-                    return;
-                }
-                this.busy = false;
-                match result {
-                    Ok(Ok(Output::RevisionComparison(comparison))) => {
-                        let path = this.repo.path().to_owned();
-                        let _ = this.owner.update(cx, |owner, cx| {
-                            if owner.path.as_ref() == Some(&path) && owner.operation_busy.is_none()
-                            {
-                                if !claim_modal_result(&this.closed, &this.accepted) {
-                                    return;
-                                }
-                                this.closed.store(true, Ordering::Release);
-                                this.worker.cancel();
-                                window.close_dialog(cx);
-                                window.refresh();
-                                owner.show_revision_comparison(comparison, window, cx);
-                                owner.defer_inspection_focus(window, cx);
-                            }
-                        });
-                    }
-                    Ok(Err(e)) => this.error = Some(format!("{e:#}")),
-                    _ => {
-                        this.error = Some("Comparison cancelled or unavailable. Try again.".into())
-                    }
-                }
-                if !this.closed.load(Ordering::Acquire) {
-                    let form = cx.entity().downgrade();
-                    window.on_next_frame(move |window, cx| {
-                        let _ = form.update(cx, |form, cx| {
-                            if !form.closed.load(Ordering::Acquire) && !form.busy {
-                                let input = if form.selected_side == 0 {
-                                    &form.before
-                                } else {
-                                    &form.after
-                                };
-                                input.read(cx).focus_handle(cx).focus(window, cx);
-                            }
-                        });
-                    });
-                }
-                window.refresh();
-                cx.notify();
-            });
-        }));
-        window.refresh();
-        cx.notify();
-    }
-}
-impl Render for CompareForm {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
-        let query = if self.selected_side == 0 {
-            self.before.read(cx).value()
-        } else {
-            self.after.read(cx).value()
-        }
-        .to_lowercase();
-        let choices: Vec<_> = self
-            .targets
-            .iter()
-            .filter(|name| query.is_empty() || name.to_lowercase().contains(&query))
-            .take(8)
-            .cloned()
-            .collect();
-        // The choices, ghost Buttons at the dialog's text edge, stand their
-        // labels on that edge, their frames their pull before it, and wrap
-        // rather than run past the column (DESIGN.md, "One left edge"); the
-        // form keeps the pull with the ring's room on its left, and the
-        // ring's room on its right, given back through its margins, so its
-        // clip cuts neither them nor the fields' rings. The mode toggles, the
-        // chosen one filled, keep their frames at the edge.
-        let room = crate::appearance::button_ring_room(cx);
-        let lead = crate::ghost_pull(window) + room;
-        // A field or Button Tab moves onto scrolls into view with its ring's
-        // room (`focus_reveal`), and the room around the controls keeps
-        // their rings whole at the form's edges, given back through its
-        // margin, its cap growing by it; a wrapper keeps the room below the
-        // last choice inside the dialog's clip.
-        self.body.reveal(window, cx);
-        let [before, after] =
-            [&self.before, &self.after].map(|field| field.read(cx).focus_handle(cx));
-        let modes = [ComparisonMode::Endpoints, ComparisonMode::SinceBranching]
-            .map(|mode| self.body.focus(("comparison-mode", mode as usize), cx));
-        let swap = self.body.focus("swap-revisions", cx);
-        let picks: Vec<_> = (0..choices.len())
-            .map(|i| self.body.focus(("revision-choice", i), cx))
-            .collect();
-        let mut controls = vec![Some(before), Some(after), None, None];
-        controls.extend(picks.iter().cloned().map(Some));
-        let toggles = vec![
-            Some(modes[0].clone()),
-            Some(modes[1].clone()),
-            Some(swap.clone()),
-        ];
-        let cue = crate::tags::ScrollCue::revealing(&self.body, room);
-        div().flex().flex_col().min_h_0().pb(room).child(cue.list(div().on_children_prepainted(cue.observe(self.body.observe())).id("comparison-form").track_focus(&self.focus)
-            .max_h((window.viewport_size().height - px(240.)).max(px(160.)) + room * 2.).min_h_0()
-            .overflow_y_scroll().track_scroll(self.body.scroll()).p(room).m(-room).pl(lead).ml(-lead).text_size(crate::appearance::ui_text(12.))
-            .on_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, window, cx| { this.cancel(window, cx); cx.stop_propagation(); }))
-            .on_action(cx.listener(|this, _: &ClearSearch, window, cx| { this.cancel(window, cx); cx.stop_propagation(); }))
-            .on_action(cx.listener(|this, _: &gpui_kit::component::dialog::Cancel, window, cx| { this.cancel(window, cx); cx.stop_propagation(); }))
-            .child(div().flex().flex_col().gap_3().on_children_prepainted(self.body.controls(controls, room))
-            .child(div().child("Before").child(Input::new(&self.before).aria_label("Before: local branch, tag, or commit revision").disabled(self.busy)))
-            .child(div().child("After").child(Input::new(&self.after).aria_label("After: local branch, tag, or commit revision").disabled(self.busy)))
-            .child(div().flex().flex_wrap().gap_1().on_children_prepainted(self.body.controls(toggles, room)).children([(ComparisonMode::Endpoints,"Endpoints · Before → After"),(ComparisonMode::SinceBranching,"Changes since branching")].into_iter().zip(modes).map(|((mode,label),focus)|button(label,label,"",self.mode==mode).track_focus(&focus).toggled(self.mode==mode).disabled(self.busy).on_click(cx.listener(move |this,_,_,cx|{this.mode=mode;cx.notify();}))))
-                .child(button("swap-revisions","Swap","",false).track_focus(&swap).disabled(self.busy).on_click(cx.listener(|this,_,window,cx|{let before=this.before.read(cx).value();let after=this.after.read(cx).value();this.before.update(cx,|input,cx|input.set_value(after,window,cx));this.after.update(cx,|input,cx|input.set_value(before,window,cx));}))))
-            .child(div().text_color(rgb(p.muted)).child("Type a local revision, or choose a matching branch/tag for the most recently edited field. Names resolve when you press Compare. A merge-base comparison shows the changes leading to After."))
-            .children(choices.into_iter().zip(picks).enumerate().map(|(i,(name,focus))|crate::edge_row(window).child(crate::edge_button(("revision-choice",i),name.clone()).track_focus(&focus).debug_selector(move ||format!("revision-choice-{i}")).disabled(self.busy).on_click(cx.listener(move |this,_,window,cx|{let input=if this.selected_side==0{&this.before}else{&this.after};input.update(cx,|input,cx|input.set_value(name.clone(),window,cx));})))))
-            .when(self.busy,|el|el.child(div().child("Resolving local revisions and changed files… Cancel closes this read.")))
-            .children(self.error.as_ref().map(|error|failure_line("revision-comparison-error",error.clone()).text_color(rgb(p.removed))))), "comparison-form-scrollbar").min_h_0())
-    }
-}
-
-/// A dialog's in-place failure, `text`, as an alert announced once as it
-/// appears, as System preview's refusal is: Quick Open's and Compare
-/// revisions' were silent, and Quick Open's not even text on the tree.
-fn failure_line(
-    id: &'static str,
-    text: String,
-) -> crate::native_accessibility::StaticText<Stateful<Div>> {
-    crate::native_accessibility::static_text(
-        div()
-            .id(id)
-            .debug_selector(move || id.into())
-            .alert(text.clone())
-            .child(text.clone()),
-        text,
-    )
-}
-
-/// A failure of a search the typing started, `text`, as a polite status:
-/// heard once speech pauses, never interrupting the next keystroke, where
-/// an alert after each 120 ms pause cut in on every partial revision.
-/// [`failure_line`] takes its place once Enter asks for the result.
-fn typing_failure_line(
-    id: &'static str,
-    text: String,
-) -> crate::native_accessibility::StaticText<Stateful<Div>> {
-    crate::native_accessibility::static_text(
-        div()
-            .id(id)
-            .debug_selector(move || id.into())
-            .role(Role::Status)
-            .aria_label(text.clone())
-            .polite()
-            .child(text.clone()),
-        text,
-    )
-}
-
-#[cfg(test)]
-thread_local! {
-    /// The Quick Open dialog last opened, for a test to await its search.
-    static OPENED_QUICK_FORM: std::cell::RefCell<Option<WeakEntity<QuickForm>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// Runs the open Quick Open's search to its answer, for tests: past its
-/// typing pause, then the worker's reply, awaited rather than polled.
-#[cfg(test)]
-pub(crate) async fn settle_quick_open(cx: &mut gpui::VisualTestContext) {
-    let form = OPENED_QUICK_FORM
-        .with(|form| form.borrow().clone())
-        .and_then(|form| form.upgrade())
-        .expect("Quick Open is open");
-    cx.executor()
-        .advance_clock(QUICK_SEARCH_DELAY + std::time::Duration::from_millis(30));
-    cx.executor().run_until_parked();
-    if let Some(task) = form.update(cx, |form, _| form.task.take()) {
-        task.await;
-    }
-    cx.executor().run_until_parked();
-}
-
-/// How long Quick Open waits for typing to pause before it lists paths.
-const QUICK_SEARCH_DELAY: std::time::Duration = std::time::Duration::from_millis(120);
-
-pub(crate) struct QuickForm {
-    owner: WeakEntity<GitTurtle>,
-    repo: GitRepository,
-    query: Entity<InputState>,
-    revision: Entity<InputState>,
-    worktree: bool,
-    page: Option<TrackedPaths>,
-    selected: usize,
-    scroll: UniformListScrollHandle,
-    worker: Arc<Worker>,
-    cache: Arc<std::sync::Mutex<worker::TrackedPathCache>>,
-    /// Maps the last resolved revision expression to its pinned commit OID so
-    /// typing in the query field hits the cached `TrackedPathIndex` with zero
-    /// `rev-parse` or `ls-tree` spawns.
-    resolved_revision: Option<(String, String)>,
-    task: Option<Task<()>>,
-    generation: u64,
-    busy: bool,
-    error: Option<String>,
-    /// Enter asked for the failed search's result, so its failure is an
-    /// alert; until then it is the polite line the typing started.
-    failure_asked: bool,
-    subscriptions: Vec<Subscription>,
-    closed: Arc<AtomicBool>,
-    accepted: Arc<AtomicBool>,
-    return_focus: Option<FocusHandle>,
-}
-/// The focus sweep (`focus_ring::sweep`) and the dialog tests read Quick
-/// Open once its first paths have landed ([`QuickForm::lands`]): they are
-/// read on the form's own worker, which neither `run_until_parked` nor the
-/// drain of the app's executor waits for.
 #[cfg(test)]
 impl crate::focus_ring::sweep::Opened for Option<Entity<QuickForm>> {
     fn finish(self, cx: &mut gpui::VisualTestContext) {
@@ -2420,321 +1439,12 @@ impl crate::focus_ring::sweep::Opened for Option<Entity<QuickForm>> {
         }
     }
 }
-impl QuickForm {
-    /// Returns once the paths the form's query asks for have landed: past
-    /// the typing pause on the test clock, then once the form's reader, a
-    /// thread `run_until_parked` cannot wait for, has answered. The test
-    /// clock moves only by that pause, and by one more while the form is
-    /// still busy once its reader has answered, as a change the form handles
-    /// while it settles starts the pause again.
-    #[cfg(test)]
-    pub(crate) fn lands(form: &Entity<Self>, cx: &mut VisualTestContext) {
-        for _ in 0..4 {
-            cx.executor().advance_clock(QUICK_SEARCH_DELAY);
-            cx.run_until_parked();
-            form.read_with(cx, |form, _| form.worker.wait_idle());
-            cx.run_until_parked();
-            if !form.read_with(cx, |form, _| form.busy) {
-                return;
-            }
-        }
-        panic!("Quick Open's paths never landed");
-    }
-
-    fn new(
-        owner: WeakEntity<GitTurtle>,
-        repo: GitRepository,
-        revision: String,
-        cache: Arc<std::sync::Mutex<worker::TrackedPathCache>>,
-        return_focus: Option<FocusHandle>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search tracked paths…"));
-        let revision = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(revision)
-                .placeholder("Local branch, tag or commit")
-        });
-        let mut form = Self {
-            owner,
-            repo,
-            query,
-            revision,
-            worktree: true,
-            page: None,
-            selected: 0,
-            scroll: UniformListScrollHandle::new(),
-            worker: Arc::new(Worker::new()),
-            cache,
-            resolved_revision: None,
-            task: None,
-            generation: 0,
-            busy: false,
-            error: None,
-            failure_asked: false,
-            subscriptions: vec![],
-            closed: Arc::new(AtomicBool::new(false)),
-            accepted: Arc::new(AtomicBool::new(false)),
-            return_focus,
-        };
-        // Return opens the selected path through the dialog's default action
-        // alone (`on_ok`), once per press, as the key goes down, never on a
-        // held key's repeats, under X11 too. Each field's own `PressEnter`,
-        // which it sends for every Enter key-down, opened it as well, so a
-        // hold that outlasted a pending search opened the first path on a
-        // repeat.
-        for input in [form.query.clone(), form.revision.clone()] {
-            form.subscriptions.push(cx.subscribe_in(
-                &input,
-                window,
-                |this, _, event, window, cx| {
-                    if let InputEvent::Change = event {
-                        this.search(window, cx);
-                    }
-                },
-            ));
-        }
-        form.search(window, cx);
-        form
-    }
-
-    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.task = None;
-        self.generation = self.generation.wrapping_add(1);
-        self.busy = false;
-        cancel_modal_read(
-            &self.closed,
-            &self.worker,
-            self.return_focus.as_ref(),
-            window,
-            cx,
-        );
-    }
-
-    fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.closed.load(Ordering::Acquire) {
-            return;
-        }
-        self.generation += 1;
-        let generation = self.generation;
-        self.worker.cancel();
-        let was_busy = self.busy;
-        self.busy = true;
-        self.error = None;
-        self.failure_asked = false;
-        let timer = cx.background_executor().timer(QUICK_SEARCH_DELAY);
-        self.task = Some(cx.spawn_in(window, async move |this, cx| {
-            timer.await;
-            if this
-                .read_with(cx, |this, _| this.closed.load(Ordering::Acquire))
-                .unwrap_or(true)
-            {
-                return;
-            }
-            let Ok((response, requested_rev)) = this.update_in(cx, |this, _, cx| {
-                let raw_rev = this.revision.read(cx).value().to_string();
-                let (scope, requested_rev) = if this.worktree {
-                    (PathScope::Worktree, None)
-                } else if let Some((expr, oid)) = &this.resolved_revision
-                    && expr == &raw_rev
-                {
-                    (PathScope::Revision(oid.clone()), Some(raw_rev))
-                } else {
-                    (PathScope::Revision(raw_rev.clone()), Some(raw_rev))
-                };
-                let response = this.worker.submit(Job::TrackedPaths {
-                    repo: this.repo.clone(),
-                    scope,
-                    query: this.query.read(cx).value().to_string(),
-                    cache: Some(Arc::clone(&this.cache)),
-                });
-                (response, requested_rev)
-            }) else {
-                return;
-            };
-            let result = response.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if generation != this.generation || this.closed.load(Ordering::Acquire) {
-                    return;
-                }
-                this.busy = false;
-                this.selected = 0;
-                this.scroll.scroll_to_item(0, ScrollStrategy::Top);
-                match result {
-                    Ok(Ok(Output::TrackedPaths(page))) => {
-                        if let (Some(expr), PathScope::Revision(oid)) = (requested_rev, &page.scope)
-                        {
-                            this.resolved_revision = Some((expr, oid.clone()));
-                        }
-                        this.page = Some(page);
-                    }
-                    Ok(Err(e)) => {
-                        this.page = None;
-                        this.error = Some(format!("{e:#}"));
-                    }
-                    _ => {
-                        this.error = Some("File search cancelled. Edit the query to retry.".into())
-                    }
-                }
-                window.refresh();
-                cx.notify();
-            });
-        }));
-        if !was_busy {
-            window.refresh();
-        }
-        cx.notify();
-    }
-    fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.closed.load(Ordering::Acquire) || self.accepted.load(Ordering::Acquire)
-        {
-            return;
-        }
-        // Enter on a failed search asks for its answer: the failure is
-        // announced now, assertively, once.
-        if self.error.is_some() && !self.failure_asked {
-            self.failure_asked = true;
-            cx.notify();
-            return;
-        }
-        let Some(page) = &self.page else {
-            return;
-        };
-        let Some(entry) = page.entries.get(self.selected).cloned() else {
-            return;
-        };
-        let scope = page.scope.clone();
-        let path = self.repo.path().to_owned();
-        let _ = self.owner.update(cx, |owner, cx| {
-            if owner.path.as_ref() == Some(&path) && owner.operation_busy.is_none() {
-                if !claim_modal_result(&self.closed, &self.accepted) {
-                    return;
-                }
-                self.closed.store(true, Ordering::Release);
-                self.worker.cancel();
-                window.close_dialog(cx);
-                window.refresh();
-                owner.show_tracked_file(scope, entry, window, cx);
-                owner.defer_inspection_focus(window, cx);
-            }
-        });
-    }
-}
-impl Render for QuickForm {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
-        let count = self.page.as_ref().map_or(0, |page| page.entries.len());
-        let desired_height = appearance::ui_size(if count == 0 {
-            78.
-        } else {
-            34. * count.min(10) as f32 + 2.
-        });
-        let available_height = (window.viewport_size().height - appearance::ui_size(300.))
-            .max(appearance::ui_size(78.));
-        let list = uniform_list(
-            "quick-file-list",
-            count,
-            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                range
-                    .map(|index| {
-                        let Some(entry) =
-                            this.page.as_ref().and_then(|page| page.entries.get(index))
-                        else {
-                            return div().into_any_element();
-                        };
-                        let path = entry.path.display().to_string();
-                        // The row's ID is the path it shows, by its bytes,
-                        // rather than its place in the results, so the window's
-                        // tree keeps one node for each path across searches and
-                        // a search that changes the results takes nodes away and
-                        // adds others rather than renaming them. Keyed by place,
-                        // a query changed after a move renamed the node at each
-                        // place, and Orca would speak the path now in it, "not
-                        // selected", as it did in Keyboard Shortcuts' list
-                        // (QA-92). Its debug selector is still its place, which
-                        // tests read.
-                        let row = div()
-                            .id(ElementId::Path(Arc::from(entry.path.as_path())))
-                            .debug_selector(move || format!("quick-file-{index}"))
-                            .role(Role::ListBoxOption)
-                            .aria_label(path.clone())
-                            .aria_selected(index == this.selected)
-                            .w_full()
-                            .h(crate::appearance::ui_size(34.))
-                            .px_2()
-                            .flex()
-                            .items_center()
-                            .relative()
-                            // A resting row shows the raised surface beneath
-                            // it, as a menu's rows do; the highlight is the
-                            // keyboard's cursor and marked as such.
-                            .when(index == this.selected, |row| {
-                                let colors = palette(cx);
-                                row.bg(rgb(colors.selected))
-                                    .child(crate::appearance::cursor_marker(colors))
-                            })
-                            .child(div().truncate().child(path))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.selected = index;
-                                this.activate(window, cx);
-                            }));
-                        // Recorded for tests, which read the rows the window's
-                        // tree holds.
-                        crate::native_accessibility::recorded(row).into_any_element()
-                    })
-                    .collect()
-            }),
-        )
-        .track_scroll(&self.scroll)
-        .size_full();
-        // The form scrolls, so it clips its controls to its bounds on both
-        // axes. It keeps the focus ring's room around them, giving the sides
-        // back through its margin and the top and foot through the dialog's
-        // title margin and footer gap, so the scope buttons and the fields
-        // draw their rings whole and nothing moves.
-        let room = appearance::button_ring_room(cx);
-        crate::native_accessibility::clips_children(div().id("quick-file-form-scroll").debug_selector(|| "quick-file-form".into())
-            .max_h((window.viewport_size().height - px(240.)).max(px(160.)) + room * 2.)
-            .p(room)
-            .mx(-room)
-            .overflow_y_scroll().text_size(crate::appearance::ui_text(12.))
-            .on_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, window, cx| { this.cancel(window, cx); cx.stop_propagation(); }))
-            .on_action(cx.listener(|this, _: &ClearSearch, window, cx| { this.cancel(window, cx); cx.stop_propagation(); }))
-            .on_action(cx.listener(|this, _: &gpui_kit::component::dialog::Cancel, window, cx| { this.cancel(window, cx); cx.stop_propagation(); }))
-            .on_key_down(cx.listener(|this,event:&KeyDownEvent,_,cx|{let count=this.page.as_ref().map_or(0,|page|page.entries.len());if count==0{return;}match event.keystroke.key.as_str(){"down"=>this.selected=(this.selected+1).min(count-1),"up"=>this.selected=this.selected.saturating_sub(1),_=>return}cx.stop_propagation();this.scroll.scroll_to_item(this.selected,ScrollStrategy::Center);cx.notify();}))
-            .child(div().flex().flex_col().gap_2()
-            .child(div().flex().gap_1().children([(true,"Current worktree","quick-open-worktree"),(false,"Chosen revision","quick-open-revision")].into_iter().map(|(worktree,label,selector)|button(label,label,"",self.worktree==worktree).debug_selector(move || selector.into()).toggled(self.worktree==worktree).on_click(cx.listener(move |this,_,window,cx|{this.worktree=worktree;this.search(window,cx);})))) )
-            .when(!self.worktree,|el|el.child(Input::new(&self.revision)))
-            .child(Input::new(&self.query))
-            .child({
-                // The count agrees with its noun: "1 match", "2 matches".
-                let help: String = if self.busy{"Searching local tracked paths…".into()}else{format!("{} · ↑/↓ select · {} opens · {}{}",crate::counted(count,"match","matches"),shortcuts::ENTER,shortcuts::DialogKeys::QuickOpen.escape_help(),self.page.as_ref().filter(|page|page.truncated).map_or("",|_|" · Limit reached; narrow the query"))};
-                let shown = help.clone();
-                div().debug_selector(move || format!("quick-open-help: {shown}")).child(crate::native_accessibility::static_text(shortcuts::dialog_help_by_phrase(help.clone()).id("quick-open-help"), help).text_color(rgb(p.muted)))
-            })
-            .children(self.error.as_ref().map(|error|if self.failure_asked { failure_line("quick-open-error-alert",error.clone()) } else { typing_failure_line("quick-open-error",error.clone()) }.text_color(rgb(p.removed))))
-            .child(crate::native_accessibility::clips_children(div().id("quick-open-results").debug_selector(|| "quick-open-results".into()).role(Role::ListBox).aria_label("Matching tracked files").h(desired_height.min(available_height)).border_1().border_color(rgb(p.raised_edge())).overflow_hidden().when(count>0,|el|el.child(list)).when(count==0&&!self.busy,|el|el.child(crate::native_accessibility::text("quick-open-empty","No matching tracked files. Untracked files are available in Working Changes.").px(appearance::ui_size(crate::LABEL_INSET) - px(1.)).py_3()))))
-            .child(crate::native_accessibility::text("quick-open-note","File History and Blame are available after opening. Worktree reads show raw current bytes; a chosen revision is pinned to its resolved commit.").text_size(crate::appearance::ui_text(11.)).text_color(rgb(p.muted)))))
-    }
-}
 
 #[cfg(test)]
 mod tests {
-    use super::{AtomicBool, Ordering, claim_modal_result};
     use crate::*;
     use core::prelude::v1::test;
-    #[test]
-    fn enter_and_dialog_confirmation_activate_once_and_closed_results_are_ignored() {
-        let closed = AtomicBool::new(false);
-        let accepted = AtomicBool::new(false);
-        assert!(claim_modal_result(&closed, &accepted));
-        assert!(!claim_modal_result(&closed, &accepted));
-        let accepted = AtomicBool::new(false);
-        closed.store(true, Ordering::Release);
-        assert!(!claim_modal_result(&closed, &accepted));
-        assert!(!accepted.load(Ordering::Acquire));
-    }
+    use std::sync::atomic::Ordering;
 
     /// A held Return in Compare local revisions reads one comparison per
     /// press, under X11 too: with a revision that does not resolve, Enter

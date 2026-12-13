@@ -3440,4 +3440,55 @@ mod tests {
             Some(Some((1, Ok(BUNDLED_CODE_FAMILY.into()))))
         );
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_created_directory_is_followed_through_later_rewrites() {
+        use futures::channel::mpsc;
+        use notify::{Event, RecursiveMode, Watcher as _};
+        use std::time::Duration;
+
+        let probe_dir = tempfile::tempdir().unwrap();
+        notify::recommended_watcher(|_: notify::Result<Event>| {})
+            .and_then(|mut watcher| watcher.watch(probe_dir.path(), RecursiveMode::NonRecursive))
+            .expect("native file watcher available");
+
+        let home = tempfile::tempdir().unwrap();
+        let (events, mut changes) = mpsc::unbounded();
+        let mut watch = UserFontconfigWatch::start(home.path(), events).unwrap();
+        assert!(!watch.watching);
+        let next = |changes: &mut mpsc::UnboundedReceiver<()>| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                if changes.try_recv().is_ok() {
+                    return true;
+                }
+                if std::time::Instant::now() >= deadline {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let settle_watch = |changes: &mut mpsc::UnboundedReceiver<()>| {
+            std::thread::sleep(USER_FONTCONFIG_QUIET_PERIOD);
+            while changes.try_recv().is_ok() {}
+        };
+
+        let fonts = home.path().join("fontconfig/fonts.conf");
+        std::fs::create_dir(home.path().join("fontconfig")).unwrap();
+        std::fs::write(&fonts, "<fontconfig/>").unwrap();
+        assert!(next(&mut changes), "creating fontconfig/ is a change");
+        settle_watch(&mut changes);
+        watch.arm();
+        assert!(watch.watching);
+
+        std::fs::write(&fonts, "<fontconfig></fontconfig>").unwrap();
+        assert!(next(&mut changes), "rewriting fonts.conf is a change");
+        settle_watch(&mut changes);
+        watch.arm();
+
+        std::fs::read(&fonts).unwrap();
+        std::thread::sleep(USER_FONTCONFIG_QUIET_PERIOD);
+        assert!(changes.try_recv().is_err(), "a read is not");
+    }
 }

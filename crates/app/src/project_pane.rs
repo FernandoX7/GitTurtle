@@ -5,207 +5,97 @@
 
 use crate::native_accessibility::LiveRegion as _;
 use crate::{
-    AppContextMenu, AppMenu, AppPage, GitTurtle, button,
-    commit_drafts::CoalescingSaver,
-    icon, native_accessibility,
-    operations::Busy,
-    preferences::Preferences,
-    project_library::{LibraryRow, MAX_DEPTH, ProjectLibrary},
+    AppContextMenu, AppMenu, AppPage, GitTurtle, button, commit_drafts::CoalescingSaver, icon,
+    native_accessibility, operations::Busy, preferences::Preferences,
+    project_library::ProjectLibrary,
+};
+pub use gitturtle_projects_ui::project_pane::{
+    GroupForm, GroupIntent, HELD_BACK_DESCRIPTION, HELD_BACK_NOTE, HELD_BACK_OFF_NOTE, HUB_ON_NOTE,
+    MenuSnapshot, PaneRow, ProjectPaneHost, RowKey, move_destinations, present_rows,
+    project_tree_label, row_menu, save_failure,
 };
 use gpui_kit::component::{
     Disableable, Icon, WindowExt,
     button::{Button, ButtonVariants},
     dialog::{Cancel, Confirm, DialogFooter},
-    input::{Input, InputEvent, InputState},
-    menu::{PopupMenu, PopupMenuItem},
     tooltip::Tooltip,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
+    path::PathBuf,
+    rc::Rc,
     sync::{Arc, Mutex},
 };
 
-/// What the group dialog will do when the user confirms it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum GroupIntent {
-    /// Create a group at the top level, or inside the given group.
-    Create(Option<u32>),
-    Rename(u32),
-}
+struct AppPaneHost(WeakEntity<GitTurtle>);
 
-/// One visible line of the pane, ready to draw. Rows are rebuilt when the
-/// library or a project name changes, not on every frame.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PaneRow {
-    Group {
-        id: u32,
-        name: String,
-        depth: usize,
-        collapsed: bool,
-        projects: usize,
-    },
-    Project {
-        /// Shared with the row's key and element ID, which each frame
-        /// clones rather than copying the path.
-        path: Arc<Path>,
-        name: String,
-        /// The parent folder, shown only when another project has the same
-        /// display name, so two identically named checkouts stay apart.
-        detail: Option<String>,
-        location: String,
-        depth: usize,
-        parent: Option<u32>,
-    },
-}
-
-impl PaneRow {
-    fn depth(&self) -> usize {
-        match self {
-            Self::Group { depth, .. } | Self::Project { depth, .. } => *depth,
-        }
+impl ProjectPaneHost for AppPaneHost {
+    fn open_group_form(&self, intent: GroupIntent, window: &mut Window, cx: &mut App) {
+        let _ = self
+            .0
+            .update(cx, |this, cx| this.open_group_form(intent, window, cx));
     }
 
-    fn key(&self) -> RowKey {
-        match self {
-            Self::Group { id, .. } => RowKey::Group(*id),
-            Self::Project { path, .. } => RowKey::Project(path.clone()),
-        }
+    fn open_project_from_pane(&self, path: PathBuf, window: &mut Window, cx: &mut App) {
+        let _ = self
+            .0
+            .update(cx, |this, cx| this.open_project_from_pane(path, window, cx));
     }
-}
 
-/// A stable identity for a row: the keyboard cursor follows it across list
-/// changes, and the row menu acts on it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RowKey {
-    Group(u32),
-    /// The project's path, shared with its row ([`PaneRow::Project`]).
-    Project(Arc<Path>),
-}
-
-impl RowKey {
-    /// The row's element ID, from its group or project: the state GPUI keeps
-    /// for the row, its open right-click and actions menus and its tooltip
-    /// among it, stays with that group or project as rows come or go around
-    /// it, and goes with the row when it leaves the list. Keyed by its place,
-    /// a menu open on a project passed to the row that moved into that
-    /// place, as a project added above it or a renamed one sorted elsewhere.
-    /// It allocates nothing: a group's is its number beside a static name, a
-    /// project's its row's shared path.
-    fn element_id(&self) -> ElementId {
-        match self {
-            Self::Group(id) => ElementId::NamedInteger("project-group".into(), u64::from(*id)),
-            Self::Project(path) => ElementId::Path(path.clone()),
-        }
+    fn open_rename_project(&self, path: PathBuf, window: &mut Window, cx: &mut App) {
+        let _ = self
+            .0
+            .update(cx, |this, cx| this.open_rename_project(path, window, cx));
     }
-}
 
-/// One choice in a "Move to" menu.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Destination {
-    pub into: Option<u32>,
-    pub label: String,
-    /// The row already lives here.
-    pub current: bool,
-    /// A group cannot move inside itself, its own groups, or past the depth
-    /// limit; those destinations stay visible but disabled.
-    pub allowed: bool,
-}
-
-/// Groups first, then projects, each sorted by display name within its level.
-/// The saved order still decides which ungrouped project a full list drops.
-pub fn present_rows(library: &ProjectLibrary, name_of: impl Fn(&Path) -> String) -> Vec<PaneRow> {
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    for path in library.projects() {
-        *counts.entry(name_of(path)).or_default() += 1;
-    }
-    library
-        .sorted_rows(&name_of)
-        .into_iter()
-        .map(|row| match row {
-            LibraryRow::Group {
-                id,
-                name,
-                depth,
-                collapsed,
-                projects,
-            } => PaneRow::Group {
-                id,
-                name,
-                depth,
-                collapsed,
-                projects,
-            },
-            LibraryRow::Project {
-                path,
-                depth,
-                parent,
-            } => {
-                let name = name_of(&path);
-                let detail =
-                    (counts.get(&name).copied().unwrap_or(0) > 1).then(|| parent_label(&path));
-                let location = path.display().to_string();
-                PaneRow::Project {
-                    path: path.into(),
-                    name,
-                    detail,
-                    location,
-                    depth,
-                    parent,
-                }
-            }
-        })
-        .collect()
-}
-
-fn parent_label(path: &Path) -> String {
-    let parent = path.parent();
-    parent
-        .and_then(Path::file_name)
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| parent.map(|p| p.display().to_string()).unwrap_or_default())
-}
-
-/// Why a project-list save failed, as the pane and the group dialog show it.
-fn save_failure(error: &anyhow::Error) -> String {
-    format!("Could not save the project list: {error:#}")
-}
-
-/// Every place a row can move to, in the pane's order. The current location
-/// is marked, and impossible destinations are disabled instead of failing
-/// after the click.
-pub fn move_destinations(library: &ProjectLibrary, target: &RowKey) -> Vec<Destination> {
-    let (current, moving_group, height) = match target {
-        RowKey::Group(id) => (
-            library.parent_of_group(*id).flatten(),
-            Some(*id),
-            library.group_height(*id).unwrap_or(1),
-        ),
-        RowKey::Project(path) => (library.parent_of_project(path), None, 0),
-    };
-    let mut destinations = vec![Destination {
-        into: None,
-        label: "Top level".into(),
-        current: current.is_none(),
-        allowed: true,
-    }];
-    for entry in library.sorted_groups() {
-        if moving_group.is_some_and(|id| id == entry.id || library.group_contains(id, entry.id)) {
-            continue;
-        }
-        // A group placed inside `entry` starts one level below it and brings
-        // its own levels along; a project needs no room.
-        let allowed = moving_group.is_none() || entry.depth + 1 + height <= MAX_DEPTH;
-        destinations.push(Destination {
-            into: Some(entry.id),
-            label: library.group_path(entry.id).join(" › "),
-            current: current == Some(entry.id),
-            allowed,
+    fn move_row(&self, key: RowKey, into: Option<u32>, window: &mut Window, cx: &mut App) {
+        let _ = self.0.update(cx, |this, cx| {
+            this.edit_project_library(
+                |library| match &key {
+                    RowKey::Group(id) => library.move_group(*id, into),
+                    RowKey::Project(path) => library.move_project(path, into),
+                },
+                window,
+                cx,
+            )
         });
     }
-    destinations
+
+    fn remove_row(&self, key: RowKey, window: &mut Window, cx: &mut App) {
+        let _ = self.0.update(cx, |this, cx| {
+            this.edit_project_library(
+                |library| {
+                    match &key {
+                        RowKey::Group(id) => {
+                            library.remove_group(*id);
+                        }
+                        RowKey::Project(path) => {
+                            library.forget_project(path);
+                        }
+                    }
+                    Ok(())
+                },
+                window,
+                cx,
+            )
+        });
+    }
+
+    fn submit_group_name(
+        &self,
+        intent: GroupIntent,
+        name: String,
+        form: WeakEntity<GroupForm>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<(), String> {
+        self.0
+            .update(cx, |owner, cx| {
+                owner.submit_group_name(intent, name, form, window, cx)
+            })
+            .unwrap_or_else(|_| Err("The project window is no longer available.".into()))
+    }
 }
 
 /// A recent-project save awaiting its reply. The preference writer adds the
@@ -279,30 +169,6 @@ pub struct State {
     /// with a fresh node.
     held_turns: usize,
 }
-
-/// What the status bar says where Toggle Project List turns the pane on in a
-/// window that cannot draw it beside the page's floor: nothing else on
-/// screen changes, so the bar says why, feedback in place, in words short
-/// enough to stay whole in a 461 px half tile at 18 pt, as the narrow
-/// rail's "… unavailable: widen the window" does. "Project list hidden: the
-/// window is too narrow to show it beside the page" ended in an ellipsis
-/// there.
-pub(super) const HELD_BACK_NOTE: &str = "Project list hidden: widen the window";
-
-/// What the status bar says where Toggle Project List turns the pane on from
-/// the Projects hub, which never draws it, at any window width.
-pub(super) const HUB_ON_NOTE: &str = "Project list on: hidden on this page";
-
-/// What the status bar says where Toggle Project List turns the pane off
-/// while the window holds it back: nothing on screen changes there either.
-pub(super) const HELD_BACK_OFF_NOTE: &str = "Project list off";
-
-/// What Settings' Show the project list switch says in its description's
-/// place while it is on and the window holds the pane back, announced
-/// politely as it is turned on there: the switch's row is where the person
-/// looks, so the status line keeps the page's status.
-pub(super) const HELD_BACK_DESCRIPTION: &str =
-    "Hidden: widen the window to show the list beside the page";
 
 /// A held-back note while it is fresh: for [`crate::copy_feedback::RESTORE_AFTER`],
 /// as a write's outcome is, or until the window draws the pane, the setting
@@ -386,7 +252,10 @@ impl GitTurtle {
 
     /// Number a recent-project save among the project-list saves, noting
     /// whether the pane already lists the project it adds.
-    pub(super) fn begin_recent_project_save(&mut self, path: &Path) -> RecentProjectSave {
+    pub(super) fn begin_recent_project_save(
+        &mut self,
+        path: &std::path::Path,
+    ) -> RecentProjectSave {
         self.project_pane.latest_save += 1;
         RecentProjectSave {
             save: self.project_pane.latest_save,
@@ -1055,7 +924,7 @@ impl GitTurtle {
             crate::appearance::ui_size(30.),
             indent,
         );
-        let owner = cx.entity().downgrade();
+        let owner: Rc<dyn ProjectPaneHost> = Rc::new(AppPaneHost(cx.entity().downgrade()));
         // The cursor row still holds the group or project, wherever rows
         // that came or went above it moved that row (`rebuild_project_rows`).
         let held = key.clone();
@@ -1119,7 +988,7 @@ impl GitTurtle {
                 parent.and_then(|id| self.project_library.group(id).map(|g| g.name.clone())),
             ),
         };
-        let owner = cx.entity().downgrade();
+        let owner: Rc<dyn ProjectPaneHost> = Rc::new(AppPaneHost(cx.entity().downgrade()));
         let form = cx.new(|cx| GroupForm::new(owner, intent, current, parent, window, cx));
         let focus_form = form.downgrade();
         self.project_pane.group_form = Some(form.clone());
@@ -1649,7 +1518,8 @@ impl GitTurtle {
                 let owner = owner.clone();
                 move |menu, _, cx| {
                     let snapshot = owner.upgrade().map(|app| app.read(cx).menu_snapshot(&key));
-                    row_menu(menu, &owner, &key, snapshot)
+                    let host: Rc<dyn ProjectPaneHost> = Rc::new(AppPaneHost(owner.clone()));
+                    row_menu(menu, &host, &key, snapshot)
                 }
             })
             // A write's start or end builds the open menu again.
@@ -1693,7 +1563,8 @@ impl GitTurtle {
             // and keep the menu shut.
             .app_menu(move |menu, _, cx| {
                 let snapshot = owner.upgrade().map(|app| app.read(cx).menu_snapshot(&key));
-                let mut menu = row_menu(menu, &owner, &key, snapshot);
+                let host: Rc<dyn ProjectPaneHost> = Rc::new(AppPaneHost(owner.clone()));
+                let mut menu = row_menu(menu, &host, &key, snapshot);
                 // This Button is no Tab stop and takes no focus: a dialog
                 // from its menu returns to the tree, as a keyboard's row
                 // menu's does.
@@ -1723,17 +1594,6 @@ impl GitTurtle {
     }
 }
 
-/// What a row menu shows, captured when the menu opens or is built again.
-/// Pointer menus read it from the entity at that moment; the keyboard menu
-/// captures it before building, because the entity is being updated then.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MenuSnapshot {
-    pub name: String,
-    /// Why a running write refuses Open project, which it then states.
-    pub busy: Option<native_accessibility::MenuWait>,
-    pub destinations: Vec<Destination>,
-}
-
 impl GitTurtle {
     fn menu_snapshot(&self, key: &RowKey) -> MenuSnapshot {
         let name = match key {
@@ -1752,287 +1612,6 @@ impl GitTurtle {
             destinations: move_destinations(&self.project_library, key),
         }
     }
-}
-
-/// One menu for the hover button, the right-click and Shift-F10. Nothing is
-/// rebuilt while rows render; the snapshot arrives when the menu opens, and
-/// again as a write starts or ends, which builds each of them again
-/// (`native_accessibility::MenuInputs`).
-fn row_menu(
-    menu: PopupMenu,
-    owner: &WeakEntity<GitTurtle>,
-    key: &RowKey,
-    snapshot: Option<MenuSnapshot>,
-) -> PopupMenu {
-    let Some(snapshot) = snapshot else {
-        return menu.item(PopupMenuItem::new("Unavailable").disabled(true));
-    };
-    let MenuSnapshot {
-        name,
-        busy,
-        destinations,
-    } = snapshot;
-    let mut menu = match key {
-        RowKey::Group(id) => {
-            let id = *id;
-            let rename = owner.clone();
-            let nest = owner.clone();
-            menu.label(name)
-                .item(
-                    PopupMenuItem::new("Rename group…").on_click(move |_, window, cx| {
-                        let _ = rename.update(cx, |this, cx| {
-                            this.open_group_form(GroupIntent::Rename(id), window, cx)
-                        });
-                    }),
-                )
-                .item(
-                    PopupMenuItem::new("New group inside…").on_click(move |_, window, cx| {
-                        let _ = nest.update(cx, |this, cx| {
-                            this.open_group_form(GroupIntent::Create(Some(id)), window, cx)
-                        });
-                    }),
-                )
-        }
-        RowKey::Project(path) => {
-            let open = owner.clone();
-            let open_path = path.clone();
-            let rename = owner.clone();
-            let rename_path = path.clone();
-            menu.label(name)
-                .item(
-                    native_accessibility::waiting_item("Open project", false, busy).on_click(
-                        move |_, window, cx| {
-                            let target = open_path.to_path_buf();
-                            let _ = open.update(cx, |this, cx| {
-                                this.open_project_from_pane(target, window, cx)
-                            });
-                        },
-                    ),
-                )
-                .item(
-                    PopupMenuItem::new("Rename project…").on_click(move |_, window, cx| {
-                        let target = rename_path.to_path_buf();
-                        let _ = rename
-                            .update(cx, |this, cx| this.open_rename_project(target, window, cx));
-                    }),
-                )
-        }
-    };
-    menu = menu.separator().label("Move to");
-    for destination in destinations {
-        let owner = owner.clone();
-        let key = key.clone();
-        let into = destination.into;
-        menu = menu.item(
-            PopupMenuItem::new(destination.label)
-                .checked(destination.current)
-                .disabled(!destination.allowed || destination.current)
-                .on_click(move |_, window, cx| {
-                    let key = key.clone();
-                    let _ = owner.update(cx, |this, cx| {
-                        this.edit_project_library(
-                            |library| match &key {
-                                RowKey::Group(id) => library.move_group(*id, into),
-                                RowKey::Project(path) => library.move_project(path, into),
-                            },
-                            window,
-                            cx,
-                        )
-                    });
-                }),
-        );
-    }
-    let remove = owner.clone();
-    let key = key.clone();
-    menu.separator().item(
-        PopupMenuItem::new(match &key {
-            RowKey::Group(_) => "Remove group, keep its projects",
-            RowKey::Project(_) => "Remove from the project list",
-        })
-        .on_click(move |_, window, cx| {
-            let key = key.clone();
-            let _ = remove.update(cx, |this, cx| {
-                this.edit_project_library(
-                    |library| {
-                        match &key {
-                            RowKey::Group(id) => {
-                                library.remove_group(*id);
-                            }
-                            RowKey::Project(path) => {
-                                library.forget_project(path);
-                            }
-                        }
-                        Ok(())
-                    },
-                    window,
-                    cx,
-                )
-            });
-        }),
-    )
-}
-
-/// Naming a group changes application data only, so this form validates text
-/// and keeps what the user typed when a save fails.
-pub struct GroupForm {
-    owner: WeakEntity<GitTurtle>,
-    intent: GroupIntent,
-    parent: Option<String>,
-    pub input: Entity<InputState>,
-    error: Option<String>,
-    /// How many refusals the form has given, each on a fresh error node that
-    /// assistive technology announces, as Rename project's are: the line
-    /// kept one node, so a name refused again was heard as nothing.
-    errors_shown: usize,
-    pub pending: bool,
-    pub visible: bool,
-    _subscription: Subscription,
-}
-
-impl GroupForm {
-    fn new(
-        owner: WeakEntity<GitTurtle>,
-        intent: GroupIntent,
-        current: Option<String>,
-        parent: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let input = cx.new(|cx| {
-            let state = InputState::new(window, cx).placeholder("Work");
-            match &current {
-                Some(name) => state.default_value(name.clone()),
-                None => state,
-            }
-        });
-        // Return submits through the dialog's default action alone, which
-        // runs once per press, as the key goes down, never on a held key's
-        // repeats, under X11 too, and never for a modified Enter. The field's
-        // own `PressEnter`, which the field sends for every Enter key-down,
-        // submitted the form as well, so after a refused save each repeat
-        // began another write, and an empty name's refusal was given twice
-        // per press, as Rename project's was.
-        let subscription = cx.subscribe_in(&input, window, |this, _, event, _, cx| {
-            if let InputEvent::Change = event {
-                this.error = None;
-                cx.notify();
-            }
-        });
-        Self {
-            owner,
-            intent,
-            parent,
-            input,
-            error: None,
-            errors_shown: 0,
-            pending: false,
-            visible: true,
-            _subscription: subscription,
-        }
-    }
-
-    /// Shows `error` on a fresh node, announced at once, however often the
-    /// same reason is given.
-    fn refuse(&mut self, error: String) {
-        self.errors_shown = self.errors_shown.wrapping_add(1);
-        self.error = Some(error);
-    }
-
-    /// Keep the reviewed target and text until persistence reports success.
-    pub fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending || !self.visible {
-            return;
-        }
-        let name = self.input.read(cx).value().trim().to_owned();
-        if name.is_empty() {
-            self.refuse("Enter a name for this group.".into());
-            cx.notify();
-            return;
-        }
-        self.pending = true;
-        self.error = None;
-        let intent = self.intent;
-        let form = cx.entity().downgrade();
-        // The owner answers a refusal here rather than updating this form,
-        // which is being updated while it asks.
-        let refusal = match self.owner.update(cx, |owner, cx| {
-            owner.submit_group_name(intent, name, form, window, cx)
-        }) {
-            Ok(Ok(())) => None,
-            Ok(Err(refusal)) => Some(refusal),
-            Err(_) => Some("The project window is no longer available.".into()),
-        };
-        if let Some(refusal) = refusal {
-            self.pending = false;
-            self.refuse(refusal);
-        }
-        cx.notify();
-    }
-}
-
-impl Render for GroupForm {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = crate::appearance::palette(cx);
-        let description = match (self.intent, &self.parent) {
-            (GroupIntent::Rename(_), _) => {
-                "Groups only organize this list. Nothing on disk changes.".to_owned()
-            }
-            (GroupIntent::Create(None), _) => {
-                "A group at the top level of your project list. Nothing on disk changes.".to_owned()
-            }
-            (GroupIntent::Create(Some(_)), Some(parent)) => {
-                format!("A group inside {parent}. Nothing on disk changes.")
-            }
-            (GroupIntent::Create(Some(_)), None) => {
-                "A group inside the group you chose. Nothing on disk changes.".to_owned()
-            }
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .id("project-group-description")
-                    .text_size(crate::appearance::ui_text(12.))
-                    .line_height(relative(1.5))
-                    .text_color(rgb(colors.muted))
-                    .child(description),
-            )
-            .child(
-                div()
-                    .id("project-group-label")
-                    .text_size(crate::appearance::ui_text(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child("Group name"),
-            )
-            .child(
-                Input::new(&self.input)
-                    .aria_label("Group name")
-                    .disabled(self.pending),
-            )
-            .children(self.error.as_ref().map(|error| {
-                div()
-                    // A fresh node for each refusal, heard again however
-                    // often the same one is given.
-                    .id(("project-group-error", self.errors_shown))
-                    .alert(error.clone())
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(rgb(colors.removed))
-                    .p_2()
-                    .text_size(crate::appearance::ui_text(12.))
-                    .text_color(rgb(colors.removed))
-                    .child(error.clone())
-            }))
-    }
-}
-
-fn project_tree_label() -> String {
-    let enter = crate::shortcuts::ENTER;
-    format!(
-        "Projects. Arrow keys browse; Left and Right collapse or expand a group; {enter} opens a project; Shift F10 opens project or group actions"
-    )
 }
 
 #[cfg(test)]
@@ -2191,18 +1770,5 @@ mod recent_save_tests {
         cx: &mut TestAppContext,
     ) {
         a_removal_since_the_refusal_stands(true, cx).await;
-    }
-
-    #[test]
-    fn project_tree_label_uses_platform_enter_key_name() {
-        let enter = crate::shortcuts::ENTER;
-        let label = super::project_tree_label();
-        assert!(
-            label.contains(&format!("{enter} opens a project;")),
-            "{label}"
-        );
-        if cfg!(target_os = "macos") {
-            assert!(!label.contains("Enter"), "{label}");
-        }
     }
 }

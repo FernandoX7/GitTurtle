@@ -1696,7 +1696,7 @@ async fn history_metrics_read_the_line_key_once_a_frame(cx: &mut TestAppContext)
             let _ = LineKey::current(window);
             let read = crate::test_support::allocations() - before;
             assert!(read > 0, "a read outside the root render allocates");
-            line_key_reads::watch("views.rs");
+            line_key_reads::watch("views/history.rs");
             let before = crate::test_support::allocations();
             let metrics = HistoryMetrics::current(window, references);
             let made = crate::test_support::allocations() - before;

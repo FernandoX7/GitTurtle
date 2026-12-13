@@ -292,29 +292,6 @@ async fn a_long_profile_menu_keeps_its_rows_and_scrolls(cx: &mut TestAppContext)
     cx.update(|window, cx| appearance::apply_text_sizes(13, 12, window, cx));
 }
 
-/// The identity line leaves out what Git has not set rather than drawing
-/// empty brackets.
-#[test]
-fn the_current_identity_leaves_out_what_is_not_set() {
-    let identity = |name: &str, email: &str| {
-        current_identity(&GitProfile {
-            name: name.into(),
-            email: email.into(),
-            ..Default::default()
-        })
-    };
-    assert_eq!(
-        identity("GitTurtle QA", "qa@example.invalid"),
-        "Current: GitTurtle QA <qa@example.invalid>"
-    );
-    assert_eq!(identity("GitTurtle QA", ""), "Current: GitTurtle QA");
-    assert_eq!(
-        identity(" ", "qa@example.invalid"),
-        "Current: <qa@example.invalid>"
-    );
-    assert_eq!(identity("", ""), "Current: no Git identity");
-}
-
 /// A profile save that fails while its form shows is said once: by the
 /// form's own line, through the window's alert, and not by the window's
 /// error as well. Both said it, the form's line even while it was hidden.

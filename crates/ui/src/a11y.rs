@@ -724,3 +724,609 @@ pub fn sync_preferences(cx: &mut App) -> bool {
     }
     contrast.is_some_and(|on| appearance::set_more_contrast(on, cx))
 }
+
+/// The most an accessible name or value carries of a long text, 16 KiB.
+pub const ACCESSIBLE_TEXT_BYTES: usize = 16 * 1024;
+
+/// `text` as an accessible name or value carries it: whole up to 16 KiB,
+/// otherwise cut between grapheme clusters to end in an ellipsis within
+/// that bound. Text it borrows is copied only as far as it keeps it, once, into
+/// the shared string itself; made an owned string first, every frame that
+/// drew a borrowed status line copied it twice. A failure's report, which
+/// Git's output can make megabytes long, or a model's details would
+/// otherwise reach assistive technology whole in every frame that draws
+/// them.
+pub fn bounded_accessible_text<'a>(text: impl Into<std::borrow::Cow<'a, str>>) -> SharedString {
+    let text = text.into();
+    if text.len() <= ACCESSIBLE_TEXT_BYTES {
+        return SharedString::from(text);
+    }
+    let end =
+        gitturtle_theme::text_cut::floor_cluster(&text, ACCESSIBLE_TEXT_BYTES - '…'.len_utf8());
+    format!("{}…", &text[..end]).into()
+}
+
+/// Whether `bounded` is `text` as [`bounded_accessible_text`] carries it,
+/// decided without building it, so a frame that draws a text it drew
+/// before keeps what it built then.
+pub fn carries_accessible_text(bounded: &str, text: &str) -> bool {
+    if text.len() <= ACCESSIBLE_TEXT_BYTES {
+        return bounded == text;
+    }
+    let end =
+        gitturtle_theme::text_cut::floor_cluster(text, ACCESSIBLE_TEXT_BYTES - '…'.len_utf8());
+    bounded.len() == end + '…'.len_utf8()
+        && bounded.starts_with(&text[..end])
+        && bounded.ends_with('…')
+}
+
+/// `element`, a container that scrolls or clips what it holds, as the
+/// accessibility node AccessKit expects of one: it clips its children, and its
+/// bounds are the part of it that its ancestors leave visible, or, where they
+/// leave none of it, one pixel beyond a corner of it, outside its extent
+/// along both axes and outside what they leave, so its children lie outside
+/// it too, wherever it scrolls them (`drawn_part`).
+pub fn clips_children<E: IntoElement>(element: E) -> ClipsChildren<E::Element> {
+    ClipsChildren {
+        inner: element.into_element(),
+        visible: None,
+    }
+}
+
+/// The element [`clips_children`] returns.
+pub struct ClipsChildren<E> {
+    inner: E,
+    /// The part of the element that its ancestors leave visible, in the
+    /// physical window pixels of AccessKit's bounds, measured as it
+    /// prepaints. GPUI writes the node before it prepaints the element, so
+    /// the node takes these bounds afterwards (`a11y_synthetic_children`).
+    visible: Option<gpui::accesskit::Rect>,
+}
+
+impl<E: Element> IntoElement for ClipsChildren<E> {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl<E: InteractiveElement> InteractiveElement for ClipsChildren<E> {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.inner.interactivity()
+    }
+}
+
+impl<E: StatefulInteractiveElement> StatefulInteractiveElement for ClipsChildren<E> {}
+
+impl<E: ParentElement> ParentElement for ClipsChildren<E> {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.inner.extend(elements);
+    }
+}
+
+impl<E: Styled> Styled for ClipsChildren<E> {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.inner.style()
+    }
+}
+
+impl<E: Element> Element for ClipsChildren<E> {
+    type RequestLayoutState = E::RequestLayoutState;
+    type PrepaintState = E::PrepaintState;
+
+    fn id(&self) -> Option<ElementId> {
+        self.inner.id()
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        self.inner.source_location()
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        self.inner.request_layout(id, inspector, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let visible = drawn_part(bounds, window, Undrawn::Edge(Clipping::innermost()));
+        self.visible = Some(visible);
+        #[cfg(any(test, feature = "test-support"))]
+        let written = written::open(self, Some(visible), physical(bounds, window.scale_factor()));
+        // GPUI writes a node only for an element with an ID.
+        let _clipping = self.inner.id().map(|_| Clipping::open(visible));
+        let state = self
+            .inner
+            .prepaint(id, inspector, bounds, layout, window, cx);
+        #[cfg(any(test, feature = "test-support"))]
+        written::close(written);
+        state
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.inner
+            .paint(id, inspector, bounds, layout, prepaint, window, cx);
+    }
+
+    fn a11y_role(&self) -> Option<Role> {
+        Some(self.inner.a11y_role().unwrap_or(Role::ScrollView))
+    }
+
+    fn write_a11y_info(&self, node: &mut gpui::accesskit::Node) {
+        self.inner.write_a11y_info(node);
+        node.set_clips_children();
+    }
+
+    fn a11y_synthetic_children(
+        &mut self,
+        prepaint: &mut Self::PrepaintState,
+        builder: &mut A11ySubtreeBuilder,
+    ) {
+        if let Some(visible) = self.visible {
+            builder.parent_node().set_bounds(visible);
+        }
+        self.inner.a11y_synthetic_children(prepaint, builder);
+    }
+}
+
+/// `page`, everything an open modal dialog covers, as a node that leaves the
+/// accessibility tree while `covered`.
+pub fn beneath_modal<E: IntoElement>(
+    page: E,
+    covered: bool,
+) -> HiddenFromAssistiveTechnology<E::Element> {
+    hidden_from_assistive_technology(page, covered)
+}
+
+/// `element` as a node that leaves the accessibility tree, with all it
+/// holds, while `hidden`: every AccessKit adapter leaves out a hidden node.
+pub fn hidden_from_assistive_technology<E: IntoElement>(
+    element: E,
+    hidden: bool,
+) -> HiddenFromAssistiveTechnology<E::Element> {
+    HiddenFromAssistiveTechnology {
+        inner: element.into_element(),
+        hidden,
+    }
+}
+
+/// The element [`hidden_from_assistive_technology`] returns.
+pub struct HiddenFromAssistiveTechnology<E> {
+    inner: E,
+    /// Whether the node leaves the accessibility tree.
+    hidden: bool,
+}
+
+impl<E: Element> IntoElement for HiddenFromAssistiveTechnology<E> {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl<E: Element> Element for HiddenFromAssistiveTechnology<E> {
+    type RequestLayoutState = E::RequestLayoutState;
+    type PrepaintState = E::PrepaintState;
+
+    fn id(&self) -> Option<ElementId> {
+        self.inner.id()
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        self.inner.source_location()
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        self.inner.request_layout(id, inspector, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        #[cfg(any(test, feature = "test-support"))]
+        let written = written::open(self, None, physical(bounds, window.scale_factor()));
+        let state = self
+            .inner
+            .prepaint(id, inspector, bounds, layout, window, cx);
+        #[cfg(any(test, feature = "test-support"))]
+        written::close(written);
+        state
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.inner
+            .paint(id, inspector, bounds, layout, prepaint, window, cx);
+    }
+
+    fn a11y_role(&self) -> Option<Role> {
+        Some(self.inner.a11y_role().unwrap_or(Role::GenericContainer))
+    }
+
+    fn write_a11y_info(&self, node: &mut gpui::accesskit::Node) {
+        self.inner.write_a11y_info(node);
+        if self.hidden {
+            node.set_hidden();
+        }
+    }
+
+    fn a11y_synthetic_children(
+        &mut self,
+        prepaint: &mut Self::PrepaintState,
+        builder: &mut A11ySubtreeBuilder,
+    ) {
+        self.inner.a11y_synthetic_children(prepaint, builder);
+    }
+}
+
+/// A kit Button whose node, as the window draws it, is recorded for tests
+/// as [`recorded`] records an element's ([`written`]).
+pub trait DrawnButton: Sized {
+    /// The Button, recorded in tests as it is drawn.
+    #[cfg(any(test, feature = "test-support"))]
+    fn node_recorded(self) -> RecordedButton;
+    /// The Button as it is.
+    #[cfg(not(any(test, feature = "test-support")))]
+    fn node_recorded(self) -> Self;
+}
+
+impl DrawnButton for gpui_kit::component::button::Button {
+    #[cfg(any(test, feature = "test-support"))]
+    fn node_recorded(self) -> RecordedButton {
+        RecordedButton(self)
+    }
+
+    #[cfg(not(any(test, feature = "test-support")))]
+    fn node_recorded(self) -> Self {
+        self
+    }
+}
+
+/// Test-only: a Button drawn as its base Button's element, recorded
+/// ([`DrawnButton::node_recorded`]).
+#[cfg(any(test, feature = "test-support"))]
+#[derive(IntoElement)]
+pub struct RecordedButton(gpui_kit::component::button::Button);
+
+#[cfg(any(test, feature = "test-support"))]
+impl RenderOnce for RecordedButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        recorded(RenderOnce::render(self.0.base(window, cx), window, cx))
+    }
+}
+
+/// `element`, which draws text or stands for it, as static text that an
+/// assistive technology reads as `text`: a label whose text is its value, or,
+/// where the caller gives it a role of its own (a heading, a status, an
+/// alert), that node named by `text` as its label property.
+pub fn static_text<E: IntoElement>(
+    element: E,
+    text: impl Into<SharedString>,
+) -> StaticText<E::Element> {
+    StaticText {
+        inner: element.into_element(),
+        text: text.into(),
+        visible: None,
+    }
+}
+
+/// The element [`static_text`] returns.
+pub struct StaticText<E> {
+    inner: E,
+    text: SharedString,
+    /// The part of the text its ancestors leave visible, in the physical
+    /// window pixels of AccessKit's bounds, measured as it prepaints, as
+    /// [`ClipsChildren`] measures it.
+    visible: Option<gpui::accesskit::Rect>,
+}
+
+impl<E: Element> IntoElement for StaticText<E> {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl<E: Element> Element for StaticText<E> {
+    type RequestLayoutState = E::RequestLayoutState;
+    type PrepaintState = E::PrepaintState;
+
+    fn id(&self) -> Option<ElementId> {
+        self.inner.id()
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        self.inner.source_location()
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        self.inner.request_layout(id, inspector, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let visible = drawn_part(bounds, window, Undrawn::Layout);
+        self.visible = Some(visible);
+        #[cfg(any(test, feature = "test-support"))]
+        let written = written::open(self, Some(visible), physical(bounds, window.scale_factor()));
+        let state = self
+            .inner
+            .prepaint(id, inspector, bounds, layout, window, cx);
+        #[cfg(any(test, feature = "test-support"))]
+        written::close(written);
+        state
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.inner
+            .paint(id, inspector, bounds, layout, prepaint, window, cx);
+    }
+
+    /// A label, unless the caller gave the text a role of its own, as a
+    /// heading, a status or an alert takes.
+    fn a11y_role(&self) -> Option<Role> {
+        Some(self.inner.a11y_role().unwrap_or(Role::Label))
+    }
+
+    /// The text as a label's value, or as the name of the role the caller
+    /// gave it, which adapters read from the label property.
+    fn write_a11y_info(&self, node: &mut gpui::accesskit::Node) {
+        self.inner.write_a11y_info(node);
+        if node.role() == Role::Label {
+            node.set_value(self.text.to_string());
+        } else if node.label().is_none() {
+            node.set_label(self.text.to_string());
+        }
+    }
+
+    /// The node takes the drawn part of the text as its bounds here: GPUI
+    /// writes it before it prepaints the element.
+    fn a11y_synthetic_children(
+        &mut self,
+        prepaint: &mut Self::PrepaintState,
+        builder: &mut A11ySubtreeBuilder,
+    ) {
+        if let Some(visible) = self.visible {
+            builder.parent_node().set_bounds(visible);
+        }
+        self.inner.a11y_synthetic_children(prepaint, builder);
+    }
+}
+
+impl<E: Styled> Styled for StaticText<E> {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.inner.style()
+    }
+}
+
+impl<E: ParentElement> ParentElement for StaticText<E> {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.inner.extend(elements);
+    }
+}
+
+impl<E: InteractiveElement> InteractiveElement for StaticText<E> {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.inner.interactivity()
+    }
+}
+
+impl<E: StatefulInteractiveElement> StatefulInteractiveElement for StaticText<E> {}
+
+/// `text` drawn in a `div` with ID `id`, which is also its debug selector,
+/// as static text read by `text`.
+pub fn text(id: impl Into<ElementId>, text: impl Into<SharedString>) -> StaticText<Stateful<Div>> {
+    let (id, raw) = (id.into(), text.into());
+    let text: SharedString = match gitturtle_core::strip_bidi_controls(&raw) {
+        std::borrow::Cow::Borrowed(_) => raw,
+        std::borrow::Cow::Owned(cleaned) => cleaned.into(),
+    };
+    let selector = id.clone();
+    static_text(
+        div()
+            .id(id)
+            .debug_selector(move || selector.to_string())
+            .child(text.clone()),
+        text,
+    )
+}
+
+/// A dialog's styled title drawing `text`: a label read by its value, as
+/// static text is, from which the toolkit's dialog also takes its name.
+pub fn dialog_title(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
+    let (id, raw) = (id.into(), text.into());
+    let text: SharedString = match gitturtle_core::strip_bidi_controls(&raw) {
+        std::borrow::Cow::Borrowed(_) => raw,
+        std::borrow::Cow::Owned(cleaned) => cleaned.into(),
+    };
+    let selector = id.clone();
+    let title = div()
+        .id(id)
+        .debug_selector(move || selector.to_string())
+        .role(Role::Label)
+        .aria_value(text.clone())
+        .child(text);
+    #[cfg(any(test, feature = "test-support"))]
+    written::built(&title);
+    title
+}
+
+/// What [`drawn_part`] reports for an element its ancestors leave none of
+/// visible.
+#[derive(Clone, Copy)]
+pub enum Undrawn {
+    /// Text: its whole layout, where it lies.
+    Layout,
+    /// A clipping container: a pixel beyond one of its corners, outside its
+    /// layout along both axes and outside what is drawn, which leaves its
+    /// children outside it ([`aside`]), and, wherever a corner allows,
+    /// outside the bounds its nearest clipping ancestor reported, if any.
+    Edge(Option<gpui::accesskit::Rect>),
+}
+
+thread_local! {
+    /// The bounds each [`ClipsChildren`] that writes a node reported as it
+    /// prepaints what it holds, innermost last.
+    static CLIPS: std::cell::RefCell<Vec<gpui::accesskit::Rect>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A [`ClipsChildren`]'s entry on [`CLIPS`], removed when it has prepainted
+/// what it holds.
+struct Clipping;
+
+impl Clipping {
+    fn open(bounds: gpui::accesskit::Rect) -> Self {
+        CLIPS.with(|clips| clips.borrow_mut().push(bounds));
+        Self
+    }
+
+    /// The bounds the innermost open [`ClipsChildren`] reported.
+    fn innermost() -> Option<gpui::accesskit::Rect> {
+        CLIPS.with(|clips| clips.borrow().last().copied())
+    }
+}
+
+impl Drop for Clipping {
+    fn drop(&mut self) {
+        CLIPS.with(|clips| clips.borrow_mut().pop());
+    }
+}
+
+/// The part of `bounds`, an element's layout as it prepaints, that its
+/// ancestors leave visible, in the physical window pixels of AccessKit's
+/// bounds.
+fn drawn_part(bounds: Bounds<Pixels>, window: &Window, undrawn: Undrawn) -> gpui::accesskit::Rect {
+    let scale = window.scale_factor();
+    drawn_rect(
+        physical(bounds, scale),
+        physical(window.content_mask().bounds, scale),
+        f64::from(scale),
+        undrawn,
+    )
+}
+
+/// [`drawn_part`] of `laid_out` in `mask`, in physical pixels `pixel` wide.
+pub fn drawn_rect(
+    laid_out: gpui::accesskit::Rect,
+    mask: gpui::accesskit::Rect,
+    pixel: f64,
+    undrawn: Undrawn,
+) -> gpui::accesskit::Rect {
+    let x = drawn_span(laid_out.x0, laid_out.x1, mask.x0, mask.x1, pixel);
+    let y = drawn_span(laid_out.y0, laid_out.y1, mask.y0, mask.y1, pixel);
+    match (x, y, undrawn) {
+        (Some((x0, x1)), Some((y0, y1)), _) => gpui::accesskit::Rect { x0, y0, x1, y1 },
+        (_, _, Undrawn::Layout) => laid_out,
+        (_, _, Undrawn::Edge(clip)) => aside(laid_out, mask, pixel, clip),
+    }
+}
+
+/// The part of `start..end` that `from..to` shows along one axis.
+fn drawn_span(start: f64, end: f64, from: f64, to: f64, pixel: f64) -> Option<(f64, f64)> {
+    let (low, high) = (start.max(from), end.min(to));
+    if high <= low {
+        None
+    } else if high - low >= pixel {
+        Some((low, high))
+    } else if end > to {
+        Some((to - pixel, to))
+    } else if start < from {
+        Some((from, from + pixel))
+    } else {
+        Some((low, high))
+    }
+}
+
+/// Where a clipping container the mask shows none of reports itself, in
+/// physical pixels `pixel` wide.
+fn aside(
+    laid_out: gpui::accesskit::Rect,
+    mask: gpui::accesskit::Rect,
+    pixel: f64,
+    clip: Option<gpui::accesskit::Rect>,
+) -> gpui::accesskit::Rect {
+    use gpui::accesskit::Rect;
+    let (left, right) = (
+        (laid_out.x0 - pixel, laid_out.x0),
+        (laid_out.x1, laid_out.x1 + pixel),
+    );
+    let (top, bottom) = (
+        (laid_out.y0 - pixel, laid_out.y0),
+        (laid_out.y1, laid_out.y1 + pixel),
+    );
+    let corners = [(left, top), (left, bottom), (right, top), (right, bottom)];
+    let corner = |((x0, x1), (y0, y1)): ((f64, f64), (f64, f64))| Rect { x0, y0, x1, y1 };
+    let clear = |beyond: &Rect| {
+        beyond.intersect(mask).is_empty()
+            && clip.is_none_or(|clip| beyond.intersect(clip).is_empty())
+    };
+    corners
+        .into_iter()
+        .map(corner)
+        .find(clear)
+        .unwrap_or_else(|| corner(corners[0]))
+}

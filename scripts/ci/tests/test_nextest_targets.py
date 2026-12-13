@@ -170,7 +170,7 @@ class TargetSelectionTests(unittest.TestCase):
         metadata = nextest_targets.load_metadata(cwd=ROOT)
 
         macos_plan = nextest_targets.select_targets(metadata, target_os="macos")
-        self.assertEqual(len(macos_plan.libs), 10)
+        self.assertEqual(len(macos_plan.libs), 18)
         self.assertEqual([(b.package, b.name) for b in macos_plan.bins], [("gitturtle", "gitturtle")])
         self.assertEqual(
             [item.name for item in macos_plan.skipped_tests],

@@ -2272,12 +2272,20 @@ dependencies = [
  "gitturtle-diff-model",
  "gitturtle-diff-ui",
  "gitturtle-github",
+ "gitturtle-github-ui",
  "gitturtle-helper",
+ "gitturtle-history-ui",
  "gitturtle-prefs",
  "gitturtle-preview",
+ "gitturtle-preview-ui",
+ "gitturtle-projects-ui",
+ "gitturtle-recovery-ui",
+ "gitturtle-settings-ui",
  "gitturtle-theme",
  "gitturtle-ui",
  "gitturtle-updater",
+ "gitturtle-updater-ui",
+ "gitturtle-worker",
  "gpui-kit",
  "gpui-pre-linux",
  "gpui-pre-macos",
@@ -2328,9 +2336,11 @@ dependencies = [
  "gitturtle-core",
  "gitturtle-diff-model",
  "gitturtle-prefs",
+ "gitturtle-theme",
  "gitturtle-ui",
  "gpui-kit",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -2353,6 +2363,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "gitturtle-github-ui"
+version = "0.1.5"
+dependencies = [
+ "accesskit_consumer",
+ "anyhow",
+ "ashpd",
+ "futures",
+ "gitturtle-core",
+ "gitturtle-diff-ui",
+ "gitturtle-github",
+ "gitturtle-prefs",
+ "gitturtle-theme",
+ "gitturtle-ui",
+ "gpui-kit",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "gitturtle-helper"
 version = "0.1.5"
 dependencies = [
@@ -2360,6 +2391,27 @@ dependencies = [
  "gitturtle-preview",
  "libc",
  "rustix",
+]
+
+[[package]]
+name = "gitturtle-history-ui"
+version = "0.1.5"
+dependencies = [
+ "accesskit_consumer",
+ "anyhow",
+ "futures",
+ "gitturtle-core",
+ "gitturtle-diff-model",
+ "gitturtle-diff-ui",
+ "gitturtle-prefs",
+ "gitturtle-preview",
+ "gitturtle-preview-ui",
+ "gitturtle-theme",
+ "gitturtle-ui",
+ "gpui-kit",
+ "image",
+ "tempfile",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -2407,6 +2459,86 @@ dependencies = [
 ]
 
 [[package]]
+name = "gitturtle-preview-ui"
+version = "0.1.5"
+dependencies = [
+ "accesskit_consumer",
+ "anyhow",
+ "ashpd",
+ "block2 0.6.2",
+ "futures",
+ "gitturtle-core",
+ "gitturtle-diff-ui",
+ "gitturtle-helper",
+ "gitturtle-prefs",
+ "gitturtle-preview",
+ "gitturtle-theme",
+ "gitturtle-ui",
+ "gpui-kit",
+ "image",
+ "markdown",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "gitturtle-projects-ui"
+version = "0.1.5"
+dependencies = [
+ "accesskit_consumer",
+ "anyhow",
+ "futures",
+ "gitturtle-core",
+ "gitturtle-prefs",
+ "gitturtle-theme",
+ "gitturtle-ui",
+ "gpui-kit",
+ "tempfile",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "gitturtle-recovery-ui"
+version = "0.1.5"
+dependencies = [
+ "accesskit_consumer",
+ "anyhow",
+ "futures",
+ "gitturtle-core",
+ "gitturtle-diff-model",
+ "gitturtle-diff-ui",
+ "gitturtle-prefs",
+ "gitturtle-preview",
+ "gitturtle-preview-ui",
+ "gitturtle-theme",
+ "gitturtle-ui",
+ "gpui-kit",
+ "tempfile",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "gitturtle-settings-ui"
+version = "0.1.5"
+dependencies = [
+ "accesskit_consumer",
+ "anyhow",
+ "gitturtle-core",
+ "gitturtle-prefs",
+ "gitturtle-theme",
+ "gitturtle-ui",
+ "gpui-kit",
+ "tempfile",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "gitturtle-theme"
 version = "0.1.5"
 dependencies = [
@@ -2419,6 +2551,7 @@ dependencies = [
 name = "gitturtle-ui"
 version = "0.1.5"
 dependencies = [
+ "anyhow",
  "ashpd",
  "futures",
  "gitturtle-core",
@@ -2451,6 +2584,51 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "tempfile",
+]
+
+[[package]]
+name = "gitturtle-updater-ui"
+version = "0.1.5"
+dependencies = [
+ "accesskit_consumer",
+ "anyhow",
+ "block2 0.6.2",
+ "futures",
+ "gitturtle-prefs",
+ "gitturtle-theme",
+ "gitturtle-ui",
+ "gitturtle-updater",
+ "gpui-kit",
+ "jiff",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "gitturtle-worker"
+version = "0.1.5"
+dependencies = [
+ "anyhow",
+ "futures",
+ "gitturtle-core",
+ "gitturtle-diff-model",
+ "gitturtle-diff-ui",
+ "gitturtle-helper",
+ "gitturtle-prefs",
+ "gitturtle-preview",
+ "gitturtle-preview-ui",
+ "gitturtle-theme",
+ "gitturtle-ui",
+ "gpui-kit",
+ "image",
+ "notify",
+ "sha2 0.11.3",
+ "tempfile",
+ "unicode-segmentation",
 ]
 
 [[package]]

@@ -547,7 +547,8 @@ async fn a_held_return_in_a_branch_form_reviews_once_per_press(cx: &mut TestAppC
     for (case, path, name, (stays, begun, refused)) in cases {
         let form = cx.update(|window, cx| {
             app.update(cx, |_, cx| {
-                let owner = cx.entity().downgrade();
+                let owner: Rc<dyn BranchActionsHost> =
+                    Rc::new(AppBranchActionsHost(cx.entity().downgrade()));
                 let mode = BranchFormMode::Rename(plan.clone());
                 let form = cx.new(|cx| BranchForm::new(owner, path, mode, name.into(), window, cx));
                 show_branch_form(form.clone(), window, cx);

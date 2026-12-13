@@ -2,7 +2,7 @@ mod activity;
 mod appearance;
 #[cfg(test)]
 pub(crate) use appearance::ThemeChoiceExt as _;
-pub(crate) use appearance::{PaletteExt as _, ResolvedThemeExt as _, ThemeSelectionExt as _};
+pub(crate) use appearance::{PaletteExt as _, ResolvedThemeExt as _};
 pub(crate) use preferences::AppSettingsExt as _;
 mod authentication;
 mod automatic_refresh;
@@ -33,6 +33,7 @@ pub(crate) use gitturtle_ui::focus_reveal;
 mod focus_ring;
 mod folder_picker;
 mod gif_playback;
+#[cfg(test)]
 pub(crate) use gitturtle_github as github;
 mod github_view;
 mod graph;
@@ -60,6 +61,7 @@ mod native_accessibility;
 mod navigation;
 mod operations;
 mod page_navigation;
+#[cfg(test)]
 pub(crate) use gitturtle_diff_model::partial_view;
 mod path_filter;
 mod pdf_view;
@@ -113,8 +115,10 @@ mod worktrees;
 use appearance::palette;
 use empty_state::EmptyState;
 use gitturtle_core::{Branch, Commit, FileChange, GitRepository, Worktree};
+#[cfg(test)]
+use gpui_kit::component::Selectable;
 use gpui_kit::component::{
-    Disableable, Icon, Root, Selectable, Sizable, WindowExt,
+    Disableable, Icon, Root, Sizable, WindowExt,
     button::{Button, ButtonVariants},
     dialog::DialogKind,
     input::{EditorState, Input, InputEvent, InputState, Textarea, TextareaState},
@@ -135,69 +139,8 @@ use std::{
 };
 use worker::{Content, Job, Output, Worker};
 
-gpui_kit::actions!(
-    gitturtle,
-    [
-        CloseRepositoryTab,
-        NextRepositoryTab,
-        PreviousRepositoryTab,
-        SelectRepositoryTab1,
-        SelectRepositoryTab2,
-        SelectRepositoryTab3,
-        SelectRepositoryTab4,
-        SelectRepositoryTab5,
-        SelectRepositoryTab6,
-        SelectRepositoryTab7,
-        SelectRepositoryTab8,
-        Quit,
-        OpenRepository,
-        Refresh,
-        Search,
-        FindInComparison,
-        NextRow,
-        PreviousRow,
-        FirstRow,
-        LastRow,
-        NextPane,
-        NextTextChange,
-        PreviousTextChange,
-        ToggleSidebar,
-        ToggleProjectPane,
-        BackHistory,
-        ShowProjects,
-        ShowAbout,
-        CheckForUpdates,
-        ShowSettings,
-        ShowChanges,
-        QuickOpenFile,
-        ShowCommandPalette,
-        ShowActivity,
-        ExtendNextWorking,
-        ExtendPreviousWorking,
-        SelectAllWorking,
-        CompareRevisions,
-        JumpToHead,
-        JumpToRevision,
-        CommitStaged,
-        NewTab,
-        NewWindow,
-        ToggleFullScreen,
-        BringAllToFront,
-        NoRecentRepositories,
-        ClearRecentRepositories,
-        OpenRecentRepository0,
-        OpenRecentRepository1,
-        OpenRecentRepository2,
-        OpenRecentRepository3,
-        OpenRecentRepository4,
-        OpenRecentRepository5,
-        OpenRecentRepository6,
-        OpenRecentRepository7,
-        OpenRecentRepository8,
-        OpenRecentRepository9
-    ]
-);
 pub(crate) use gitturtle_ui::ClearSearch;
+pub(crate) use gitturtle_ui::actions::*;
 
 #[derive(rust_embed::RustEmbed)]
 #[folder = "../../assets/icons/"]
@@ -4012,16 +3955,15 @@ thread_local! {
 }
 
 pub(crate) use gitturtle_ui::{
-    EDGE_LABEL_LINE, EDGE_LABEL_PADDING, ICON_INSET, LABEL_INSET, LABEL_TEXT, PhraseLine, button,
-    button_frame, control_icon, control_icon_at, counted, dialog_ghost_room, edge_button, edge_row,
-    ghost_pull, icon, icon_path, label_text_width, labelled_button_width, mono, phrase_line_count,
-    placed_button_width, placed_menu_width, primary_label, sanitize_single_line_display,
-    text_button_width, trace_enabled, widest_label_now,
+    ICON_INSET, LABEL_INSET, button, control_icon, counted, edge_button, edge_row, ghost_pull,
+    icon, labelled_button_width, placed_button_width, primary_label, sanitize_single_line_display,
+    trace_enabled,
 };
 #[cfg(test)]
 pub(crate) use gitturtle_ui::{
-    PreparedPhrases, SYMBOL_TEXT, SYMBOL_TEXT_FORMATTED, SYMBOL_TEXT_LOOKUPS, forget_symbol_text,
-    phrase_runs, symbol_text,
+    PhraseLine, PreparedPhrases, SYMBOL_TEXT, SYMBOL_TEXT_FORMATTED, SYMBOL_TEXT_LOOKUPS,
+    dialog_ghost_room, forget_symbol_text, icon_path, mono, phrase_runs, symbol_text,
+    text_button_width,
 };
 /// A pane's title and explanation, as loading and failures keep them, read
 /// as one static text.
@@ -4051,35 +3993,6 @@ fn empty(title: &str, detail: &str) -> AnyElement {
                 .child(detail.to_owned()),
         );
     native_accessibility::static_text(pane, read).into_any_element()
-}
-
-fn checkerboard(colors: appearance::Palette) -> AnyElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let tile = 12.;
-            let rows = (f32::from(bounds.size.height) / tile).ceil() as i32;
-            let cols = (f32::from(bounds.size.width) / tile).ceil() as i32;
-            for row in 0..rows {
-                for col in 0..cols {
-                    let color = if (row + col) % 2 == 0 {
-                        colors.canvas
-                    } else {
-                        colors.subtle
-                    };
-                    window.paint_quad(fill(
-                        Bounds::new(
-                            bounds.origin + point(px(col as f32 * tile), px(row as f32 * tile)),
-                            size(px(tile), px(tile)),
-                        ),
-                        rgb(color),
-                    ));
-                }
-            }
-        },
-    )
-    .size_full()
-    .into_any_element()
 }
 fn short_oid(oid: &str) -> String {
     oid.chars().take(7).collect()
@@ -4159,15 +4072,6 @@ fn language_for(extension: &str) -> &'static str {
         "astro" => "astro",
         "diff" | "patch" => "diff",
         _ => "text",
-    }
-}
-fn format_bytes(bytes: usize) -> String {
-    if bytes >= 1024 * 1024 {
-        format!("{:.1} MiB", bytes as f64 / (1024. * 1024.))
-    } else if bytes >= 1024 {
-        format!("{:.1} KiB", bytes as f64 / 1024.)
-    } else {
-        format!("{bytes} B")
     }
 }
 /// The status bar's count of a commit's or comparison's changed files.
@@ -4757,6 +4661,7 @@ fn main() {
     if build_info::handle_cli() {
         return;
     }
+    operations::register_helper_drain_hook(gitturtle_helper::pdf_helper::set_helpers_draining);
     #[cfg(target_os = "linux")]
     if gpui_kit::guess_compositor() == "Headless" {
         eprintln!(
@@ -5408,40 +5313,6 @@ pub(crate) fn quit_if_idle(cx: &mut App) {
     if !any_window_operation_busy(cx) {
         updater::AppUpdater::begin_graceful_quit(cx);
     }
-}
-
-/// The font that text beside `probe` in `container` is shaped with
-/// (`window.text_style().font()`, as the kit's text elements read it) while
-/// the code family is "Desktop Mono".
-#[cfg(test)]
-fn shaped_code_font(
-    cx: &mut TestAppContext,
-    container: impl Fn(AnyElement, &App) -> AnyElement + 'static,
-) -> Font {
-    use std::{cell::RefCell, rc::Rc};
-
-    struct Probe<F>(F, Rc<RefCell<Option<Font>>>);
-    impl<F: Fn(AnyElement, &App) -> AnyElement + 'static> Render for Probe<F> {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let seen = self.1.clone();
-            let probe = canvas(
-                move |_, window, _| *seen.borrow_mut() = Some(window.text_style().font()),
-                |_, _, _, _| {},
-            )
-            .w(px(1.))
-            .h(px(1.));
-            (self.0)(probe.into_any_element(), cx)
-        }
-    }
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::component::Theme::global_mut(cx).mono_font_family = "Desktop Mono".into();
-    });
-    let seen = Rc::new(RefCell::new(None));
-    let probe = Probe(container, seen.clone());
-    let (_, cx) = cx.add_window_view(move |_, _| probe);
-    cx.update(|window, cx| window.draw(cx).clear(cx));
-    seen.borrow().clone().expect("the probe painted")
 }
 
 #[cfg(test)]
@@ -6505,7 +6376,18 @@ mod icon_symbol_tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut files = Vec::new();
         sources(&root, &mut files);
-        for extra in ["../ui/src", "../diff-ui/src"] {
+        for extra in [
+            "../ui/src",
+            "../diff-ui/src",
+            "../preview-ui/src",
+            "../github-ui/src",
+            "../settings-ui/src",
+            "../updater-ui/src",
+            "../projects-ui/src",
+            "../recovery-ui/src",
+            "../history-ui/src",
+            "../worker/src",
+        ] {
             sources(
                 &Path::new(env!("CARGO_MANIFEST_DIR")).join(extra),
                 &mut files,
@@ -6529,7 +6411,9 @@ mod icon_symbol_tests {
             missing.is_empty(),
             "icons that draw an empty slot: {missing:#?}"
         );
-        let reflog = std::fs::read_to_string(root.join("reflog.rs")).unwrap();
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let reflog =
+            std::fs::read_to_string(manifest_dir.join("../recovery-ui/src/reflog.rs")).unwrap();
         assert!(
             literal_icon_symbols(&reflog)
                 .iter()
@@ -6539,11 +6423,11 @@ mod icon_symbol_tests {
         // A renamed asset of a side header control drew an empty 28 px
         // square with every test passing while the scanner missed them.
         for (file, symbol) in [
-            ("pdf_view.rs", "page"),
-            ("model_view.rs", "edges"),
-            ("model_view/playback.rs", "clip"),
+            ("../preview-ui/src/pdf_view.rs", "page"),
+            ("../preview-ui/src/model_view.rs", "edges"),
+            ("../preview-ui/src/model_view/playback.rs", "clip"),
         ] {
-            let source = std::fs::read_to_string(root.join(file)).unwrap();
+            let source = std::fs::read_to_string(manifest_dir.join(file)).unwrap();
             assert!(
                 literal_icon_symbols(&source)
                     .iter()
@@ -7559,13 +7443,31 @@ mod model3d_boundary_tests {
     #[test]
     fn app_production_code_never_calls_unconfined_model3d_decoders_directly() {
         let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut dirs = vec![src_dir];
+        for extra in [
+            "../ui/src",
+            "../diff-ui/src",
+            "../preview-ui/src",
+            "../github-ui/src",
+            "../settings-ui/src",
+            "../updater-ui/src",
+            "../projects-ui/src",
+            "../recovery-ui/src",
+            "../history-ui/src",
+            "../worker/src",
+        ] {
+            dirs.push(Path::new(env!("CARGO_MANIFEST_DIR")).join(extra));
+        }
         let mut files = Vec::new();
-        visit_rs_files(&src_dir, &mut files);
+        for dir in &dirs {
+            visit_rs_files(dir, &mut files);
+        }
+        let crates_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut violations = Vec::new();
         for file in files {
             let rel = file
-                .strip_prefix(&src_dir)
-                .unwrap()
+                .strip_prefix(&crates_root)
+                .unwrap_or(&file)
                 .to_string_lossy()
                 .replace('\\', "/");
             if rel.ends_with("_tests.rs") || rel.contains("_tests/") || rel.contains("/tests") {

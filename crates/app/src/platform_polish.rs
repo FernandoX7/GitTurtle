@@ -7,24 +7,11 @@ use gpui_kit::component::{
 };
 use std::path::Path;
 
-gpui_kit::actions!(
-    gitturtle_platform,
-    [
-        ShowHistory,
-        RevealRepository,
-        OpenEditor,
-        OpenTerminal,
-        ShortcutHelp,
-        MainMenu,
-        BrowseStashes,
-        MinimizeWindow,
-        CloseWindow,
-        ZoomWindow,
-        HideApplication,
-        HideOtherApplications,
-        ShowAllApplications
-    ]
-);
+pub(crate) use gitturtle_ui::actions::{
+    BrowseStashes, CloseWindow, HideApplication, HideOtherApplications, MainMenu, MinimizeWindow,
+    OpenEditor, OpenTerminal, RevealRepository, ShortcutHelp, ShowAllApplications, ShowHistory,
+    ZoomWindow,
+};
 
 #[cfg(target_os = "linux")]
 pub(super) struct PrimaryMenu {

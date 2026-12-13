@@ -1,1034 +1,58 @@
 //! Contextual revision browsing with immutable anchors and retained UI context.
 //! Git history and preview preparation use the existing replaceable worker.
+
 use crate::*;
-use focus_reveal::{FocusReveal, Trigger};
-use gitturtle_core::{FileHistoryEntry, FileHistoryPage};
-use gpui_kit::prelude::FluentBuilder;
+use gitturtle_core::FileHistoryEntry;
+pub(crate) use gitturtle_history_ui::file_history::Position;
+pub(crate) use gitturtle_history_ui::file_history::*;
+use std::ops::{Deref, DerefMut};
+use std::rc::Rc;
 
 #[cfg(test)]
 mod panel_bench;
 
-const PAGE_SIZE: usize = 100;
+struct AppFileHistoryHost(WeakEntity<GitTurtle>);
 
-/// The id File History's message panel is revealed under as one region
-/// (`FocusReveal::region`).
-const MESSAGE_REGION: &str = "file-history-message";
-
-/// A failed page's message: the region that scrolls it, a Tab stop while it
-/// does, that stop's name, and the message's static text.
-const ERROR_REGION: &str = "file-history-error";
-const ERROR_LABEL: &str = "Page unavailable";
-const ERROR_TEXT: &str = "file-history-error-text";
-const RETRY_PAGE: &str = "retry-file-history";
-
-/// The panel's title, at the header's 12 pt semibold.
-const TITLE: &str = "File history";
-/// Close's label where it keeps one.
-const CLOSE_LABEL: &str = "Back";
-/// Close's accessible name in every form.
-const CLOSE_NAME: &str = "Close file history and restore previous view";
-/// Close's tooltip where it keeps only its icon: its label, then its name.
-const CLOSE_TOOLTIP: &str = "Back · Close file history and restore previous view";
-/// Newer page's label, and its name and tooltip where it keeps only its
-/// icon.
-const NEWER_PAGE: &str = "Newer page";
-/// Older page's, as Newer page's.
-const OLDER_PAGE: &str = "Older page";
-
-thread_local! {
-    static TITLE_WIDTH: std::cell::RefCell<Option<(crate::views::LineKey, Pixels)>> =
-        const { std::cell::RefCell::new(None) };
-    static CLOSE_LABEL_WIDTH: std::cell::RefCell<Option<(crate::views::LineKey, Pixels)>> =
-        const { std::cell::RefCell::new(None) };
-    /// The wider of Newer page's and Older page's labels.
-    static PAGE_LABEL_WIDTH: std::cell::RefCell<Option<(crate::views::LineKey, Pixels)>> =
-        const { std::cell::RefCell::new(None) };
-    /// The anchor's line, "From ‹hash› · first-parent lineage", as one line.
-    static FROM_WIDTH: crate::views::TextWidth = const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(test)]
-thread_local! {
-    /// How many times File History's panel decided its toolbar and
-    /// `Regions` from its rows rather than taking its last decision
-    /// (`RegionsInputs`).
-    static REGIONS_DECIDED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// Empties the panel's kept widths, for a test that counts what the panel
-/// lays out: a GPUI test's seeds share the thread and its caches, so from
-/// the second seed on every width the first measured is kept
-/// (`views::forget_chrome_text`).
-#[cfg(test)]
-fn forget_text() {
-    for cache in [&TITLE_WIDTH, &CLOSE_LABEL_WIDTH, &PAGE_LABEL_WIDTH] {
-        cache.with_borrow_mut(|width| *width = None);
-    }
-    FROM_WIDTH.with_borrow_mut(|width| *width = None);
-}
-
-/// The least heights of File History's parts, so the content stays whole
-/// first (DESIGN.md's responsive order): the header and the footer, which
-/// scroll their own rows, give way down to their first row, and the body
-/// keeps the message's toolbar and first line and one whole revision row.
-/// A failed page's notice keeps a line of its message and Retry page whole,
-/// its message scrolling inside it, and the revision row stays whole beside
-/// it, the notice giving way down to that least first. A panel shorter than
-/// all three scrolls. At 18 pt in a 461 × 490 window the header's and footer's
-/// shares left the revisions 55 px, part of one 94 px row, and at 461 × 420
-/// a failed page's notice left them about 31 px.
-struct PanelLeast {
-    /// The header's padding and its top row, with the divider below it.
-    header: Pixels,
-    /// The message's toolbar and first line, where a revision is shown, a
-    /// failed page's notice, where one shows, and one revision row; or,
-    /// where taller, the body whose rest beside the message panel's whole
-    /// share (`commit_message::MESSAGE_SHARE`), which a long message
-    /// takes, still holds the notice and the row.
-    body: Pixels,
-    /// A failed page's notice: its padding, a line of its message and Retry
-    /// page; none where no page failed.
-    failure: Pixels,
-    /// A line of a failed page's message, as its text lays one out on a
-    /// device pixel, which the message keeps as its notice gives way.
-    error_line: Pixels,
-    /// One whole revision row, which the revisions keep.
-    row: Pixels,
-    /// The footer's padding and its status line, with the divider above it.
-    footer: Pixels,
-}
-
-impl PanelLeast {
-    /// The least heights for a panel whose message panel, where a revision
-    /// is shown, keeps at least `message` (`Toolbar::revision_message_least`).
-    fn of(message: Option<Pixels>, failed: bool, window: &Window) -> Self {
-        let rem = window.rem_size();
-        let edge = crate::tags::ScrollCue::divider_height(window) + rem * 1.5;
-        let line = |size: f32| {
-            window
-                .text_style()
-                .line_height
-                .to_pixels(crate::appearance::ui_text(size).into(), rem)
-        };
-        let row = crate::appearance::ui_size(68.);
-        let error_line = text_line(11., window);
-        // Its `py_2` and `gap_2`, a line of its message and Retry page.
-        let failure = if failed {
-            rem * 1.5 + error_line + crate::appearance::ui_size(28.)
-        } else {
-            px(0.)
-        };
-        let below = failure + row;
-        let body = if let Some(least) = message {
-            // A body taller than its least gives the message panel up to its
-            // share, which a long message takes, so the room below it grows
-            // by the rest alone: at 18 pt in a 461 × 420 window a failed
-            // page's notice made the body tall enough to give the message
-            // more than its least, which the revisions gave up.
-            (least + below).max(below / (1. - commit_message::MESSAGE_SHARE))
-        } else {
-            below
-        };
-        Self {
-            header: edge + crate::appearance::ui_size(28.),
-            body,
-            failure,
-            error_line,
-            row,
-            footer: edge + line(10.),
-        }
-    }
-
-    /// The panel's least height: its header's, its body's and its footer's.
-    fn total(&self) -> Pixels {
-        self.header + self.body + self.footer
-    }
-
-    /// The heights the header and the footer take in a panel `tall`, where
-    /// their rows are `header` and `footer` tall with their padding and
-    /// border, as a column's flex items take them (CSS Flexbox, resolving
-    /// flexible lengths): each as tall as its rows, at most 30% and 25% of
-    /// the panel and at least its least, and where the three would not fit,
-    /// the body keeping its least, the two shrink in proportion to their
-    /// rows' heights, each down to its least, the panel scrolling past that.
-    fn shares(&self, tall: Pixels, header: Pixels, footer: Pixels) -> [Pixels; 2] {
-        let bases = [header, footer];
-        let least = [self.header, self.footer];
-        let most = [tall * 0.30, tall * 0.25];
-        let clamp = |part: usize, height: Pixels| height.min(most[part]).max(least[part]);
-        let hypothetical = [clamp(0, header), clamp(1, footer)];
-        if hypothetical[0] + hypothetical[1] + self.body <= tall {
-            return hypothetical;
-        }
-        let mut target = hypothetical;
-        // A part whose rows are shorter than its least keeps its least; the
-        // body, whose basis is none, keeps its own.
-        let mut frozen = [header < hypothetical[0], footer < hypothetical[1]];
-        while frozen.contains(&false) {
-            let mut free = tall - self.body;
-            let mut scaled = 0.;
-            for part in 0..2 {
-                if frozen[part] {
-                    free -= target[part];
-                } else {
-                    free -= bases[part];
-                    scaled += f32::from(bases[part]);
-                }
-            }
-            let mut violations = [Pixels::ZERO; 2];
-            for part in (0..2).filter(|part| !frozen[*part]) {
-                let wanted = if scaled > 0. {
-                    bases[part] - free.abs() * (f32::from(bases[part]) / scaled)
-                } else {
-                    bases[part]
-                };
-                target[part] = clamp(part, wanted);
-                violations[part] = target[part] - wanted;
-            }
-            let violation = violations[0] + violations[1];
-            for part in 0..2 {
-                if frozen[part] {
-                    continue;
-                }
-                frozen[part] = if violation > Pixels::ZERO {
-                    violations[part] > Pixels::ZERO
-                } else if violation < Pixels::ZERO {
-                    violations[part] < Pixels::ZERO
-                } else {
-                    true
-                };
-            }
-        }
-        target
-    }
-}
-
-/// The note beneath the anchor's line, which wraps in the header's room.
-const FOLLOWS: &str = "Follows renames and the first parent of each merge.";
-
-/// The heights File History's header and footer take, and whether each
-/// scrolls its own rows, decided from the room their rows have without a
-/// scroll cue's gutter and the height the window lays the panel out in,
-/// never from whether they scrolled in their last frame: each takes its
-/// rows laid out in that room within its share of the panel
-/// (`PanelLeast::shares`), on the device pixel at or above them where it
-/// holds them (`held_at`); Newer page and Older page keep their labels
-/// where the footer then holds them and the header beside them is held,
-/// or where they take it no more room than their icons, else their icons where it holds those (DESIGN.md's responsive order),
-/// and only otherwise does the footer
-/// scroll, keeping their icons, laid out in the room its gutter leaves.
-/// Each scrolls exactly where its rows overflow it so, past what its cue
-/// takes as an end (`scrolled_in`). Laid out in the
-/// gutter's room once it had scrolled, the footer kept Newer page and Older
-/// page on two rows reached from a shorter window and on one from a taller
-/// one at 13 pt in
-/// 432 × 460, and at 18 pt its labels' two overflowing rows became one row
-/// of icons inside the gutter, which fitted, in every other frame.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Regions {
-    header: Pixels,
-    footer: Pixels,
-    /// The body's between them, at least its least (`PanelLeast::body`).
-    body: Pixels,
-    header_scrolls: bool,
-    footer_scrolls: bool,
-    page_labels: bool,
-}
-
-impl Regions {
-    /// Whether these regions hold more of the header's or the footer's rows
-    /// than `other` does: taller than `other`'s where its rows scroll.
-    fn hold_more_than(&self, other: &Self) -> bool {
-        (other.header_scrolls && self.header > other.header + SETTLED)
-            || (other.footer_scrolls && self.footer > other.footer + SETTLED)
-    }
-}
-
-/// What decides File History's message toolbar and its `Regions`
-/// (`GitTurtle::message_toolbar`): the inspector's width and height and
-/// whether the window pins it, the font, sizes, line height and scale factor
-/// its rows are laid out in, the anchor's and the status line's texts, the
-/// revision's number, and whether a revision is shown and a page failed. A
-/// frame whose inputs are the last decision's, as every wheel step's are,
-/// takes that decision and shapes nothing: measured again, the header's
-/// and the footer's rows laid out six lines in each frame at 13 pt in a
-/// 1,480 × 980 window, where History's did none.
-#[derive(Clone, PartialEq)]
-struct RegionsInputs {
-    width: Pixels,
-    tall: Pixels,
-    pinned: bool,
-    line: crate::views::LineKey,
-    line_height: DefiniteLength,
-    scale: u32,
-    anchor: String,
-    status: String,
-    revision: Option<usize>,
-    shown: bool,
-    failed: bool,
-}
-
-impl RegionsInputs {
-    fn of(lineage: &Lineage, width: Pixels, tall: Pixels, pinned: bool, window: &Window) -> Self {
-        Self {
-            width,
-            tall,
-            pinned,
-            line: crate::views::LineKey::current(window),
-            line_height: crate::views::LineKey::line_height(window),
-            scale: window.scale_factor().to_bits(),
-            anchor: lineage.anchor_line(),
-            status: lineage.status(),
-            revision: lineage.selected.map(|index| lineage.offset + index + 1),
-            shown: lineage.entry().is_some(),
-            failed: lineage.error.is_some(),
-        }
-    }
-}
-
-/// The last message toolbar and `Regions` File History's panel decided, with
-/// the inputs it decided them from (`RegionsInputs`).
-struct Decided {
-    inputs: RegionsInputs,
-    toolbar: commit_message::Toolbar,
-    regions: Regions,
-}
-
-/// File History's header's and footer's rows laid out in one room without
-/// their gutters, measured once for a frame's inputs (`RegionsInputs`), in
-/// the room of the toolbar the panel weighs its forms in
-/// (`GitTurtle::message_toolbar`), so weighing
-/// Copy message's and Hash's labels against their icons shapes nothing
-/// more: the two take the same width, and only the panel's least heights
-/// differ between them (`Rows::regions`).
-struct Rows {
-    /// The header's rows, with its padding and the divider below it.
-    header: Pixels,
-    /// The footer's with Newer page and Older page labelled, where the
-    /// wider label fits the room (`page_labels_fit`).
-    labelled: Option<Pixels>,
-    /// The footer's with their icons.
-    icons: Pixels,
-    /// The scale factor the panel is laid out at, on whose device pixels
-    /// the regions' heights lie (`held_at`, `scrolled_in`).
-    scale: f32,
-}
-
-impl Rows {
-    /// `lineage`'s rows laid out `room` wide, the footer's status line
-    /// wrapped once for both of its forms.
-    fn measure(lineage: &Lineage, room: Pixels, window: &Window) -> Self {
-        let status = text_line(10., window) * wrapped(lineage.status(), 10., room, window);
-        Self {
-            header: file_history_header_height(lineage, &lineage.anchor_line(), room, window),
-            labelled: page_labels_fit(room, window)
-                .then(|| file_history_footer_height(status, true, room, window)),
-            icons: file_history_footer_height(status, false, room, window),
-            scale: window.scale_factor(),
-        }
-    }
-
-    /// The regions these rows take in a panel `tall` whose parts keep
-    /// `least` (`PanelLeast::shares`): Newer page and Older page labelled
-    /// where the footer then holds them and the header beside them is held,
-    /// or where they take it no more room than their icons, so the header's
-    /// rows stay whole before their labels go, else their
-    /// icons, with which the footer holds its rows or scrolls them
-    /// (DESIGN.md's responsive order; `Rows::beside_footer`). Labelled in the
-    /// room its gutter left, Older page lay below the footer's fold at 15 pt
-    /// in a 424 × 600 window. So as the panel grows a device pixel at a time a
-    /// region once held stays held, each track appears once, and the labels,
-    /// once taken, stay. Labelled wherever the footer held them, Newer page
-    /// and Older page on a second row of their own scrolled a header their
-    /// icons left whole as the panel grew: with header rows 100 px over
-    /// footers of 60 px with their icons and 94 px with their labels, and a
-    /// body keeping 200 px, the header held at 391 px at scale 1, scrolled at
-    /// 392 beside the labels and held again at 394; labelled also where the
-    /// header scrolled beside them as it did beside their icons, the labels
-    /// went and came back: with header rows 97 px over footers of 40 and
-    /// 75 px and a body keeping 150 px, labels at 320 px, icons at 321, where
-    /// the header came to hold its rows beside the icons alone, and labels at
-    /// 322.
-    fn regions(&self, least: &PanelLeast, tall: Pixels) -> Regions {
-        let icons = self.beside_footer(least, tall, self.icons, false);
-        match self
-            .labelled
-            .map(|labelled| self.beside_footer(least, tall, labelled, true))
-        {
-            // Labels that take no more room than the icons change nothing
-            // else, so they stay beside a scrolling header too.
-            Some(labelled)
-                if !labelled.footer_scrolls
-                    && (!labelled.header_scrolls
-                        || Regions {
-                            page_labels: false,
-                            ..labelled
-                        } == icons) =>
-            {
-                labelled
-            }
-            _ => icons,
-        }
-    }
-
-    /// The regions these rows take in a panel `tall` whose parts keep
-    /// `least` (`PanelLeast::shares`) beside a footer whose rows are
-    /// `footer` tall, Newer page and Older page labelled where `labels`, its
-    /// share taken as theirs (`Rows::regions`). A region holds its rows
-    /// where its cue could show no scroll of them in its share, and is laid
-    /// out tall enough for them (`held_at`), so it ends at its last row and
-    /// its padding and a wheel over it moves nothing; one that does not
-    /// scrolls in its share as layout lays it out, its rows reaching past it
-    /// by more than its cue takes as an end (`scrolled_in`). Where the panel
-    /// holds its parts' least heights, the two take no more than the body
-    /// leaves them keeping its least as layout lays it out, so the panel
-    /// never scrolls for them, and they are decided against each other the
-    /// same way: the footer beside the header's share, the header beside the
-    /// most the footer takes in its share, its rows where it holds them, else
-    /// as many as that share holds (`holds`). A footer whose rows fit its
-    /// share holds them whole, and where the body cannot give them beside the
-    /// header's share, the header gives that room and scrolls in what is
-    /// left, at most a pixel short of its share as layout lays it out, so the
-    /// footer draws no gutter; a footer that does not hold its rows scrolls in
-    /// what the header's share leaves it, and a header that does not hold its
-    /// own in what the footer leaves it. What each is decided beside grows by
-    /// no more than the panel, so as the panel grows a device pixel at a time
-    /// a region once held stays held. Decided against the header's share
-    /// while the header was decided against the footer's own height, a
-    /// footer the body refused scrolled a device pixel shorter and the header
-    /// took that pixel: header rows 107 px and footer rows 83 px over a body
-    /// keeping 240.5 px held the header and scrolled the footer in a 429.5 px
-    /// panel at scale 2, swapped them at 430 and held both at 430.5; and a
-    /// header held beside a scrolling footer scrolled again where the footer
-    /// came to hold its rows, two device pixels taller as the panel grew one.
-    /// Laid out at its share as layout rounds it, half a device pixel toward
-    /// zero, a header whose rows ran up to half a pixel past that was held
-    /// there, cut that much of its padding and moved half a pixel under a
-    /// wheel with no cue to say so; weighed against the share itself, a
-    /// header 0.15 px over its 203.85 px at scale 2 was laid out 204 px
-    /// tall, held its rows whole and still kept a gutter. Held past a share
-    /// the body could not give, or laid out in shares that layout rounded
-    /// up past what the body left, the two took the body past its least, and
-    /// the panel scrolled 0.67 px at 13 pt in a 664 × 449 window at scale
-    /// 1.5, keeping its gutter beside a toolbar laid out without it.
-    fn beside_footer(
-        &self,
-        least: &PanelLeast,
-        tall: Pixels,
-        footer: Pixels,
-        labels: bool,
-    ) -> Regions {
-        let scale = self.scale;
-        // What the header and the footer take together at most where the
-        // panel holds its parts' least heights; past them the panel
-        // scrolls, and each takes its share.
-        let room = (least.total() <= tall).then(|| tall - laid_out(least.body, scale));
-        let beside = |other: Pixels| room.map(|room| room - other);
-        let shares = least.shares(tall, self.header, footer);
-        // The footer, and the most it takes in its share, which the header
-        // is decided beside: its rows where it holds them, whatever room the
-        // header's share leaves it, the header giving it that room; else as
-        // many as its share holds, its rows scrolling in what the header's
-        // share leaves them.
-        let (footer, footer_scrolls, most) = match held_at(footer, shares[1], None, scale) {
-            Some(footer) => (footer, false, footer),
-            None => (
-                scrolled_in(footer, shares[1], beside(laid_out(shares[0], scale)), scale),
-                true,
-                holds(shares[1], scale),
-            ),
-        };
-        let (header, header_scrolls) = match held_at(self.header, shares[0], beside(most), scale) {
-            Some(header) => (header, false),
-            None => (
-                scrolled_in(self.header, shares[0], beside(footer), scale),
-                true,
-            ),
-        };
-        Regions {
-            header,
-            footer,
-            body: (tall - header - footer).max(least.body),
-            header_scrolls,
-            footer_scrolls,
-            page_labels: labels,
-        }
-    }
-}
-
-/// How far rows measured from their parts may run past the height they are
-/// given and still fit it: layout sums the same lengths in another order.
-const SETTLED: Pixels = px(0.01);
-
-/// `length` on the device pixel at or above it at `scale`, within
-/// [`SETTLED`].
-fn up(length: Pixels, scale: f32) -> Pixels {
-    px((f32::from(length - SETTLED) * scale).ceil() / scale)
-}
-
-/// `length` on the device pixel at or below it at `scale`, within
-/// [`SETTLED`].
-fn down(length: Pixels, scale: f32) -> Pixels {
-    px((f32::from(length + SETTLED) * scale).floor() / scale)
-}
-
-/// The height a region whose rows are `rows` tall is laid out at to hold
-/// them whole in its `share` at `scale`, taking no more than `room`, what
-/// the body, keeping its least, leaves the header beside the most the footer
-/// takes in its share (`None` for the footer, which the header gives the
-/// room, and where the panel scrolls past its parts' least heights): its
-/// rows rounded up to the device pixel, where that fits the share rounded
-/// up to it, or the share as layout lays it out (`laid_out`) with what its
-/// cue takes as an end past it (`tags::AN_END`), rows its cue would show no
-/// scroll of. So a held region passes its share, and a held header its 30%
-/// cap or a held footer its 25%, by under one device pixel, or, at scale 2
-/// and above, by under `AN_END` and half a device pixel, which the body
-/// gives a header only where it keeps its least, and the header gives a
-/// footer (`Rows::regions`); `None` where it does not hold them, and it
-/// scrolls (`scrolled_in`). Laid out where layout rounds its share, half a
-/// device pixel toward zero, a held header cut up to half a pixel of its
-/// padding at scale 2; held only within its share rounded up, a header's
-/// 181.5 px of rows in a 180.9 px share at scale 2 scrolled half a pixel in
-/// the 181 px layout gave it, which its cue drew as no scroll.
-fn held_at(rows: Pixels, share: Pixels, room: Option<Pixels>, scale: f32) -> Option<Pixels> {
-    let height = up(rows, scale);
-    let fits = height <= up(share, scale) + SETTLED
-        || height <= laid_out(share, scale) + crate::tags::AN_END + SETTLED;
-    let given = room.is_none_or(|room| height <= room + SETTLED);
-    (fits && given).then_some(height)
-}
-
-/// The tallest rows on the device pixel a region holds whole in its `share`
-/// at `scale` (`held_at`): its share rounded up to the device pixel, or its
-/// share as layout lays it out with what its cue takes as an end past it.
-fn holds(share: Pixels, scale: f32) -> Pixels {
-    up(share, scale).max(down(laid_out(share, scale) + crate::tags::AN_END, scale))
-}
-
-/// The height a region whose `rows` it does not hold (`held_at`) is laid
-/// out at while it scrolls them in its `share` at `scale`: its share as
-/// layout lays it out (`laid_out`), on the device pixel within `room`, what
-/// the body, keeping its least, leaves it beside the header's share or the
-/// footer (`None` where the panel scrolls). Its rows reach past that by
-/// more than its cue takes as an end (`tags::AN_END`), so the cue shows the
-/// scroll it keeps a gutter for: where they would otherwise reach past it
-/// by no more than that end, it is laid out a device pixel lower still. Its
-/// rows lie on the device pixel, so only a header whose rows fit its share
-/// meets that, one decided beside more than the footer then takes
-/// (`Rows::regions`). Laid out in what the body left it, a footer's 70.5 px
-/// of rows in 70 px at 13 pt in a 664 × 448.5 window at scale 2 scrolled
-/// half a pixel, which its cue drew as no scroll.
-fn scrolled_in(rows: Pixels, share: Pixels, room: Option<Pixels>, scale: f32) -> Pixels {
-    let shows = px((f32::from(rows - crate::tags::AN_END - SETTLED) * scale).floor() / scale);
-    let height = laid_out(share, scale).min(shows);
-    room.map_or(height, |room| height.min(down(room, scale)))
-}
-
-/// `length` as layout lays a set height out at `scale`: on the device pixel,
-/// its half rounded toward zero, as GPUI rounds every set length before
-/// layout (`Window::pixel_snap` rounds so too).
-fn laid_out(length: Pixels, scale: f32) -> Pixels {
-    let device = f32::from(length) * scale;
-    px((device.abs() - 0.5).ceil().copysign(device) / scale)
-}
-
-/// The interface font's line at `size` pt, as a text element lays one out,
-/// on a device pixel (`image_compare::text_line`).
-fn text_line(size: f32, window: &Window) -> Pixels {
-    crate::image_compare::text_line(crate::appearance::ui_text(size), window)
-}
-
-/// The lines `text` at `size` pt wraps to in `room`.
-fn wrapped(text: impl Into<SharedString>, size: f32, room: Pixels, window: &Window) -> f32 {
-    crate::image_compare::wrapped_lines(text, crate::appearance::ui_text(size), room, window)
-        .clamp(1, 64) as f32
-}
-
-/// The height of the rows a wrapping flex row lays `items` out in, `room`
-/// wide and `gap` apart both ways: each item `width` wide and `height`
-/// tall, or, as a text that fills the rest of its row, at least `width`,
-/// its whole line, which layout takes as a text's least width, and as tall
-/// as its text wraps to there.
-fn wrapped_rows(
-    items: &[(Pixels, Result<Pixels, &str>)],
-    room: Pixels,
-    gap: Pixels,
-    window: &Window,
-) -> Pixels {
-    let mut rows: Vec<Pixels> = Vec::new();
-    let mut used: Option<Pixels> = None;
-    for &(width, height) in items {
-        let beside = used.filter(|used| {
-            crate::image_compare::on_device_pixel(*used + gap + width, window) <= room + SETTLED
+impl gitturtle_history_ui::host::FileHistoryHost for AppFileHistoryHost {
+    fn back_to_history(&self, window: &mut Window, cx: &mut App) {
+        let _ = self.0.update(cx, |this, cx| {
+            this.back_to_history(window, cx);
         });
-        let (start, left) = match beside {
-            Some(used) => (used + gap, room - used - gap),
-            None => (Pixels::ZERO, room),
-        };
-        let height = match height {
-            Ok(height) => height,
-            Err(text) => text_line(10., window) * wrapped(text, 10., left, window),
-        };
-        match (beside, rows.last_mut()) {
-            (Some(_), Some(row)) => *row = (*row).max(height),
-            _ => rows.push(height),
-        }
-        used = Some(start + width);
     }
-    rows.iter()
-        .copied()
-        .fold(Pixels::ZERO, |sum, row| sum + row)
-        + gap * rows.len().saturating_sub(1) as f32
-}
 
-/// The width the shared `button` helper gives a control labelled `label`
-/// with no icon, as layout places it.
-fn labelled_width(label: &str, window: &Window) -> Pixels {
-    crate::placed_button_width(
-        crate::views::line_widths(&[(label, crate::appearance::ui_text(12.))], window),
-        false,
-        window,
-    )
-}
+    fn move_revision(&self, direction: i32, edge: bool, window: &mut Window, cx: &mut App) {
+        let _ = self.0.update(cx, |this, cx| {
+            this.move_file_history_revision(direction, edge, window, cx);
+        });
+    }
 
-/// File History's header laid out `room` wide, its `py_3` above and below
-/// its rows and the divider below it included: the top row, a 28 px control
-/// tall; the anchor's path, one line; the anchor's line `from` beside its
-/// copy control where both fit, else on its own line or as it wraps with
-/// the control beneath; the note, as it wraps; and Newer, Older and the
-/// revision's number, as their row wraps.
-fn file_history_header_height(
-    lineage: &Lineage,
-    from: &str,
-    room: Pixels,
-    window: &Window,
-) -> Pixels {
-    let snap = |length: Pixels| window.pixel_snap(length);
-    let rem = window.rem_size();
-    let (pad, gap) = (snap(rem * 0.75), snap(rem * 0.5));
-    let square = snap(crate::appearance::ui_size(28.));
-    let line = |size: f32| text_line(size, window);
-    let from_line = crate::views::laid_out_text_width(
-        crate::views::line_widths(&[(from, crate::appearance::ui_text(10.))], window),
-        window,
-    );
-    let from_row = if from_line > room {
-        line(10.) * wrapped(from, 10., room, window) + gap + square
-    } else {
-        wrapped_rows(
-            &[(from_line, Ok(line(10.))), (square, Ok(square))],
-            room,
-            gap,
-            window,
-        )
-    };
-    let revision = lineage.selected.map_or(String::new(), |index| {
-        format!("Revision {}", lineage.offset + index + 1)
-    });
-    // The number keeps its whole line beside Newer and Older or takes a row
-    // of its own: layout takes a text's least width as its unwrapped line,
-    // never its widest word. Measured by its widest word, the number stayed
-    // beside them at 13 pt in a 424 × 1,000 window, where layout set it on
-    // a row of its own, 18.5 px below what the header was given.
-    let number = crate::views::laid_out_text_width(
-        crate::views::line_widths(&[(&revision, crate::appearance::ui_text(10.))], window),
-        window,
-    );
-    let revision_row = wrapped_rows(
-        &[
-            (labelled_width("Newer", window), Ok(square)),
-            (labelled_width("Older", window), Ok(square)),
-            (number, Err(revision.as_str())),
-        ],
-        room,
-        gap,
-        window,
-    );
-    pad + square.max(line(12.))
-        + gap
-        + line(12.)
-        + gap
-        + from_row
-        + gap
-        + line(10.) * wrapped(SharedString::new_static(FOLLOWS), 10., room, window)
-        + gap
-        + revision_row
-        + pad
-        + crate::tags::ScrollCue::divider_height(window)
-}
-
-/// File History's footer laid out `room` wide, its `p_3` above and below its
-/// rows and the divider above it included: its status line, `status` tall as it
-/// wraps there, and Newer page and Older page, labelled where `labels`, else
-/// 28 px icons, on one row where they fit side by side.
-fn file_history_footer_height(
-    status: Pixels,
-    labels: bool,
-    room: Pixels,
-    window: &Window,
-) -> Pixels {
-    let snap = |length: Pixels| window.pixel_snap(length);
-    let rem = window.rem_size();
-    let (pad, gap) = (snap(rem * 0.75), snap(rem * 0.5));
-    let square = snap(crate::appearance::ui_size(28.));
-    let width = |label: &str| {
-        if labels {
-            labelled_width(label, window)
+    fn load_page(&self, offset: usize, first_position: bool, window: &mut Window, cx: &mut App) {
+        let position = if first_position {
+            Position::First
         } else {
-            square
-        }
-    };
-    pad + status
-        + gap
-        + wrapped_rows(
-            &[
-                (width(NEWER_PAGE), Ok(square)),
-                (width(OLDER_PAGE), Ok(square)),
-            ],
-            room,
-            gap,
-            window,
-        )
-        + pad
-        + crate::tags::ScrollCue::divider_height(window)
-}
-
-/// Whether Newer page and Older page keep their labels in a footer whose
-/// rows are laid out `room` wide: each labelled as the shared `button`
-/// helper draws it, 10 px either side of its label on whole device pixels,
-/// measured as `GitTurtle::file_history_top_row` measures Close, fits the
-/// room alone; otherwise both keep only their 28 px icons, the shared
-/// chevron turned up and down (DESIGN.md's responsive order). A label too
-/// long for its room ended in an ellipsis, with no tooltip to finish it:
-/// Older page at 18 pt in a 461 × 490 window.
-fn page_labels_fit(room: Pixels, window: &Window) -> bool {
-    use crate::views::{LineKey, cached_width, line_widths};
-    let key = LineKey::current(window);
-    let scale = window.scale_factor();
-    let label = cached_width(&PAGE_LABEL_WIDTH, &key, || {
-        [NEWER_PAGE, OLDER_PAGE]
-            .map(|label| line_widths(&[(label, crate::appearance::ui_text(12.))], window))
-            .into_iter()
-            .fold(Pixels::ZERO, Pixels::max)
-    });
-    let labelled = crate::appearance::ui_size(20.) + label;
-    px((f32::from(labelled) * scale).ceil() / scale) <= room
-}
-
-/// Whether a failed page's message, `text` tall wrapped in the notice's
-/// room without the cue's gutter (`State::error_lines`), scrolls in its
-/// notice in a body `body` tall whose message panel takes `message` (none
-/// where no revision is shown;
-/// `commit_message::State::revision_panel_height`), decided from this
-/// frame's inputs, never from whether it scrolled in its last: the notice's
-/// `py_2` and `gap_2` and Retry page around it, as the notice's column lays
-/// them out (CSS Flexbox): as tall as its rows, at most 35% of the body,
-/// giving way to the message panel and the revisions' least row down to its
-/// own least, the message taking what is left of it, at most 100 px and at
-/// least its line. Decided from its last frame, a 150-character message at
-/// 13 pt in a 540 px window between 554 and 698 px tall, which wraps to
-/// 90 px without the gutter, kept the gutter and scrolled at 100 px reached
-/// from 300 px tall and drew 90 px with no cue reached from 1,000 px, Retry
-/// page 10 px lower in one than the other. Every length is taken as layout
-/// draws it, on the device pixel: its padding, its gap, Retry page, its
-/// least and the revisions' row as layout rounds a set length, and its 35%
-/// by its edges, worked out in device pixels as layout resolves a share,
-/// from the message panel's foot as layout leaves it before rounding, which
-/// lies off the device pixel where the panel's own 45% binds, and the text
-/// as tall as its element lays it out (`error_text_height`). Taken as
-/// layout's unrounded lengths, at 13 pt on a scale 1 display in a 540 px
-/// window, a four-line message decided it scrolled and kept its gutter where
-/// it drew whole, 809 to 812 px tall, its padding and gap 6.5 px each, 19.5
-/// together, where layout drew 18 and the message panel 152.1 px where it
-/// drew 152; with Retry page taken as 30.15 px where layout drew 30, so did
-/// four lines at 14 pt in 871 to 873 px; and with the 35% taken as its
-/// length rounded, 145.5 px where layout drew 146 below a message panel
-/// ending 187.2 px down the body, five lines at 14 pt at scale 2 kept the
-/// gutter in a 946.5 px window and drew cut with none at 947; and with the
-/// 35%'s foot, 467.5 device pixels down the body, worked out in pixels a
-/// hair past that and taken as 468 where layout drew 467, five lines at 13
-/// pt at scale 1.5 drew a device pixel cut with no gutter in 888.67 and 889
-/// px.
-fn failure_error_scrolls(
-    text: Pixels,
-    least: &PanelLeast,
-    body: Pixels,
-    message: Pixels,
-    window: &Window,
-) -> bool {
-    // GPUI puts a set length on the device pixel before layout, half toward
-    // zero, as `Window::pixel_snap` does: here the notice's `py_2` and
-    // `gap_2`, Retry page, the notice's least and the revisions' row.
-    let snap = |length: Pixels| window.pixel_snap(length);
-    let edges = snap(window.rem_size() * 0.5) * 3.;
-    let retry = snap(crate::appearance::ui_size(28.));
-    let cap = px(100.);
-    // A share it rounds by its edges after layout, each from the body's
-    // top, which lies on the device pixel: the notice starts at the message
-    // panel's foot, at the panel's 45% share unrounded where that binds and
-    // on the device pixel where its rows do, so its 35% ends at that start
-    // and the share rounded, less the start rounded. Layout resolves a share
-    // in device pixels, of the body on its device pixel, so the edges are
-    // worked out there: a length in pixels at scale 1.5 holds its thirds of
-    // a device pixel only to a residual, which put a foot lying halfway
-    // between two device pixels, which layout rounds toward zero, past the
-    // half.
-    let scale = window.scale_factor();
-    let round = |device: f32| (device.abs() - 0.5).ceil().copysign(device);
-    let tall = round(f32::from(body) * scale);
-    let start = if (message - body * commit_message::MESSAGE_SHARE).abs() <= SETTLED {
-        tall * commit_message::MESSAGE_SHARE
-    } else {
-        round(f32::from(message) * scale)
-    };
-    let share = px((round(start + tall * 0.35) - round(start)) / scale);
-    let notice = (edges + text.min(cap) + retry)
-        .min(share)
-        .min(body - snap(message) - snap(least.row))
-        .max(snap(least.failure));
-    text > (notice - edges - retry).min(cap).max(least.error_line) + SETTLED
-}
-
-/// The height of `error`'s lines at 11 pt wrapped in `room`, as its text
-/// element lays them out (GPUI's `StyledText`): each paragraph's lines at a
-/// line on the device pixel, summed paragraph by paragraph as the element
-/// sums them, then rounded up to the device pixel, as layout takes a
-/// measured element's size. Taken as its lines at a line each, three lines
-/// at 17 pt on a scale 1.25 display, their line 23.2 px, made 69.6 px where
-/// layout drew 70.4, their sum lying a hair past 69.6, and the message
-/// decided it fitted where it scrolled.
-fn error_text_height(error: &str, room: Pixels, window: &Window) -> Pixels {
-    let line = text_line(11., window);
-    let height = error.split('\n').fold(Pixels::ZERO, |height, paragraph| {
-        height + line * wrapped(paragraph.to_owned(), 11., room, window)
-    });
-    let scale = window.scale_factor();
-    px((f32::from(height) * scale).ceil() / scale)
-}
-
-/// What scrolls each of File History's Tab stops into view, whole, as its
-/// focus comes from the keyboard (DESIGN.md: whole focus). A panel shorter
-/// than its parts' least heights scrolls as a whole (`PanelLeast`), and its
-/// header, its failure and its footer each scroll their own rows as well,
-/// so a control there is revealed in its own region first and then in the
-/// panel, where that region has just scrolled it
-/// (`FocusReveal::control_within`). At 18 pt in a 461 × 420 window Tab
-/// otherwise moved onto the anchor path's copy control hidden in the
-/// header's scroll, and, after a failed page, onto Older page below the
-/// panel's fold. Kept with the inspection, so Back to an earlier one finds
-/// its panel where it was left.
-#[derive(Clone)]
-struct Reveals {
-    /// The whole panel, with its overflow cue (`tags::ScrollCue`).
-    panel: FocusReveal,
-    header: FocusReveal,
-    failure: FocusReveal,
-    footer: FocusReveal,
-}
-
-impl Default for Reveals {
-    fn default() -> Self {
-        let keyboard = || FocusReveal::new(Trigger::Keyboard);
-        Self {
-            panel: keyboard(),
-            header: keyboard(),
-            failure: keyboard(),
-            footer: keyboard(),
-        }
-    }
-}
-
-impl Reveals {
-    /// `button`, tracked as `id`, revealed whole with its ring's `room` in
-    /// `region`'s own scroll and in the panel where `region` has scrolled
-    /// it in the same frame.
-    fn track(
-        &self,
-        region: &FocusReveal,
-        id: &'static str,
-        button: Button,
-        room: Pixels,
-        cx: &mut App,
-    ) -> Button {
-        let focus = region.focus(id, cx);
-        let own = region.control(focus.clone(), room);
-        let panel = self.panel.control_within(focus.clone(), room, region);
-        gpui_kit::base::ElementExt::on_prepaint(
-            button.track_focus(&focus).debug_selector(move || id.into()),
-            move |bounds, window, cx| {
-                own(vec![bounds], window, cx);
-                panel(vec![bounds], window, cx);
-            },
-        )
-    }
-}
-
-/// How the header's top row, the title and Close, fits the room inside the
-/// header, in DESIGN.md's responsive order: Close becomes its icon, then
-/// the title goes, so Close is never cut by the panel's edge. At 18 pt in a
-/// 461 × 490 window "File history" and the labelled Close ran 79 px past
-/// the window's edge, Close's ring and label cut.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TopRow {
-    /// The title and Close with its label.
-    Labelled,
-    /// The title and Close's icon, its label in its tooltip.
-    Icon,
-    /// Close's icon alone.
-    Bare,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Position {
-    First,
-    Last,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct PageRequest {
-    generation: u64,
-    offset: usize,
-    position: Position,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Destination {
-    Revision(usize),
-    Page(usize, Position),
-}
-
-struct Lineage {
-    repository: PathBuf,
-    anchor: String,
-    path: PathBuf,
-    page: Option<FileHistoryPage>,
-    offset: usize,
-    selected: Option<usize>,
-    generation: u64,
-    pending: Option<PageRequest>,
-    last_request: Option<PageRequest>,
-    /// The scroll of a failed page's message, its own with its cue inside
-    /// the notice's; each failure's message starts at its top.
-    error_scroll: ScrollHandle,
-    error: Option<String>,
-}
-
-impl Lineage {
-    fn new(repository: PathBuf, anchor: String, path: PathBuf) -> Self {
-        Self {
-            repository,
-            anchor,
-            path,
-            page: None,
-            offset: 0,
-            selected: None,
-            generation: 0,
-            pending: None,
-            last_request: None,
-            error_scroll: ScrollHandle::new(),
-            error: None,
-        }
-    }
-
-    fn begin(&mut self, offset: usize, position: Position) -> PageRequest {
-        self.generation = self.generation.wrapping_add(1);
-        let request = PageRequest {
-            generation: self.generation,
-            offset,
-            position,
+            Position::Last
         };
-        self.pending = Some(request);
-        self.last_request = Some(request);
-        self.error = None;
-        request
+        let _ = self.0.update(cx, |this, cx| {
+            this.load_file_history_page(offset, position, window, cx);
+        });
     }
 
-    fn accept(&mut self, request: PageRequest, page: FileHistoryPage) -> bool {
-        if self.pending != Some(request) || page.anchor != self.anchor || page.path != self.path {
-            return false;
-        }
-        self.selected = match request.position {
-            Position::First => (!page.entries.is_empty()).then_some(0),
-            Position::Last => page.entries.len().checked_sub(1),
-        };
-        self.offset = request.offset;
-        self.page = Some(page);
-        self.pending = None;
-        self.error = None;
-        true
+    fn select_revision(&self, index: usize, window: &mut Window, cx: &mut App) {
+        let _ = self.0.update(cx, |this, cx| {
+            this.select_file_revision(index, window, cx);
+        });
     }
 
-    fn fail(&mut self, request: PageRequest, message: String) {
-        if self.pending == Some(request) {
-            self.pending = None;
-            self.error = Some(message);
-            self.error_scroll = ScrollHandle::new();
-        }
+    fn copy_revision_hash(&self, window: &mut Window, cx: &mut App) {
+        let _ = self.0.update(cx, |this, cx| {
+            this.copy_list_item(crate::views::ListCopy::RevisionHash, window, cx);
+        });
     }
 
-    fn entry(&self) -> Option<&FileHistoryEntry> {
-        self.page.as_ref()?.entries.get(self.selected?)
-    }
-
-    /// The anchor's line in the header, "From ‹hash› · first-parent
-    /// lineage".
-    fn anchor_line(&self) -> String {
-        format!("From {} · first-parent lineage", short_oid(&self.anchor))
-    }
-
-    /// The footer's status line: the page being read, none loaded, or the
-    /// revisions loaded and whether more follow.
-    fn status(&self) -> String {
-        let count = self.page.as_ref().map_or(0, |page| page.entries.len());
-        if self.pending.is_some() {
-            "Reading the requested page…".to_owned()
-        } else if count == 0 {
-            "No revisions loaded".to_owned()
-        } else {
-            let more = self.page.as_ref().and_then(|page| page.next_offset);
-            format!(
-                "Revisions {}–{}{}",
-                self.offset + 1,
-                self.offset + count,
-                if more.is_some() {
-                    " · more available"
-                } else {
-                    " · end of lineage"
-                }
-            )
-        }
-    }
-
-    fn destination(&self, direction: i32, edge: bool) -> Option<Destination> {
-        if self.pending.is_some() {
-            return None;
-        }
-        let page = self.page.as_ref()?;
-        if page.entries.is_empty() {
-            return None;
-        }
-        let current = self.selected.unwrap_or(0);
-        if edge {
-            return Some(Destination::Revision(if direction < 0 {
-                0
-            } else {
-                page.entries.len() - 1
-            }));
-        }
-        if direction < 0 {
-            if current > 0 {
-                Some(Destination::Revision(current - 1))
-            } else {
-                (self.offset > 0).then(|| {
-                    Destination::Page(self.offset.saturating_sub(PAGE_SIZE), Position::Last)
-                })
-            }
-        } else if current + 1 < page.entries.len() {
-            Some(Destination::Revision(current + 1))
-        } else {
-            page.next_offset
-                .map(|offset| Destination::Page(offset, Position::First))
-        }
+    fn notify(&self, cx: &mut App) {
+        let _ = self.0.update(cx, |_, cx| {
+            cx.notify();
+        });
     }
 }
 
@@ -1071,82 +95,35 @@ pub(super) struct ReturnContext {
 
 #[derive(Default)]
 pub(super) struct State {
-    lineage: Option<Lineage>,
-    retained: Option<Box<ReturnContext>>,
-    task: Option<Task<()>>,
-    scroll: UniformListScrollHandle,
-    reveals: Reveals,
-    /// The header's and the footer's regions, decided with the message
-    /// toolbar from the height the window lays the panel out in this frame,
-    /// the inspector's whole height (`GitTurtle::message_toolbar`); `None`
-    /// where no window lays the inspector out.
-    regions: std::cell::Cell<Option<Regions>>,
-    /// The last toolbar and regions decided, which a frame with the same
-    /// inputs takes rather than measuring the rows again (`RegionsInputs`).
-    decided: std::cell::RefCell<Option<Decided>>,
-    /// The height of the lines a failed page's message last wrapped to, with
-    /// what it was wrapped for (`State::error_lines`).
-    error_lines: std::cell::RefCell<Option<ErrorLines>>,
-    previous: Option<Box<State>>,
+    pub(super) ui: gitturtle_history_ui::file_history::State,
+    pub(super) retained: Option<Box<ReturnContext>>,
+    pub(super) previous: Option<Box<State>>,
 }
 
-/// The height of the lines a failed page's message, `error`, wraps to at
-/// 11 pt in `room` in the interface font and sizes and on the display `line`
-/// holds (`State::error_lines`).
-struct ErrorLines {
-    error: String,
-    room: Pixels,
-    line: crate::views::LineKey,
-    /// The display's scale, which the height's device pixels follow and
-    /// `line` does not hold: kept from a frame at scale 2, two lines' 41 px
-    /// stood for 42 at scale 1 (15 pt).
-    scale: f32,
-    height: Pixels,
+impl Deref for State {
+    type Target = gitturtle_history_ui::file_history::State;
+
+    fn deref(&self) -> &Self::Target {
+        &self.ui
+    }
+}
+
+impl DerefMut for State {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.ui
+    }
 }
 
 impl State {
-    /// The height of the lines a failed page's message, `error`, wraps to at
-    /// 11 pt in the notice's `room` without its cue's gutter, as its text
-    /// lays them out (`error_text_height`), wrapped once for the message,
-    /// the room and the interface font and sizes, and taken from then on
-    /// (`failure_error_scrolls`). Wrapped in every frame while a page stood
-    /// failed, it shaped the whole message in each, a wheel step over the
-    /// revisions included.
-    fn error_lines(&self, error: &str, room: Pixels, window: &Window) -> Pixels {
-        let line = crate::views::LineKey::current(window);
-        let scale = window.scale_factor();
-        let mut kept = self.error_lines.borrow_mut();
-        if let Some(kept) = kept.as_ref().filter(|kept| {
-            kept.room == room && kept.line == line && kept.scale == scale && kept.error == error
-        }) {
-            return kept.height;
-        }
-        let height = error_text_height(error, room, window);
-        *kept = Some(ErrorLines {
-            error: error.to_owned(),
-            room,
-            line,
-            scale,
-            height,
-        });
-        height
-    }
-
     pub(super) fn rescale_lists(&self, scales: settings::ListScales) {
-        settings::rescale_list_scroll(&self.scroll, scales.lineage);
+        self.ui.rescale_scroll(scales.lineage);
         if let Some(previous) = &self.previous {
             previous.rescale_lists(scales);
         }
     }
+
     pub(super) fn pause_for_tab(&mut self) {
-        self.task = None;
-        if let Some(lineage) = &mut self.lineage {
-            lineage.generation = lineage.generation.wrapping_add(1);
-            if lineage.pending.take().is_some() {
-                lineage.error =
-                    Some("History read paused on tab switch; use Retry to continue.".into());
-            }
-        }
+        self.ui.pause_lineage();
         if let Some(retained) = &mut self.retained {
             retained.pause_for_tab();
         }
@@ -1177,6 +154,7 @@ impl State {
                         .sum()
                 })
     }
+
     fn depth(&self) -> usize {
         usize::from(self.is_active())
             + self
@@ -1374,145 +352,51 @@ impl GitTurtle {
         window: &Window,
     ) -> commit_message::Toolbar {
         let whole = commit_message::Toolbar::within(width, tall, pinned, window);
-        self.file_history.regions.set(None);
-        let Some(lineage) = self
-            .file_history
-            .lineage
-            .as_ref()
-            .filter(|_| self.file_history.is_active())
-        else {
-            return whole;
+        let active = self.file_history.is_active();
+        let metrics = |tb: commit_message::Toolbar| ToolbarMetrics {
+            room: tb.room(),
+            revision_message_least: tb.revision_message_least(),
         };
-        // Decided once for its inputs (`RegionsInputs`): a wheel step over
-        // the revisions takes the last decision and lays out no line.
-        let inputs = RegionsInputs::of(lineage, width, tall, pinned, window);
-        if let Some(decided) = self
-            .file_history
-            .decided
-            .borrow()
-            .as_ref()
-            .filter(|decided| decided.inputs == inputs)
-        {
-            self.file_history.regions.set(Some(decided.regions));
-            return decided.toolbar;
-        }
-        #[cfg(test)]
-        REGIONS_DECIDED.with(|decided| decided.set(decided.get() + 1));
-        // The panel takes the inspector's whole height, which the window
-        // lays out in this frame: read from the panel's last frame, a
-        // one-step resize from 511 × 490 to 511 × 520 at 18 pt kept the
-        // icons the shorter window took where the labels fit, and nothing
-        // drew another frame.
-        let failed = lineage.error.is_some();
-        let least = |toolbar: &commit_message::Toolbar| {
-            let message = lineage.entry().map(|_| toolbar.revision_message_least());
-            PanelLeast::of(message, failed, window)
-        };
-        let icons = lineage.entry().and_then(|_| whole.with_icon_copies());
-        let labelled_least = least(&whole);
-        let (toolbar, regions) = if labelled_least.total() <= tall {
-            let rows = Rows::measure(lineage, whole.room(), window);
-            let labelled = rows.regions(&labelled_least, tall);
-            icons
-                .map(|icons| (icons, rows.regions(&least(&icons), tall)))
-                .filter(|(_, regions)| regions.hold_more_than(&labelled))
-                .unwrap_or((whole, labelled))
-        } else if let Some((icons, icons_least)) = icons
-            .map(|icons| (icons, least(&icons)))
-            .filter(|(_, least)| least.total() <= tall)
-        {
-            let rows = Rows::measure(lineage, icons.room(), window);
-            (icons, rows.regions(&icons_least, tall))
-        } else {
-            // The scrolling panel holds the more of its parts the shorter
-            // its toolbar.
+        let whole_icons = self
+            .file_history_entry()
+            .and_then(|_| whole.with_icon_copies());
+        let gutter = || {
             let gutter = commit_message::Toolbar::within(
                 width - crate::tags::ScrollCue::gutter(),
                 tall,
                 pinned,
                 window,
             );
-            let gutter = lineage
-                .entry()
+            self.file_history_entry()
                 .and_then(|_| gutter.with_icon_copies())
-                .unwrap_or(gutter);
-            let rows = Rows::measure(lineage, gutter.room(), window);
-            (gutter, rows.regions(&least(&gutter), tall))
+                .unwrap_or(gutter)
         };
-        self.file_history.regions.set(Some(regions));
-        self.file_history.decided.replace(Some(Decided {
-            inputs,
-            toolbar,
-            regions,
-        }));
-        toolbar
-    }
-
-    /// The width the header's rows are laid out in: the room the message
-    /// toolbar has (`commit_message::State::details_room`), inside the
-    /// header's `px_3` as inside the toolbar's, less `gutter`, what the
-    /// header's own scroll cue keeps at its right in place of its trailing
-    /// `px_3` while it scrolls (`tags::ScrollCue::list`): its scrollbar's
-    /// gutter and the ring's room before it, none where it fits. `None`
-    /// where no window lays the inspector out.
-    fn file_history_header_room(&self, gutter: Pixels, window: &Window) -> Option<Pixels> {
-        let room = self.inspector_message.details_room()?;
-        Some(if gutter > Pixels::ZERO {
-            room + window.rem_size() * 0.75 - gutter
-        } else {
-            room
-        })
-    }
-
-    /// The header's top row for the room the inspector gives it, measured
-    /// from the interface font at the interface size (`TopRow`): inside the
-    /// panel's left border and the header's `px_3`, the room the message
-    /// toolbar has (`commit_message::State::details_room`), the title, the
-    /// row's half-rem gap and Close, as the shared `button` helper draws it
-    /// (10 px either side of its 16 px icon, 6 px gap and label, or a 28 px
-    /// square), each on whole device pixels. Close's focus ring lies in the
-    /// gap and the header's padding, inside the header's clip, or, while the
-    /// header scrolls its own rows, its ring's room before the cue's gutter
-    /// (`file_history_header_room`). Labelled where no window lays the
-    /// inspector out.
-    fn file_history_top_row(&self, gutter: Pixels, window: &Window) -> TopRow {
-        use crate::views::{LineKey, cached_width, line_widths, shaped_width};
-        let Some(room) = self.file_history_header_room(gutter, window) else {
-            return TopRow::Labelled;
-        };
-        let key = LineKey::current(window);
-        let scale = window.scale_factor();
-        let drawn = |width: Pixels| px((f32::from(width) * scale).ceil() / scale);
-        let title = drawn(cached_width(&TITLE_WIDTH, &key, || {
-            shaped_width(
-                TITLE,
-                crate::appearance::ui_text(12.),
-                FontWeight::SEMIBOLD,
-                window,
-            )
-        }));
-        let label = cached_width(&CLOSE_LABEL_WIDTH, &key, || {
-            line_widths(&[(CLOSE_LABEL, crate::appearance::ui_text(12.))], window)
-        });
-        let gap = window.rem_size() * 0.5;
-        let labelled = drawn(crate::appearance::ui_size(20. + 16. + 6.) + label);
-        if title + gap + labelled <= room {
-            TopRow::Labelled
-        } else if title + gap + drawn(crate::appearance::ui_size(28.)) <= room {
-            TopRow::Icon
-        } else {
-            TopRow::Bare
+        let slot = self.file_history.ui.decide_toolbar(
+            active,
+            PanelFrame {
+                width,
+                tall,
+                pinned,
+            },
+            metrics(whole),
+            whole_icons.map(metrics),
+            || metrics(gutter()),
+            window,
+        );
+        match slot {
+            ToolbarSlot::Whole => whole,
+            ToolbarSlot::WholeIcons => whole_icons.unwrap_or(whole),
+            ToolbarSlot::Gutter | ToolbarSlot::GutterIcons => gutter(),
         }
     }
 
-    /// Whether Newer page and Older page keep their labels in the footer,
-    /// which lays its rows out in the room the header's are
-    /// (`file_history_header_room`, `gutter` its own cue's;
-    /// `page_labels_fit`), where no regions were decided for the frame
-    /// (`Regions`). Labelled where no window lays the inspector out.
-    fn file_history_page_labels(&self, gutter: Pixels, window: &Window) -> bool {
-        self.file_history_header_room(gutter, window)
-            .is_none_or(|room| page_labels_fit(room, window))
+    #[cfg(test)]
+    fn file_history_header_room(&self, gutter: Pixels, window: &Window) -> Option<Pixels> {
+        gitturtle_history_ui::file_history::header_room(
+            self.inspector_message.details_room(),
+            gutter,
+            window,
+        )
     }
 
     /// The control an inspection opened now gives focus back to as it
@@ -1779,10 +663,12 @@ impl GitTurtle {
             .is_active()
             .then(|| Box::new(std::mem::take(&mut self.file_history)));
         self.file_history = State {
-            lineage: Some(lineage),
+            ui: gitturtle_history_ui::file_history::State {
+                lineage: Some(lineage),
+                ..Default::default()
+            },
             previous,
             retained: Some(Box::new(retained)),
-            ..Default::default()
         };
         self.mode = WorkspaceMode::Compare;
         self.sidebar = false;
@@ -1890,7 +776,7 @@ impl GitTurtle {
                 if this.generation != generation {
                     return;
                 }
-                let Some(lineage) = this.workspace.file_history.lineage.as_mut() else {
+                let Some(lineage) = this.workspace.file_history.ui.lineage.as_mut() else {
                     return;
                 };
                 if this.path.as_ref() != Some(&repository)
@@ -1901,7 +787,7 @@ impl GitTurtle {
                 {
                     return;
                 }
-                this.workspace.file_history.task = None;
+                this.workspace.file_history.ui.task = None;
                 let selected = match result {
                     Ok(Output::FileHistory(page)) => {
                         if lineage.accept(request, page) {
@@ -1940,10 +826,10 @@ impl GitTurtle {
     /// and focus stayed on its handle, where no key reached anything until
     /// the page landed, or, where it landed empty, until a click.
     fn forget_failed_page(&mut self, window: &mut Window, cx: &mut App) {
-        if self.file_history.reveals.failure.holds_focus(window, cx) {
-            window.focus(&self.file_focus, cx);
-        }
-        self.file_history.reveals.failure = FocusReveal::new(Trigger::Keyboard);
+        self.workspace
+            .file_history
+            .ui
+            .forget_failed_page(&self.file_focus, window, cx);
     }
 
     fn select_file_revision(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -2016,654 +902,36 @@ impl GitTurtle {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(lineage) = self.file_history.lineage.as_ref() else {
-            return div().into_any_element();
-        };
-        let p = palette(cx);
-        let busy = lineage.pending.is_some();
-        let newer = lineage.destination(-1, false).is_some();
-        let older = lineage.destination(1, false).is_some();
-        let count = lineage.page.as_ref().map_or(0, |page| page.entries.len());
-        let next_page = lineage.page.as_ref().and_then(|page| page.next_offset);
-        let previous_page = lineage.offset.checked_sub(PAGE_SIZE);
-        let retry = lineage.last_request;
-        let entry = lineage.entry();
-        let copy_path = lineage.path.display().to_string();
-        let path = copy_path.clone();
-        let path_mark = copy_feedback::Mark::new("copy-history-path", &lineage.path);
-        let path_copy = path_mark.clone();
-        let message = entry.map(|_| {
-            self.inspector_message
-                .revision_message_least()
-                .unwrap_or_default()
-        });
-        let least = PanelLeast::of(message, lineage.error.is_some(), window);
-        let reveals = &self.file_history.reveals;
-        let room = crate::appearance::button_ring_room(cx);
-        // Each region reveals the control focus moves onto in its own rows;
-        // the panel's reveal runs the region's again first where focus lies
-        // there, so both show it whole in the frame that first draws it.
-        for region in [&reveals.header, &reveals.failure, &reveals.footer] {
-            region.reveal(window, cx);
-        }
-        reveals.panel.reveal(window, cx);
-        // While it scrolls, the panel keeps its cue's gutter at its right,
-        // which its toolbar and message are laid out without
-        // (`GitTurtle::message_toolbar`).
-        let cue = crate::tags::ScrollCue::revealing(&reveals.panel, Pixels::ZERO);
-        // The header and the footer cue their own rows' scroll on the
-        // panel's surface, a scrollbar along a track a thumb moves on and
-        // otherwise a fade at each edge their rows continue past, their rows
-        // keeping the ring's room before the gutter, as Blame's footer does.
-        // Whether each scrolls, and so keeps the gutter, is decided with the
-        // message toolbar from the room their rows have without it and the
-        // panel's height in this frame, never from whether they scrolled in
-        // their last (`Regions`, `GitTurtle::message_toolbar`).
-        let from = lineage.anchor_line();
-        let status = lineage.status();
-        let regions = self.file_history.regions.get();
-        // The header's and the footer's dividers, which each region holds
-        // beside its scrolling rows (`tags::ScrollCue::divider`).
-        let divider = crate::tags::ScrollCue::divider_height(window);
-        // The message and details as measured, which the message panel's
-        // height in this frame, and so a failed page's notice's, follows.
+        let entry = self
+            .file_history
+            .lineage
+            .as_ref()
+            .and_then(|lineage| lineage.entry());
         let extent =
             entry.and_then(|entry| self.message_extent(&entry.commit, Some(entry), window, cx));
-        let error_scrolls = regions
-            .zip(self.file_history_header_room(Pixels::ZERO, window))
-            .zip(lineage.error.as_deref())
-            .and_then(|((regions, room), error)| {
-                let message = match entry {
-                    Some(_) => self
-                        .inspector_message
-                        .revision_panel_height(extent, regions.body)?,
-                    None => Pixels::ZERO,
-                };
-                Some(failure_error_scrolls(
-                    self.file_history.error_lines(error, room, window),
-                    &least,
-                    regions.body,
-                    message,
-                    window,
-                ))
-            });
-        let decide = |cue: crate::tags::ScrollCue, scrolls: Option<bool>| match scrolls {
-            Some(scrolls) => cue.decided(scrolls),
-            None => cue,
+        let regions = self.file_history.regions.get();
+        let message_panel_height = regions.zip(entry).and_then(|(regions, _)| {
+            self.inspector_message
+                .revision_panel_height(extent, regions.body)
+        });
+        let message_element =
+            entry.map(|entry| self.render_commit_message(&entry.commit, true, extent, window, cx));
+        let view = gitturtle_history_ui::host::FileHistoryView {
+            details_room: self.inspector_message.details_room(),
+            message_least: entry.map(|_| {
+                self.inspector_message
+                    .revision_message_least()
+                    .unwrap_or_default()
+            }),
+            message_panel_height,
+            message_element,
+            row_marker: self.selected_row_marker(cx),
+            file_focus: self.file_focus.clone(),
+            focus_ring: &self.focus_ring,
         };
-        let header_cue = decide(
-            crate::tags::ScrollCue::revealing(&reveals.header, room)
-                .on(crate::tags::Surface::Panel),
-            regions.map(|regions| regions.header_scrolls),
-        );
-        let footer_cue = decide(
-            crate::tags::ScrollCue::revealing(&reveals.footer, room)
-                .on(crate::tags::Surface::Panel),
-            regions.map(|regions| regions.footer_scrolls),
-        );
-        let header_gutter = if header_cue.kept() {
-            crate::tags::ScrollCue::gutter() + room
-        } else {
-            Pixels::ZERO
-        };
-        let footer_gutter = if footer_cue.kept() {
-            crate::tags::ScrollCue::gutter() + room
-        } else {
-            Pixels::ZERO
-        };
-        // The revisions cue their own scroll on the panel too, the track kept
-        // the ring's room inside the list's edge, where its ring lies.
-        let revisions_cue =
-            crate::tags::ScrollCue::new(&self.file_history.scroll.0.borrow().base_handle, room)
-                .on(crate::tags::Surface::Panel);
-        let top_row = self.file_history_top_row(header_gutter, window);
-        // Newer page and Older page, labelled where the wider label fits the
-        // footer's room and the footer holds them, else each the shared
-        // chevron turned up or down (`Regions`, `file_history_page_labels`),
-        // named and tooltipped by its label.
-        let page_labels = regions.map_or_else(
-            || self.file_history_page_labels(footer_gutter, window),
-            |regions| regions.page_labels,
-        );
-        let page_button = |id: &'static str, label: &'static str, turn: f32| {
-            if page_labels {
-                button(id, label, "", false).flex_shrink_0()
-            } else {
-                crate::views::compact_control_name(
-                    button(id, "", "chevron", false)
-                        .icon(
-                            gpui_kit::component::Icon::default()
-                                .path("icons/chevron.svg")
-                                .size(crate::appearance::ui_size(16.))
-                                .rotate(gpui_kit::percentage(turn)),
-                        )
-                        .tooltip(label)
-                        .flex_shrink_0(),
-                    id,
-                    label,
-                )
-            }
-        };
-        // The anchor's line keeps its whole measured line beside its copy
-        // control, or the header's whole row where that is narrower, and
-        // below that the control moves beneath it, on its left edge: at 18 pt
-        // in a 461 px window the line, given no least, was 61 to 80 px wide
-        // beside the control and wrapped to about 135 px.
-        let from_least = self
-            .file_history_header_room(header_gutter, window)
-            .map(|room| {
-                let line = crate::views::laid_out_text_width(
-                    crate::views::cached_text_width(&FROM_WIDTH, &from, window, || {
-                        crate::views::line_widths(
-                            &[(&from, crate::appearance::ui_text(10.))],
-                            window,
-                        )
-                    }),
-                    window,
-                );
-                (line <= room).then_some(line)
-            });
-        cue.list(div()
-            .on_children_prepainted(cue.observe(reveals.panel.observe()))
-            // A panel shorter than its parts' least heights scrolls.
-            .id("file-history-panel")
-            .debug_selector(|| "file-history-panel".into())
-            .overflow_y_scroll()
-            .track_scroll(reveals.panel.scroll())
-            .size_full()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .bg(rgb(p.panel))
-            .border_l_1()
-            .border_color(rgb(p.border))
-            .child({
-                let header = header_cue.list(div()
-                    .on_children_prepainted(header_cue.observe(reveals.header.observe()))
-                    .id("file-history-header")
-                    .overflow_y_scroll()
-                    .track_scroll(reveals.header.scroll())
-                    .min_h_0()
-                    .px_3()
-                    .py_3()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    // DESIGN.md's responsive order: Close becomes its icon,
-                    // then the title goes; Close is never cut (`TopRow`).
-                    .child(
-                        div()
-                            .debug_selector(|| "file-history-top-row".into())
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .when(top_row != TopRow::Bare, |row| {
-                                row.child(
-                                    div()
-                                        .debug_selector(|| "file-history-title".into())
-                                        .flex_shrink_0()
-                                        .text_size(crate::appearance::ui_text(12.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(TITLE),
-                                )
-                            })
-                            // Alone, it keeps the trailing edge it has beside the title.
-                            .when(top_row == TopRow::Bare, |row| row.justify_end())
-                            .child({
-                                let close = if top_row == TopRow::Labelled {
-                                    button("close-file-history", CLOSE_LABEL, "arrow-left", false)
-                                } else {
-                                    button("close-file-history", "", "arrow-left", false)
-                                        .tooltip(CLOSE_TOOLTIP)
-                                };
-                                let close = crate::views::compact_control_name(
-                                    close.flex_shrink_0(),
-                                    "close-file-history",
-                                    CLOSE_NAME,
-                                )
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.back_to_history(window, cx);
-                                }));
-                                reveals.track(
-                                    &reveals.header,
-                                    "close-file-history",
-                                    close,
-                                    room,
-                                    cx,
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id("file-history-anchor-path")
-                            .debug_selector(|| "file-history-anchor-path".into())
-                            // Its whole line, as `file_history_header_height`
-                            // measures it: it clips its text, which leaves it
-                            // no least height of its own, so a header shorter
-                            // than its rows squeezed it, from 21 to 8 px at
-                            // 14 pt in a 472 × 1,000 window, rather than
-                            // scroll where it was decided to.
-                            .flex_shrink_0()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(crate::appearance::ui_text(12.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
-                            .child(copy_path.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .debug_selector(|| "file-history-from".into())
-                                    .flex_1()
-                                    // Its whole line, else the whole row, in
-                                    // which it wraps rather than run past the
-                                    // header; the control wraps beneath it.
-                                    .map(|line| match from_least {
-                                        Some(Some(least)) => line.min_w(least),
-                                        Some(None) => line.min_w(relative(1.)),
-                                        None => line.min_w_0(),
-                                    })
-                                    .text_size(crate::appearance::ui_text(10.))
-                                    .text_color(rgb(p.muted))
-                                    .child(from),
-                            )
-                            .child({
-                                let copy = copy_feedback::copy_button(
-                                    path_mark,
-                                    "",
-                                    "Copy file history's anchor path",
-                                    cx,
-                                )
-                                .on_click(move |_, window, cx| {
-                                    copy_feedback::copy(
-                                        window,
-                                        cx,
-                                        Some(path_copy.clone()),
-                                        "file path",
-                                        copy_path.clone(),
-                                    )
-                                });
-                                reveals.track(&reveals.header, "copy-history-path", copy, room, cx)
-                            }),
-                    )
-                    .child(
-                        div()
-                            .text_size(crate::appearance::ui_text(10.))
-                            .text_color(rgb(p.muted))
-                            .child(FOLLOWS),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_2()
-                            .child({
-                                let newer = button("newer-file-revision", "Newer", "", false)
-                                    .disabled(!newer)
-                                    .accessibility_label("Previous newer file revision")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.move_file_history_revision(-1, false, window, cx);
-                                    }));
-                                reveals.track(&reveals.header, "newer-file-revision", newer, room, cx)
-                            })
-                            .child({
-                                let older = button("older-file-revision", "Older", "", false)
-                                    .disabled(!older)
-                                    .accessibility_label("Next older file revision")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.move_file_history_revision(1, false, window, cx);
-                                    }));
-                                reveals.track(&reveals.header, "older-file-revision", older, room, cx)
-                            })
-                            .child(
-                                div()
-                                    .debug_selector(|| "file-history-revision-number".into())
-                                    .flex_1()
-                                    .text_size(crate::appearance::ui_text(10.))
-                                    .text_color(rgb(p.muted))
-                                    .child(lineage.selected.map_or(String::new(), |index| {
-                                        format!("Revision {}", lineage.offset + index + 1)
-                                    })),
-                            ),
-                    ), "file-history-header-scrollbar")
-                    // The scrolling node itself gives way, its cue drawn over
-                    // it adding no node (`tags::Cued`).
-                    .debug_selector(|| "file-history-header".into());
-                // As tall as `Regions` decided less its divider, or, where no
-                // window lays the inspector out, its rows within its share
-                // with its divider, as `Regions` weighs them.
-                match regions {
-                    Some(regions) => header
-                        .h(regions.header - divider)
-                        .flex_none()
-                        .into_any_element(),
-                    None => div()
-                        .flex()
-                        .flex_col()
-                        .max_h(relative(0.30))
-                        .flex_shrink(1.)
-                        .min_h(least.header)
-                        .child(header.flex_shrink(1.).min_h(least.header - divider))
-                        .child(crate::tags::ScrollCue::divider(rgb(p.border)))
-                        .into_any_element(),
-                }
-            })
-            // Its divider stands below it, beside the list rather than on it,
-            // so it takes nothing from what the header scrolls, its fades or
-            // its track (`tags::ScrollCue::divider`).
-            .when(regions.is_some(), |panel| {
-                panel.child(crate::tags::ScrollCue::divider(rgb(p.border)))
-            })
-            .child(div().flex_1().min_h(least.body).flex().flex_col()
-                // As tall as the message and the revision's details where
-                // they fit, as History's panel is, at most its share here.
-                // Its controls keep their own focus handles, so the panel
-                // reveals the message panel whole as one region.
-                .children(entry.map(|entry| {
-                    let message = self.render_commit_message(&entry.commit, true, extent, window, cx);
-                    reveals.panel.region(MESSAGE_REGION, room, message, cx)
-                }))
-            .children(lineage.error.as_ref().map(|error| {
-                // The notice and its message each cue their own scroll, as
-                // every scrolling region does, their fades dissolving into
-                // the notice's removed background: both once scrolled with
-                // nothing to say so. The message gives way inside the notice
-                // down to its line, so the notice holds Retry page whole and
-                // only the message scrolls: at 18 pt in a 461 × 420 window
-                // both scrolled, and a wheel over the message moved only it,
-                // leaving Retry page below the notice's fold.
-                let surface = crate::tags::Surface::Removed;
-                let failure_cue = crate::tags::ScrollCue::revealing(&reveals.failure, room).on(surface);
-                // Its ring's room around its text, inside the notice's own
-                // padding, so its ring clears the letters on every side
-                // while the text keeps the notice's left edge and its wrap
-                // room: drawn on the text's own edge, the ring lay over the
-                // first column of letters and, at its one-line height, across
-                // the descenders (18 pt in a 461 × 420 window). Its cue keeps
-                // that room too, as the tag dialog's list's does, so its
-                // track lies inside its ring: built with none, the track ran
-                // under the ring.
-                let inset = window.pixel_snap(room);
-                let error_cue = decide(
-                    crate::tags::ScrollCue::new(&lineage.error_scroll, inset).on(surface),
-                    error_scrolls,
-                );
-                // While it scrolls, the message is a Tab stop before Retry
-                // page that Up and Down scroll by a line, ringed on its own
-                // edge and revealed whole in the notice and the panel as
-                // Retry page is, as a Git LFS preview's and the rewritten
-                // series' over-tall failures are; its text is static text,
-                // read whole wherever it is scrolled to. As plain text with no
-                // stop, a keyboard could not bring a long message's rest into
-                // view and a screen reader found none of it.
-                let overflows = error_cue.kept();
-                let error_focus = reveals.failure.focus(ERROR_REGION, cx);
-                // A message that stops scrolling while it holds focus, as a
-                // taller window lets it fit, keeps focus, as the LFS line and
-                // the rewritten series' failure do: its handle stays tracked
-                // while it holds focus, no longer a stop, so nothing new is
-                // spoken, Tab goes on from it to Retry page and Shift+Tab
-                // from Retry page passes it; once focus leaves, it is
-                // tracked no more. Untracked, focus fell to the window root
-                // and Tab started again from the window's first stop; moved
-                // to Retry page, focus went where the person had not sent it.
-                let tracked = overflows || error_focus.is_focused(window);
-                let keys = lineage.error_scroll.clone();
-                let step = least.error_line;
-                let own = reveals.failure.control(error_focus.clone(), room);
-                let in_panel = reveals.panel.control_within(error_focus.clone(), room, &reveals.failure);
-                failure_cue.list(div()
-                    .on_children_prepainted(failure_cue.observe(reveals.failure.observe()))
-                    .id("file-history-failure")
-                    .debug_selector(|| "file-history-failure".into())
-                    .overflow_y_scroll()
-                    .track_scroll(reveals.failure.scroll())
-                    .min_h_0()
-                    .px_3()
-                    // The message's ring takes its room above the text from
-                    // this padding, so the text and the notice's rows stay
-                    // where they were: half a rem, as below the message and
-                    // below Retry page, which layout puts on the device
-                    // pixel as it does those (`failure_error_scrolls`).
-                    .pt(window.rem_size() * 0.5 - inset)
-                    .pb_2()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(error_cue.list(
-                        div()
-                            .on_children_prepainted(error_cue.observe(|_, _, _| {}))
-                            .id(ERROR_REGION)
-                            .debug_selector(|| ERROR_REGION.into())
-                            .max_h(px(100.) + inset * 2.)
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .track_scroll(&lineage.error_scroll)
-                            .when(tracked, |region| {
-                                region
-                                    // The handle carries the Tab stop: GPUI
-                                    // ignores the `tab_stop` of the div that
-                                    // tracks it.
-                                    .track_focus(&error_focus.clone().tab_stop(overflows))
-                                    .role(Role::Group)
-                                    .aria_label(ERROR_LABEL)
-                                    .on_key_down(cx.listener(
-                                        move |_, event: &KeyDownEvent, _, cx| {
-                                            let down = match event.keystroke.key.as_str() {
-                                                "up" => false,
-                                                "down" => true,
-                                                _ => return,
-                                            };
-                                            let at = -keys.offset().y;
-                                            let end = keys.max_offset().y.max(Pixels::ZERO);
-                                            let to = (if down { at + step } else { at - step })
-                                                .clamp(Pixels::ZERO, end);
-                                            if to != at {
-                                                keys.set_offset(point(keys.offset().x, -to));
-                                                cx.notify();
-                                            }
-                                            cx.stop_propagation();
-                                        },
-                                    ))
-                            })
-                            // Its ring's room on every side, which its
-                            // cue widens at its right to its gutter where it
-                            // scrolls (`tags::ScrollCue::trailing`).
-                            .p(inset)
-                            .text_size(crate::appearance::ui_text(11.))
-                            .text_color(rgb(p.warning))
-                            .child(crate::native_accessibility::text(ERROR_TEXT, error.clone())),
-                        "file-history-error-scrollbar",
-                    )
-                    // Its margins give the ring's room back to the notice.
-                    .mx(-inset)
-                    .mb(-inset)
-                    // It gives way, down to a line.
-                    .flex_shrink(1.)
-                    .min_h(least.error_line + inset * 2.)
-                    // Its ring on its own edge, inside its clip, over the
-                    // text, so none of it moves; and where it lies, for the
-                    // notice's and the panel's reveals.
-                    .children(self.focus_ring.edge(&error_focus, rgb(p.accent)))
-                    .on_children_prepainted(move |bounds, window, cx| {
-                        own(bounds.clone(), window, cx);
-                        in_panel(bounds, window, cx);
-                    }))
-                    .child({
-                        let retry = button(RETRY_PAGE, "Retry page", "refresh", false)
-                            .disabled(busy || retry.is_none())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if let Some(request) = retry {
-                                    this.load_file_history_page(
-                                        request.offset,
-                                        request.position,
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            }));
-                        reveals.track(&reveals.failure, RETRY_PAGE, retry, room, cx)
-                    }), "file-history-failure-scrollbar")
-                    // It gives way to the revisions' whole row down to its
-                    // least, and carries the notice's fill.
-                    .max_h(relative(0.35))
-                    .flex_shrink(1.)
-                    .min_h(least.failure)
-                    .bg(rgb(p.removed_background))
-            }))
-            .child(
-                crate::native_accessibility::clips_children(div()
-                    // The list's rows report where it lies, so the panel
-                    // reveals it whole in the frame Tab first draws it: the
-                    // kit's `on_prepaint` canvas, absolute with no insets,
-                    // lay at the list's foot and reported it a list lower.
-                    .on_children_prepainted(revisions_cue.observe(
-                        reveals.panel.control(self.file_focus.clone(), room),
-                    ))
-                    .id("file-revision-list").debug_selector(|| "file-revision-list".into())
-                    .role(Role::ListBox)
-                    .aria_label("File revisions, newest first")
-                    .tab_stop(true)
-                    .key_context("GitTurtleList")
-                    .track_focus(&self.file_focus)
-                    .on_action(cx.listener(
-                        |this, _: &gpui_kit::component::input::Copy, window, cx| {
-                            this.copy_list_item(crate::views::ListCopy::RevisionHash, window, cx)
-                        },
-                    ))
-                    .flex_1()
-                    .relative()
-                    // One whole row, which a failed page's notice gives way to.
-                    .min_h(least.row)
-                    .child(if count == 0 {
-                        empty(
-                            if busy {
-                                "Reading file history…"
-                            } else {
-                                "No revisions in this lineage"
-                            },
-                            "History starts at the chosen commit and follows its first parents.",
-                        )
-                    } else {
-                        // Its rows end at the gutter the cue keeps while they
-                        // overflow, and its track lies in that gutter inside
-                        // the ring's room, so the ring on the list's edge
-                        // stays whole: the list once scrolled with nothing
-                        // to say so.
-                        revisions_cue.around(
-                            uniform_list(
-                                "file-revisions",
-                                count,
-                                cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                                    range
-                                        .map(|index| this.render_revision_row(index, cx))
-                                        .collect::<Vec<_>>()
-                                }),
-                            )
-                            .size_full()
-                            .track_scroll(&self.file_history.scroll)
-                            .pr(revisions_cue.trailing()),
-                            "file-revisions-scrollbar",
-                        )
-                        .size_full()
-                        .into_any_element()
-                    })
-                    // Its keyboard ring on its own edge, over the rows, so
-                    // none of them moves.
-                    .children(self.focus_ring.edge(&self.file_focus, rgb(p.accent)))),
-            )
-            )
-            // The footer's divider stands above it, beside the list, as the
-            // header's stands below the header.
-            .when(regions.is_some(), |panel| {
-                panel.child(crate::tags::ScrollCue::divider(rgb(p.border)))
-            })
-            .child({
-                let footer = footer_cue.list(div()
-                    .on_children_prepainted(footer_cue.observe(reveals.footer.observe()))
-                    .id("file-history-footer")
-                    .overflow_y_scroll()
-                    .track_scroll(reveals.footer.scroll())
-                    .min_h_0()
-                    .p_3()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_size(crate::appearance::ui_text(10.))
-                            .text_color(rgb(p.muted))
-                            .child(status),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_2()
-                            .child({
-                                // Whole inside the room the footer's gutter
-                                // leaves, labelled or its icon: at 18 pt in
-                                // a 461 × 490 window Older page, 128 px, ran
-                                // 8 px into its 120 px room's gutter.
-                                let newer = page_button("newer-file-page", NEWER_PAGE, 0.75)
-                                    .disabled(busy || previous_page.is_none())
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if let Some(offset) = previous_page {
-                                            this.load_file_history_page(
-                                                offset,
-                                                Position::First,
-                                                window,
-                                                cx,
-                                            );
-                                        }
-                                    }));
-                                reveals.track(&reveals.footer, "newer-file-page", newer, room, cx)
-                            })
-                            .child({
-                                let older = page_button("older-file-page", OLDER_PAGE, 0.25)
-                                    .disabled(busy || next_page.is_none())
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if let Some(offset) = next_page {
-                                            this.load_file_history_page(
-                                                offset,
-                                                Position::First,
-                                                window,
-                                                cx,
-                                            );
-                                        }
-                                    }));
-                                reveals.track(&reveals.footer, "older-file-page", older, room, cx)
-                            }),
-                    ), "file-history-footer-scrollbar")
-                    .debug_selector(|| "file-history-footer".into());
-                match regions {
-                    Some(regions) => footer
-                        .h(regions.footer - divider)
-                        .flex_none()
-                        .into_any_element(),
-                    None => div()
-                        .flex()
-                        .flex_col()
-                        .max_h(relative(0.25))
-                        .flex_shrink(1.)
-                        .min_h(least.footer)
-                        .child(crate::tags::ScrollCue::divider(rgb(p.border)))
-                        .child(footer.flex_shrink(1.).min_h(least.footer - divider))
-                        .into_any_element(),
-                }
-            }), "file-history-panel-scrollbar")
-            .size_full()
-            .min_w_0()
-            .into_any_element()
+        let host: Rc<dyn gitturtle_history_ui::host::FileHistoryHost> =
+            Rc::new(AppFileHistoryHost(cx.entity().downgrade()));
+        self.file_history.render(view, host, window, cx)
     }
 
     /// Each line is selectable after the message in `selection`'s document.
@@ -2673,145 +941,9 @@ impl GitTurtle {
         selection: &commit_message::Selection,
         cx: &App,
     ) -> AnyElement {
-        let p = palette(cx);
-        let before = entry
-            .change
-            .old_path
-            .as_ref()
-            .map_or("Absent".into(), |path| path.display().to_string());
-        let after = entry
-            .change
-            .new_path
-            .as_ref()
-            .map_or("Absent (deleted)".into(), |path| path.display().to_string());
-        let [author, revision, parent, paths] = selection.metadata([
-            format!(
-                "{} · {}",
-                commit_message::summary(&entry.commit.author),
-                full_date(entry.commit.timestamp)
-            )
-            .into(),
-            format!(
-                "{} · {}",
-                short_oid(&entry.commit.oid),
-                entry.change.status.label()
-            )
-            .into(),
-            entry
-                .parent_oid
-                .as_ref()
-                .map_or(
-                    "Root revision · compared with an empty tree".into(),
-                    |parent| format!("Compared with first parent {}", short_oid(parent)),
-                )
-                .into(),
-            if before == after {
-                before
-            } else {
-                format!("Before: {before}\nAfter: {after}")
-            }
-            .into(),
-        ]);
-        // Inset as the commit's metadata is (`render_commit_metadata`), and
-        // ending at its last row, so details that fit draw no scrollbar.
-        div()
-            .id("file-revision-details")
-            .debug_selector(|| "file-revision-details".into())
-            .min_w_0()
-            .px_3()
-            .pt_3()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .text_size(appearance::ui_text(11.))
-            .text_color(rgb(p.muted))
-            .child(author)
-            .child(revision)
-            .child(parent)
-            .child(
-                div()
-                    .debug_selector(|| "file-revision-paths".into())
-                    .text_color(rgb(p.text))
-                    .child(paths),
-            )
-            .into_any_element()
-    }
-
-    fn render_revision_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(lineage) = self.file_history.lineage.as_ref() else {
-            return div().into_any_element();
-        };
-        let Some(entry) = lineage
-            .page
-            .as_ref()
-            .and_then(|page| page.entries.get(index))
-        else {
-            return div().into_any_element();
-        };
-        let p = palette(cx);
-        let active = lineage.selected == Some(index);
-        let enabled = lineage.pending.is_none();
-        let path = entry.change.path().display().to_string();
-        let detail = format!(
-            "{} · {} · {}",
-            short_oid(&entry.commit.oid),
-            entry.change.status.label(),
-            commit_message::summary(&entry.commit.author)
-        );
-        let subject = commit_message::summary(&entry.commit.subject);
-        let tooltip = format!("{subject}\n{detail}\n{path}");
-        div()
-            .id(("file-revision", index))
-            .debug_selector(move || format!("file-revision-{index}"))
-            .role(Role::ListBoxOption)
-            .aria_selected(active)
-            .when(active, |row| row.aria_active_descendant())
-            .aria_label(format!("{subject} · {detail}"))
-            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-            .h(crate::appearance::ui_size(68.))
-            .w_full()
-            .px_3()
-            .py_2()
-            .flex()
-            .flex_col()
-            .justify_center()
-            .gap_1()
-            .border_l_2()
-            .border_color(if active {
-                self.selected_row_marker(cx)
-            } else {
-                rgb(p.panel)
-            })
-            .bg(rgb(if active { p.selected } else { p.panel }))
-            .hover(|style| style.bg(rgb(p.row_hover(active))))
-            .when(enabled, |element| element.cursor_pointer())
-            .child(
-                div()
-                    .truncate()
-                    .text_size(crate::appearance::ui_text(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(subject),
-            )
-            .child(
-                div()
-                    .truncate()
-                    .text_size(crate::appearance::ui_text(10.))
-                    .text_color(rgb(p.muted))
-                    .child(detail),
-            )
-            .child(
-                div()
-                    .truncate()
-                    .text_size(crate::appearance::ui_text(10.))
-                    .text_color(rgb(p.muted))
-                    .child(path),
-            )
-            .on_click(
-                cx.listener(move |this, _, window, cx| {
-                    this.select_file_revision(index, window, cx)
-                }),
-            )
-            .into_any_element()
+        let lines = revision_metadata_lines(entry, &full_date(entry.commit.timestamp));
+        let fields = selection.metadata(lines);
+        render_revision_metadata_fields(fields.map(IntoElement::into_any_element), cx)
     }
 }
 
@@ -2919,7 +1051,10 @@ pub(crate) mod tests {
                 let expected = commit_message::full_message(&page.entries[0].commit);
                 assert!(lineage.accept(request, page));
                 app.file_history = State {
-                    lineage: Some(lineage),
+                    ui: gitturtle_history_ui::file_history::State {
+                        lineage: Some(lineage),
+                        ..Default::default()
+                    },
                     retained: Some(Box::new(retained)),
                     ..State::default()
                 };
@@ -2987,7 +1122,10 @@ pub(crate) mod tests {
                 assert!(lineage.accept(request, page(&lineage, 5, None)));
                 lineage.selected = Some(3);
                 app.file_history = State {
-                    lineage: Some(lineage),
+                    ui: gitturtle_history_ui::file_history::State {
+                        lineage: Some(lineage),
+                        ..Default::default()
+                    },
                     retained: Some(Box::new(retained)),
                     ..State::default()
                 };
@@ -3008,104 +1146,6 @@ pub(crate) mod tests {
         cx.update(|window, cx| selection.select_all(window, cx));
         focus(cx);
         assert_eq!(copy_chord(cx), "Revision 3");
-    }
-
-    #[test]
-    fn superseded_pages_cannot_replace_the_latest_navigation() {
-        let mut state = lineage();
-        let stale = state.begin(0, Position::First);
-        let current = state.begin(PAGE_SIZE, Position::Last);
-        assert!(!state.accept(stale, page(&state, PAGE_SIZE, Some(PAGE_SIZE))));
-        state.fail(stale, "obsolete failure".into());
-        assert_eq!(state.pending, Some(current));
-        assert!(state.error.is_none());
-        assert!(state.accept(current, page(&state, 3, None)));
-        assert_eq!(state.offset, PAGE_SIZE);
-        assert_eq!(state.selected, Some(2));
-    }
-
-    #[test]
-    fn revision_arrows_cross_pages_without_skipping_boundary_entries() {
-        let mut state = lineage();
-        let request = state.begin(0, Position::Last);
-        assert!(state.accept(request, page(&state, PAGE_SIZE, Some(PAGE_SIZE))));
-        assert_eq!(
-            state.destination(1, false),
-            Some(Destination::Page(PAGE_SIZE, Position::First))
-        );
-        let next = state.begin(PAGE_SIZE, Position::First);
-        assert_eq!(state.destination(-1, false), None);
-        assert!(state.accept(next, page(&state, 3, None)));
-        assert_eq!(state.selected, Some(0));
-        assert_eq!(
-            state.destination(-1, false),
-            Some(Destination::Page(0, Position::Last))
-        );
-        assert_eq!(state.destination(1, false), Some(Destination::Revision(1)));
-        state.selected = Some(2);
-        assert_eq!(state.destination(1, false), None);
-    }
-
-    #[test]
-    fn failed_page_keeps_the_previous_revision_and_retry_offset() {
-        let mut state = lineage();
-        let first = state.begin(0, Position::Last);
-        assert!(state.accept(first, page(&state, PAGE_SIZE, Some(PAGE_SIZE))));
-        let selected_oid = state.entry().unwrap().commit.oid.clone();
-        let failed = state.begin(PAGE_SIZE, Position::First);
-        state.fail(failed, "missing local object".into());
-        assert_eq!(state.entry().unwrap().commit.oid, selected_oid);
-        assert_eq!(state.offset, 0);
-        assert_eq!(state.last_request, Some(failed));
-        assert!(state.pending.is_none());
-    }
-
-    #[test]
-    fn anchor_mismatch_and_empty_pages_do_not_invent_a_revision() {
-        let mut state = lineage();
-        let request = state.begin(0, Position::First);
-        let mut wrong = page(&state, 2, None);
-        wrong.anchor = "a".repeat(40);
-        assert!(!state.accept(request, wrong));
-        assert!(state.page.is_none());
-        assert!(state.accept(request, page(&state, 0, None)));
-        assert!(state.entry().is_none());
-        assert_eq!(state.destination(1, false), None);
-        assert_eq!(state.destination(-1, true), None);
-    }
-
-    #[test]
-    fn revision_selection_preserves_rename_and_absent_deletion_sides() {
-        let mut state = lineage();
-        let request = state.begin(0, Position::First);
-        let mut revisions = page(&state, 2, None);
-        let before = PathBuf::from("older/name.txt");
-        let after = state.path.clone();
-        revisions.entries[0].change = change(Some(after.clone()), None);
-        revisions.entries[1].change = change(Some(before.clone()), Some(after.clone()));
-        assert!(state.accept(request, revisions));
-        let deletion = &state.entry().unwrap().change;
-        assert_eq!(deletion.old_path.as_ref(), Some(&after));
-        assert!(deletion.new_path.is_none());
-        assert!(deletion.new_oid.is_none());
-        state.selected = Some(1);
-        let rename = &state.entry().unwrap().change;
-        assert_eq!(rename.old_path.as_ref(), Some(&before));
-        assert_eq!(rename.new_path.as_ref(), Some(&after));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn visually_identical_byte_paths_cannot_receive_each_others_pages() {
-        use std::{ffi::OsString, os::unix::ffi::OsStringExt};
-        let mut state = lineage();
-        state.path = PathBuf::from(OsString::from_vec(b"file-\xff.txt".to_vec()));
-        let request = state.begin(0, Position::First);
-        let mut wrong = page(&state, 1, None);
-        wrong.path = PathBuf::from(OsString::from_vec(b"file-\xfe.txt".to_vec()));
-        assert_eq!(state.path.to_string_lossy(), wrong.path.to_string_lossy());
-        assert!(!state.accept(request, wrong));
-        assert!(state.page.is_none());
     }
 
     /// File history opened as the window leaves for Settings lands its first
@@ -3893,14 +1933,14 @@ pub(crate) mod tests {
                 app.update(cx, |app, cx| {
                     let lineage = app.file_history.lineage.as_mut().unwrap();
                     lineage.error = Some("The page could not be read. ".repeat(3));
-                    lineage.page.as_mut().unwrap().next_offset = Some(PAGE_SIZE);
+                    Arc::make_mut(lineage.page.as_mut().unwrap()).next_offset = Some(PAGE_SIZE);
                     cx.notify();
                 });
             } else {
                 app.update(cx, |app, cx| {
                     let lineage = app.file_history.lineage.as_mut().unwrap();
                     lineage.error = None;
-                    lineage.page.as_mut().unwrap().next_offset = None;
+                    Arc::make_mut(lineage.page.as_mut().unwrap()).next_offset = None;
                     cx.notify();
                 });
             }
@@ -4350,7 +2390,7 @@ pub(crate) mod tests {
         );
         app.update(cx, |app, cx| {
             let lineage = app.file_history.lineage.as_mut().unwrap();
-            lineage.page = Some(page(lineage, 30, None));
+            lineage.page = Some(Arc::new(page(lineage, 30, None)));
             lineage.selected = Some(0);
             cx.notify();
         });
@@ -5098,12 +3138,8 @@ pub(crate) mod tests {
             let decided = app.file_history.decided.borrow();
             let decided = decided.as_ref().expect("a decision");
             let lineage = app.file_history.lineage.as_ref().expect("a lineage");
-            let rows = Rows::measure(lineage, decided.toolbar.room(), window);
-            let least = PanelLeast::of(
-                Some(decided.toolbar.revision_message_least()),
-                false,
-                window,
-            );
+            let rows = Rows::measure(lineage, decided.metrics.room, window);
+            let least = PanelLeast::of(Some(decided.metrics.revision_message_least), false, window);
             let footer = if decided.regions.page_labels {
                 rows.labelled.unwrap_or(rows.icons)
             } else {
@@ -5145,228 +3181,6 @@ pub(crate) mod tests {
     /// most once; the two never take the body below its least as layout lays
     /// it out; and a region that scrolls reaches past what its cue takes as
     /// an end (`tags::AN_END`). Returns the last panel's regions.
-    fn grown(rows: &Rows, least: &PanelLeast, talls: impl Iterator<Item = Pixels>) -> Regions {
-        let scale = rows.scale;
-        let mut last: Option<Regions> = None;
-        for tall in talls {
-            let at = format!(
-                "a {tall:?} panel at scale {scale} with rows {:?} and {:?} over a body \
-                 keeping {:?}",
-                rows.header, rows.icons, least.body
-            );
-            let regions = rows.regions(least, tall);
-            assert!(
-                regions.header + regions.footer + laid_out(least.body, scale) <= tall + SETTLED,
-                "{at} keeps the body's least, {regions:?}"
-            );
-            let footer = match (regions.page_labels, rows.labelled) {
-                (true, Some(labelled)) if !regions.footer_scrolls => labelled,
-                (true, _) => panic!("{at} labels a footer that does not hold them, {regions:?}"),
-                (false, _) => rows.icons,
-            };
-            for (part, scrolls, held, height) in [
-                (
-                    "header",
-                    regions.header_scrolls,
-                    rows.header,
-                    regions.header,
-                ),
-                ("footer", regions.footer_scrolls, footer, regions.footer),
-            ] {
-                assert!(
-                    !scrolls || held - height > crate::tags::AN_END,
-                    "{at}: its {part} scrolls past its cue's end, {regions:?}"
-                );
-            }
-            if let Some(last) = last {
-                assert!(
-                    !(regions.header_scrolls && !last.header_scrolls)
-                        && !(regions.footer_scrolls && !last.footer_scrolls),
-                    "{at}, grown a device pixel, scrolls a region it held, {last:?} then \
-                     {regions:?}"
-                );
-                assert!(
-                    !(last.page_labels && !regions.page_labels),
-                    "{at}, grown a device pixel, gives up Newer page's and Older page's \
-                     labels, {last:?} then {regions:?}"
-                );
-            }
-            last = Some(regions);
-        }
-        last.expect("decided regions")
-    }
-
-    /// The least heights of a panel whose body keeps `body`, its header 40 px
-    /// and its footer 30 px.
-    fn least_over(body: Pixels) -> PanelLeast {
-        use gpui_kit::px;
-        PanelLeast {
-            header: px(40.),
-            body,
-            failure: Pixels::ZERO,
-            error_line: Pixels::ZERO,
-            row: px(68.),
-            footer: px(30.),
-        }
-    }
-
-    /// File History's header and footer as a panel at scale 2 grows half a
-    /// pixel at a time from 425 to 435 px, with header rows 107 px and
-    /// footer rows 83 px over a body keeping 240.5 px (`grown`): the footer
-    /// holds its rows from 429 px on, where they fit its share, the header
-    /// giving it the room the body could not, and the header holds its own
-    /// from 430.5 px, where the panel gives both. Decided against the
-    /// header's share while the header was decided against the footer's own
-    /// height, the footer scrolled a device pixel shorter at 429.5 px and the
-    /// header held its rows in that pixel; at 430 px they swapped, and at
-    /// 430.5 both held: a track moved from the footer to the header and went.
-    #[test]
-    fn a_footer_the_body_refuses_holds_its_rows_as_the_header_gives_way() {
-        use gpui_kit::px;
-        let least = least_over(px(240.5));
-        let rows = Rows {
-            header: px(107.),
-            labelled: None,
-            icons: px(83.),
-            scale: 2.,
-        };
-        for (tall, header_scrolls) in [(429.5, true), (430., true), (430.5, false)] {
-            let regions = rows.regions(&least, px(tall));
-            assert!(
-                !regions.footer_scrolls && regions.footer == px(83.),
-                "a {tall} px panel holds the footer's 83 px of rows, {regions:?}"
-            );
-            assert_eq!(
-                regions.header_scrolls, header_scrolls,
-                "a {tall} px panel decides whether the header scrolls, {regions:?}"
-            );
-        }
-        let last = grown(&rows, &least, (850..=870).map(|half| px(half as f32 / 2.)));
-        assert!(
-            !last.header_scrolls && !last.footer_scrolls,
-            "a 435 px panel holds both, {last:?}"
-        );
-    }
-
-    /// File History's header and footer as panels grow a device pixel at a
-    /// time at scales 1, 1.5 and 2 (`grown`), from 8 px below their rows
-    /// and the body's least together with Newer page's and Older page's
-    /// icons to 8 px above them with their labels, over header rows from 60
-    /// to 220 px, footer rows from 40 to 92 px with their icons, and with
-    /// their labels none, as tall, or a 28 px square and the 6.5 px gap
-    /// taller, where the labels take a second row as they do at 13 pt, and
-    /// bodies keeping 150 to 403 px. Decided beside the footer's scrolled
-    /// height, the header held its rows where a footer that then came to
-    /// hold its own took a device pixel more than the panel grew: with
-    /// header rows 60 px and footer rows 92 px over a body keeping 276.5 px
-    /// at scale 1, it held at 426 px, scrolled at 427 and held again at 428;
-    /// decided against the header's share, a footer the body refused gave
-    /// the header a pixel at scale 2 in 672 of these panels; labelled
-    /// wherever the footer held them, Newer page and Older page on a second
-    /// row scrolled a header their icons left whole in 1,186 of these
-    /// panels at scale 1
-    /// (`a_footer_keeps_its_icons_where_its_labels_would_scroll_the_header`);
-    /// and labelled also where the header scrolled beside them as it did
-    /// beside their icons, the labels went and came back over two pixels:
-    /// with header rows 97 px over footers of 40 and 75 px and a body keeping
-    /// 150 px at scale 1, labels at 320 px, icons at 321 and labels at 322,
-    /// and with header rows 110 px over 40 and 74 px and a body keeping
-    /// 175.3 px, at 363, 364 and 365.
-    #[test]
-    fn as_a_panel_grows_a_region_once_held_stays_held() {
-        use gpui_kit::px;
-        for scale in [1., 1.5, 2.] {
-            // Each panel's header rows, footer rows with Newer page's and
-            // Older page's icons and with their labels, and body's least.
-            let mut panels: Vec<(f32, f32, Option<f32>, f32)> = Vec::new();
-            for header in 0..23 {
-                for footer in 0..9 {
-                    for labelled in [None, Some(0.), Some(28. + 6.5)] {
-                        for body in 0..11 {
-                            let icons = 40. + footer as f32 * 6.5;
-                            panels.push((
-                                60. + header as f32 * 7.25,
-                                icons,
-                                labelled.map(|taller| icons + taller),
-                                150. + body as f32 * 25.3,
-                            ));
-                        }
-                    }
-                }
-            }
-            panels.extend([(97., 40., Some(75.), 150.), (110., 40., Some(74.), 175.3)]);
-            for (header, icons, labelled, body) in panels {
-                let rows = Rows {
-                    header: up(px(header), scale),
-                    labelled: labelled.map(|labelled| up(px(labelled), scale)),
-                    icons: up(px(icons), scale),
-                    scale,
-                };
-                let least = least_over(px(body));
-                let lowest = f32::from(rows.header + rows.icons + least.body);
-                let highest =
-                    f32::from(rows.header + rows.labelled.unwrap_or(rows.icons) + least.body);
-                grown(
-                    &rows,
-                    &least,
-                    (((lowest - 8.) * scale).floor() as i32
-                        ..=((highest + 8.) * scale).ceil() as i32)
-                        .map(|device| px(device as f32 / scale)),
-                );
-            }
-        }
-    }
-
-    /// File History's footer whose Newer page and Older page take a second
-    /// row with their labels, as a panel grows a device pixel at a time at
-    /// scales 1, 1.5 and 2 (`grown`): with header rows 100 px over footer
-    /// rows 60 px with their icons and 94 px with their labels, over a body
-    /// keeping 200 px, and with header rows 60 px over 40 and 75 px over a
-    /// body keeping 175.3 px, the header holds its rows at every height, the
-    /// footer keeping its icons where its labels would scroll them, and
-    /// takes its labels where the header holds its rows beside them too
-    /// (`Rows::regions`). Labelled wherever the footer held them, the first
-    /// held the header at 391 px at scale 1, scrolled it at 392 with the
-    /// labels and held it again at 394, and the second held it at 308 px and
-    /// scrolled it at 309: the content gave way before the labels.
-    #[test]
-    fn a_footer_keeps_its_icons_where_its_labels_would_scroll_the_header() {
-        use gpui_kit::px;
-        for scale in [1., 1.5, 2.] {
-            for (header, icons, labelled, body, from, to) in [
-                (100., 60., 94., 200., 386., 400.),
-                (60., 40., 75., 175.3, 302., 316.),
-            ] {
-                let rows = Rows {
-                    header: up(px(header), scale),
-                    labelled: Some(up(px(labelled), scale)),
-                    icons: up(px(icons), scale),
-                    scale,
-                };
-                let least = least_over(px(body));
-                let devices = (from * scale) as i32..=(to * scale) as i32;
-                for tall in devices.clone().map(|device| px(device as f32 / scale)) {
-                    let regions = rows.regions(&least, tall);
-                    assert!(
-                        !regions.header_scrolls && !regions.footer_scrolls,
-                        "a {tall:?} panel at scale {scale} with header rows {header} px over \
-                         footers of {icons} and {labelled} px holds both, {regions:?}"
-                    );
-                }
-                let last = grown(
-                    &rows,
-                    &least,
-                    devices.map(|device| px(device as f32 / scale)),
-                );
-                assert!(
-                    last.page_labels,
-                    "a {to} px panel at scale {scale} with header rows {header} px labels \
-                     Newer page and Older page, {last:?}"
-                );
-            }
-        }
-    }
-
     /// File History's footer at 13 pt in a 664 × 448.5 window at scale 2,
     /// whose 70.5 px of rows with Newer page and Older page labelled fit its
     /// share but not the 70 px the body leaves beside the header's share,
@@ -5402,12 +3216,8 @@ pub(crate) mod tests {
             let decided = app.file_history.decided.borrow();
             let decided = decided.as_ref().expect("a decision");
             let lineage = app.file_history.lineage.as_ref().expect("a lineage");
-            let rows = Rows::measure(lineage, decided.toolbar.room(), window);
-            let least = PanelLeast::of(
-                Some(decided.toolbar.revision_message_least()),
-                false,
-                window,
-            );
+            let rows = Rows::measure(lineage, decided.metrics.room, window);
+            let least = PanelLeast::of(Some(decided.metrics.revision_message_least), false, window);
             let tall = decided.inputs.tall;
             let footer = rows
                 .labelled
@@ -5511,15 +3321,40 @@ pub(crate) mod tests {
                 let decided = app.file_history.decided.borrow();
                 let decided = decided.as_ref().expect("a decision");
                 let lineage = app.file_history.lineage.as_ref().expect("a lineage");
-                let leasts: Vec<_> = std::iter::once(decided.toolbar)
-                    .chain(decided.toolbar.with_icon_copies())
+                let toolbar = {
+                    let base = commit_message::Toolbar::within(
+                        decided.inputs.width,
+                        decided.inputs.tall,
+                        decided.inputs.pinned,
+                        window,
+                    );
+                    match decided.slot {
+                        ToolbarSlot::Whole => base,
+                        ToolbarSlot::WholeIcons => base.with_icon_copies().unwrap_or(base),
+                        ToolbarSlot::Gutter | ToolbarSlot::GutterIcons => {
+                            let gutter = commit_message::Toolbar::within(
+                                decided.inputs.width - crate::tags::ScrollCue::gutter(),
+                                decided.inputs.tall,
+                                decided.inputs.pinned,
+                                window,
+                            );
+                            if decided.slot == ToolbarSlot::GutterIcons {
+                                gutter.with_icon_copies().unwrap_or(gutter)
+                            } else {
+                                gutter
+                            }
+                        }
+                    }
+                };
+                let leasts: Vec<_> = std::iter::once(toolbar)
+                    .chain(toolbar.with_icon_copies())
                     .map(|toolbar| {
                         PanelLeast::of(Some(toolbar.revision_message_least()), false, window)
                     })
                     .collect();
                 (
                     decided.inputs.tall,
-                    Rows::measure(lineage, decided.toolbar.room(), window),
+                    Rows::measure(lineage, decided.metrics.room, window),
                     leasts,
                 )
             })

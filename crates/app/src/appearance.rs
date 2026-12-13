@@ -10,7 +10,7 @@ pub fn dialog_max_height(window: &gpui_kit::Window) -> gpui_kit::Pixels {
 }
 
 #[cfg(test)]
-#[path = "appearance_tests.rs"]
+#[path = "appearance_tests/mod.rs"]
 mod tests;
 
 #[cfg(all(test, target_os = "linux"))]
