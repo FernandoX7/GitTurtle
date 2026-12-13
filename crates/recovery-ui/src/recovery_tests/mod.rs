@@ -17,14 +17,14 @@ pub(crate) use crate::recovery::{
     build_amend_dialog, list_key_selection, split_message, spoken_page, stash_row_id,
     stash_row_name,
 };
-#[cfg(target_os = "linux")]
-pub(crate) use crate::test_support::assert_the_canvas_keeps_its_ring;
 pub(crate) use crate::test_support::{
     TestRecoveryHost, TestWindowRoot, assert_no_scroll_cue, assert_scroll_cue,
     decorated_patch_content, draw, git, hovered_tooltips, init_window, open_stash_browser,
     painted_fades, painted_fills, rendered, ring_around, scroll_down, set_interface_text_size,
     space, tagged_repository, view_node,
 };
+#[cfg(target_os = "linux")]
+pub(crate) use crate::test_support::{assert_the_canvas_keeps_its_ring, content_mask, holds};
 pub(crate) use gitturtle_core::{GitRepository, MAX_RECOVERY_MESSAGE_BYTES};
 pub(crate) use gitturtle_prefs::CommitDraft;
 #[cfg(target_os = "linux")]

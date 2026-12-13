@@ -235,7 +235,7 @@ async fn a_stashed_models_canvas_keeps_its_ring_while_the_pointer_moves(
         model("2").into_bytes(),
         model("1").into_bytes(),
     );
-    let (_host, _root, browser, cx) = stashed(
+    let (_host, _root, _browser, cx) = stashed(
         cx,
         fixture.path(),
         &[shape],

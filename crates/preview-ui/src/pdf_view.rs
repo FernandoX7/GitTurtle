@@ -132,7 +132,7 @@ impl From<rich_preview::Page> for PreparedPage {
     }
 }
 impl PreparedPage {
-    fn new(
+    pub fn new(
         image: rich_preview::Page,
         text: anyhow::Result<gitturtle_preview::PdfPageText>,
     ) -> Self {
@@ -2416,6 +2416,42 @@ pub mod test_support {
         document.linked.fetch_xor(true, Ordering::Relaxed);
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn select_page(document: &Document, page: usize, partner: Option<&Document>) {
+        document.select(page, partner);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn retain_only_page(document: &Document, kept: usize) {
+        let mut state = document.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.cache.pages.retain(|(page, _, _)| *page == kept);
+        state.cache.bytes = state.cache.pages.iter().map(|page| page.2).sum();
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn set_pending(document: &Document, pending: bool) {
+        document
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pending = pending;
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn set_error(document: &Document, error: Option<String>) {
+        let mut state = document.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.pending = false;
+        state.error = error;
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn insert_prepared_page(document: &Document, index: usize, prepared: PreparedPage) {
+        let mut state = document.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.pending = false;
+        state.error = None;
+        state.cache.insert(index, prepared);
+    }
+
     /// `preview`, a changed PDF's comparison, as the page view draws it once
     /// a first page has been prepared: each side has three pages, Before's
     /// first prepared with its text, so it offers Read page text, and
@@ -3123,7 +3159,7 @@ pub mod tests {
             let (later, _) = before_only(&bytes, 3, 1);
             let content = rich_preview::Comparison {
                 old: Arc::new(first),
-                new: later.old.clone(),
+                new: later.old,
             };
             let (_view, cx) = window(cx, content);
             crate::test_support::draw(cx);

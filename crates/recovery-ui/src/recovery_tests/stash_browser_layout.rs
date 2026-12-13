@@ -242,11 +242,11 @@ async fn a_stashed_document_says_why_on_one_whole_line(cx: &mut gpui_kit::TestAp
     git(repo.path(), &["commit", "--quiet", "-m", "Add a document"]);
     std::fs::write(&document, pdf("second")).unwrap();
     git(repo.path(), &["stash", "push", "-m", "kept for later"]);
-    let (host, root, cx) = window(cx, &repo);
+    let (host, _root, cx) = window(cx, &repo);
     cx.update(|window, cx| appearance::apply_text_sizes(18, 12, window, cx));
     cx.simulate_resize(size(px(1000.), px(680.)));
     draw(cx);
-    cx.update(|window, cx| app.update(cx, |app, cx| app.open_stashes(window, cx)));
+    let browser = open_stash_browser(&host, &repo, cx);
     landed(&browser, cx, "saved-stash-row-0");
     cx.executor()
         .advance_clock(*gpui_kit::component::dialog::ANIMATION_DURATION);
@@ -413,7 +413,7 @@ fn stashed_image<'a>(
         (461., 490., 13),
         (0, present),
     )
-    .1
+    .3
 }
 
 /// The stashed image's comparison as drawn at `text` pt in a `width` ×
@@ -582,10 +582,10 @@ async fn a_stashed_comparison_takes_its_form_in_the_frame_it_is_drawn(
     git(repo.path(), &["commit", "--quiet", "-m", "Add a document"]);
     std::fs::write(&document, pdf("second")).unwrap();
     git(repo.path(), &["stash", "push", "-m", "kept for later"]);
-    let (host, root, cx) = window(cx, &repo);
+    let (host, _root, cx) = window(cx, &repo);
     cx.simulate_resize(size(px(1481.), px(980.)));
     draw(cx);
-    cx.update(|window, cx| app.update(cx, |app, cx| app.open_stashes(window, cx)));
+    let browser = open_stash_browser(&host, &repo, cx);
     landed(&browser, cx, "saved-stash-row-0");
     cx.executor()
         .advance_clock(*gpui_kit::component::dialog::ANIMATION_DURATION);

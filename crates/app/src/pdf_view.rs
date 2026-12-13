@@ -163,11 +163,9 @@ pub(crate) mod tests {
                     cx.update(|window, cx| appearance::apply_text_sizes(text, 12, window, cx));
                     // Both sides on their first page, the second not yet
                     // prepared.
-                    documents[0].select(0, Some(&documents[1]));
+                    select_page(&documents[0], 0, Some(&documents[1]));
                     for document in &documents {
-                        let mut state = document.state.lock().unwrap();
-                        state.cache.pages.retain(|(page, _, _)| *page == 0);
-                        state.cache.bytes = state.cache.pages.iter().map(|page| page.2).sum();
+                        retain_only_page(document, 0);
                     }
                     redraw(cx);
                     let before = page_controls(cx);
@@ -182,9 +180,9 @@ pub(crate) mod tests {
                     // than by helpers that block the page lane: once one
                     // lane for the whole test process, held while bounds
                     // were read, it refused other tests' pages as busy.
-                    documents[0].select(1, Some(&documents[1]));
+                    select_page(&documents[0], 1, Some(&documents[1]));
                     for document in &documents {
-                        document.state.lock().unwrap().pending = true;
+                        set_pending(document, true);
                     }
                     redraw(cx);
                     assert_eq!(
@@ -194,9 +192,10 @@ pub(crate) mod tests {
                     );
                     // Each side's page fails, as a stopped helper's does.
                     for document in &documents {
-                        let mut state = document.state.lock().unwrap();
-                        state.pending = false;
-                        state.error = Some("The PDF renderer stopped on this page.".into());
+                        set_error(
+                            document,
+                            Some("The PDF renderer stopped on this page.".into()),
+                        );
                     }
                     redraw(cx);
                     assert!(
@@ -210,13 +209,11 @@ pub(crate) mod tests {
                     );
                     // A retry brings each page with its text.
                     for document in &documents {
-                        let mut state = document.state.lock().unwrap();
-                        state.error = None;
                         let text = gitturtle_preview::PdfPageText {
                             text: Some("the second page".into()),
                             truncated: false,
                         };
-                        state.cache.insert(1, PreparedPage::new(page(), Ok(text)));
+                        insert_prepared_page(document, 1, PreparedPage::new(page(), Ok(text)));
                     }
                     redraw(cx);
                     assert!(
@@ -247,7 +244,7 @@ pub(crate) mod tests {
             let (content, document) = before_only(&pdf("Read page text reported disabled"), 3, 1);
             // Being prepared, as the page lane holds its request; set here,
             // so the lane is never asked for it.
-            document.state.lock().unwrap().pending = true;
+            set_pending(&document, true);
             let (_view, cx) = window(cx, content);
             let usable = State::Enabled | State::Sensitive;
             let state = |cx: &mut gpui_kit::VisualTestContext, name: &str| {
@@ -263,11 +260,7 @@ pub(crate) mod tests {
                 !state_now.contains(State::Enabled) && !state_now.contains(State::Sensitive),
                 "while its page is prepared: {state_now:?}"
             );
-            {
-                let mut state = document.state.lock().unwrap();
-                state.cache.insert(1, PreparedPage::from(page()));
-                state.pending = false;
-            }
+            insert_prepared_page(&document, 1, PreparedPage::from(page()));
             let state_now = state(cx, "Before: read extracted text from page 2");
             assert!(
                 state_now.contains(usable),

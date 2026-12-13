@@ -13,12 +13,12 @@ pub(crate) use crate::rewrite_review::{
     READING_FILES, READING_PREVIEW, SeriesBrowser, TEXT_MODES, build_series_dialog, content_room,
     rows_shown, series_row_height,
 };
-#[cfg(target_os = "linux")]
-pub(crate) use crate::test_support::assert_the_canvas_keeps_its_ring;
 pub(crate) use crate::test_support::{
     TestRecoveryHost, TestWindowRoot, decorated_patch_content, draw, git, init_window,
     painted_fills, rendered, set_interface_text_size, sha256_hex, tagged_repository,
 };
+#[cfg(target_os = "linux")]
+pub(crate) use crate::test_support::{assert_the_canvas_keeps_its_ring, scroll_down};
 pub(crate) use gitturtle_core::{FileChange, GitRepository, RewriteReview};
 pub(crate) use gitturtle_diff_ui::text;
 pub(crate) use gitturtle_prefs::recovery_drafts;

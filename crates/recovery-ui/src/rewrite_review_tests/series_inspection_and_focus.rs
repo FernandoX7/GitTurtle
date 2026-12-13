@@ -553,7 +553,7 @@ async fn an_inspected_document_says_why_on_one_whole_line(cx: &mut gpui_kit::Tes
     // A fresh repository keeps its branch as a loose reference.
     let head = std::fs::read_to_string(repo.path().join(".git/refs/heads/main")).unwrap();
     let files = repo.changes_with_renames(head.trim(), 0).unwrap();
-    let (host, root, cx) = window(cx, &repo);
+    let (host, _root, cx) = window(cx, &repo);
     cx.update(|_, cx| cx.set_reduce_motion(true));
     for text in [13, 18] {
         let at = format!("the series review at {text} pt in 461 × 490");
@@ -600,10 +600,10 @@ async fn an_inspected_document_says_why_on_one_whole_line(cx: &mut gpui_kit::Tes
             scroll_down(
                 cx,
                 body.origin + point(px(4.), px(4.)),
-                gpui::ScrollDelta::Pixels(point(px(0.), -body.size.height)),
+                ScrollDelta::Pixels(point(px(0.), -body.size.height)),
             );
         }
-        system_preview::tests::a_failed_open_answers_on_one_line(
+        system_preview::test_support::a_failed_open_answers_on_one_line(
             cx,
             &at,
             [
@@ -629,7 +629,7 @@ async fn an_inspected_document_says_why_on_one_whole_line(cx: &mut gpui_kit::Tes
 #[cfg(target_os = "linux")]
 #[gpui_kit::test]
 async fn a_failed_open_at_the_bodys_foot_is_revealed(cx: &mut gpui_kit::TestAppContext) {
-    use system_preview::tests::{queue, seen_as_svg};
+    use system_preview::test_support::{queue, seen_as_svg};
     use {draw, git, rendered, tagged_repository, window};
     let fixture = tempfile::tempdir().unwrap();
     let repo = tagged_repository(fixture.path());
@@ -644,7 +644,7 @@ async fn a_failed_open_at_the_bodys_foot_is_revealed(cx: &mut gpui_kit::TestAppC
     // A fresh repository keeps its branch as a loose reference.
     let head = std::fs::read_to_string(repo.path().join(".git/refs/heads/main")).unwrap();
     let files = repo.changes_with_renames(head.trim(), 0).unwrap();
-    let (host, root, cx) = window(cx, &repo);
+    let (host, _root, cx) = window(cx, &repo);
     cx.update(|_, cx| cx.set_reduce_motion(true));
     {
         let text = 18;
