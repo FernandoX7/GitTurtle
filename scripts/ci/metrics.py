@@ -14,6 +14,7 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -25,6 +26,7 @@ MAX_JOBS = 500
 MAX_STEPS = 100
 MAX_LOG = 1024 * 1024
 MAX_LINE = 16384
+RSS_SAMPLE_INTERVAL_SECONDS = 0.25
 REPOSITORY = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}\Z")
 NAME = re.compile(r"[a-z][a-z0-9-]{0,47}\Z")
 # Saved terminal exports can render ESC as the literal two-character caret form ^[.
@@ -107,6 +109,53 @@ def harmless_lines(text):
 def label(value):
     # Harmless as a value too: a report's JSON stays JSON when its printed lines are made harmless.
     return harmless_lines(sanitize(value))[:160] if value is not None else None
+
+
+def normalize_ru_maxrss(value, platform=None):
+    if type(value) is not int or value < 0:
+        return None
+    target = sys.platform if platform is None else platform
+    return value if target == "darwin" else value * 1024
+
+
+def sample_pg_rss_bytes(pgid):
+    if os.name != "posix" or type(pgid) is not int or pgid <= 0:
+        return None
+    try:
+        result = subprocess.run(
+            ["ps", "-o", "rss=", "-g", str(pgid)],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0 or not result.stdout:
+        return None
+    total_kib = 0
+    found = False
+    for line in result.stdout.splitlines():
+        token = line.strip()
+        if not token:
+            continue
+        try:
+            kib = int(token)
+        except ValueError:
+            return None
+        if kib < 0:
+            return None
+        total_kib += kib
+        found = True
+    return total_kib * 1024 if found else None
+
+
+def format_peak_rss_mib(value):
+    if type(value) is int and value >= 0:
+        return f"{value / (1024 * 1024):.1f}"
+    if isinstance(value, str):
+        return label(value)
+    return None
 
 
 def runner_context():
@@ -485,6 +534,29 @@ def measure(args):
 
     for signum in (signal.SIGTERM, signal.SIGINT):
         previous[signum] = signal.signal(signum, forward)
+    stop_sampling = threading.Event()
+    sampled_rss_bytes = None
+    wait4_rss_bytes = None
+    rss_lock = threading.Lock()
+    sampler_thread = None
+
+    def sample_rss(pgid):
+        nonlocal sampled_rss_bytes
+        while not stop_sampling.wait(RSS_SAMPLE_INTERVAL_SECONDS):
+            sample = sample_pg_rss_bytes(pgid)
+            if sample is not None:
+                with rss_lock:
+                    if sampled_rss_bytes is None or sample > sampled_rss_bytes:
+                        sampled_rss_bytes = sample
+
+    if os.name == "posix":
+        try:
+            pgid = os.getpgid(process.pid)
+        except (OSError, AttributeError):
+            pgid = None
+        if pgid is not None:
+            sampler_thread = threading.Thread(target=sample_rss, args=(pgid,), daemon=True)
+            sampler_thread.start()
     try:
         with process.stdout:
             while raw := process.stdout.readline(MAX_LINE + 1):
@@ -518,7 +590,17 @@ def measure(args):
                 while size > MAX_LOG:
                     size -= len(tail.popleft().encode("utf-8"))
                     truncated = True
-        returncode = process.wait()
+        if os.name == "posix" and hasattr(os, "wait4"):
+            try:
+                _, status, rusage = os.wait4(process.pid, 0)
+            except (OSError, AttributeError):
+                returncode = process.wait()
+            else:
+                returncode = os.waitstatus_to_exitcode(status)
+                process.returncode = returncode
+                wait4_rss_bytes = normalize_ru_maxrss(getattr(rusage, "ru_maxrss", None))
+        else:
+            returncode = process.wait()
     except BaseException:
         # A broken output pipe or read failure must not leave this explicit
         # command running after the wrapper reports failure. Reap the child and
@@ -534,9 +616,17 @@ def measure(args):
                 forward(signal.SIGKILL, None)
         raise
     finally:
-        for signum, handler in previous.items():
-            signal.signal(signum, handler)
+        try:
+            stop_sampling.set()
+            if sampler_thread is not None:
+                sampler_thread.join(timeout=1.0)
+        finally:
+            for signum, handler in previous.items():
+                signal.signal(signum, handler)
     elapsed = round(time.monotonic() - started, 6)
+    with rss_lock:
+        rss_candidates = [value for value in (sampled_rss_bytes, wait4_rss_bytes) if value is not None]
+    peak_rss_bytes = max(rss_candidates) if rss_candidates else None
     (directory / f"{args.name}.log").write_text(("[earlier output truncated]\n" if truncated else "") + "".join(tail), encoding="utf-8")
     timing_artifact = None
     timing_path = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "cargo-timings/cargo-timing.html"
@@ -550,6 +640,7 @@ def measure(args):
     result = {"schema_version": 1, "name": args.name, "context": runner_context(), "elapsed_seconds": elapsed,
               "exit_code": returncode, "cargo_compilation_seconds": round(compilation, 6) if compilation is not None and math.isfinite(compilation) else None,
               "test_harness_seconds": round(harness, 6) if harness is not None and math.isfinite(harness) else None,
+              "peak_rss_bytes": peak_rss_bytes,
               "log_truncated": truncated, "log": f"{args.name}.log", "build_timing_artifact": timing_artifact,
               "cache": cache_measurement()}
     (directory / f"{args.name}.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
@@ -561,7 +652,7 @@ def job_summary(directory):
     for title, value in runner_context().items():
         lines.append(f"{title}: {display(value)}  ")
     lines += ["", "Queue, final job/step durations, critical path and total runner time: unavailable until the run finishes; collect the Actions run/jobs export with `report`.", "",
-              "| Command | Exit | Wall s | Cargo compilation s | Test harness sum s | Build timing artifact |", "| --- | ---: | ---: | ---: | ---: | --- |"]
+              "| Command | Exit | Wall s | Cargo compilation s | Test harness sum s | Peak RSS MiB | Build timing artifact |", "| --- | ---: | ---: | ---: | ---: | ---: | --- |"]
     files = sorted(Path(directory).glob("*.json"))
     if len(files) > 100:
         raise MetricsError("too many command measurements")
@@ -571,7 +662,13 @@ def job_summary(directory):
             item = object_value(read_json(stream, MAX_RESPONSE), "command measurement")
         if item.get("schema_version") != 1 or not isinstance(item.get("name"), str) or not NAME.fullmatch(item["name"]):
             raise MetricsError("invalid command measurement")
-        lines.append("| " + " | ".join(display(label(item.get(key))) for key in ("name", "exit_code", "elapsed_seconds", "cargo_compilation_seconds", "test_harness_seconds", "build_timing_artifact")) + " |")
+        row = [
+            display(label(item.get(key)))
+            for key in ("name", "exit_code", "elapsed_seconds", "cargo_compilation_seconds", "test_harness_seconds")
+        ]
+        row.append(display(format_peak_rss_mib(item.get("peak_rss_bytes"))))
+        row.append(display(label(item.get("build_timing_artifact"))))
+        lines.append("| " + " | ".join(row) + " |")
         cache = cache_measurement(item.get("cache"))
         if any(value is not None for value in cache.values()):
             cache_rows.append("| " + display(label(item["name"])) + " | " + " | ".join(display(cache[key]) for key in ("restore_seconds", "save_seconds", "hit", "size_bytes")) + " |")

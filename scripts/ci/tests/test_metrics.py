@@ -8,10 +8,13 @@ import itertools
 import http.client
 import os
 import json
+import pathlib
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
+import types
 import unittest
 from unittest import mock
 import urllib.error
@@ -654,7 +657,8 @@ class CommandDiagnosticsTests(unittest.TestCase):
 
         def launch(*args, **kwargs):
             process = real_popen(*args, **kwargs)
-            owned.append(process)
+            if not (args and args[0] and args[0][0] == "ps"):
+                owned.append(process)
             return process
 
         with tempfile.TemporaryDirectory(dir=METRICS.parent / "tests") as directory:
@@ -990,6 +994,200 @@ class CommandDiagnosticsTests(unittest.TestCase):
         self.assertNotIn("private-workflow", report)
         self.assertNotIn("^[[", report)
 
+    @unittest.skipUnless(os.name == "posix", "POSIX wait4/ps telemetry test")
+    def test_measure_records_positive_peak_rss_bytes_and_summary_mib(self):
+        with tempfile.TemporaryDirectory(dir=METRICS.parent / "tests") as directory:
+            result = invoke(
+                "measure", "--name", "rss-smoke", "--directory", directory, "--",
+                sys.executable, "-c", "print('RSS_OK')",
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            data = json.loads((Path(directory) / "rss-smoke.json").read_text())
+            self.assertIs(type(data["peak_rss_bytes"]), int)
+            self.assertGreater(data["peak_rss_bytes"], 0)
+            summary = invoke("summary", "--directory", directory)
+            self.assertEqual(summary.returncode, 0, summary.stderr)
+            self.assertIn(
+                "| Command | Exit | Wall s | Cargo compilation s | Test harness sum s | Peak RSS MiB | Build timing artifact |",
+                summary.stdout,
+            )
+            expected_mib = f"{data['peak_rss_bytes'] / (1024 * 1024):.1f}"
+            self.assertIn(f"| rss-smoke | 0 | {data['elapsed_seconds']} | unavailable | unavailable | {expected_mib} | unavailable |",
+                          summary.stdout)
+
+    def test_ru_maxrss_normalization_for_darwin_and_linux(self):
+        self.assertEqual(metrics.normalize_ru_maxrss(16_777_216, platform="darwin"), 16_777_216)
+        self.assertEqual(metrics.normalize_ru_maxrss(16_384, platform="linux"), 16_777_216)
+        self.assertEqual(metrics.normalize_ru_maxrss(0, platform="darwin"), 0)
+        self.assertEqual(metrics.normalize_ru_maxrss(0, platform="linux"), 0)
+        for invalid in (None, -1, True, False, "1024", 1.5):
+            with self.subTest(invalid=invalid):
+                self.assertIsNone(metrics.normalize_ru_maxrss(invalid, platform="darwin"))
+                self.assertIsNone(metrics.normalize_ru_maxrss(invalid, platform="linux"))
+
+        for platform, ru_maxrss, expected_bytes in (
+            ("darwin", 2_097_152, 2_097_152),
+            ("linux", 2_048, 2_097_152),
+        ):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory(dir=METRICS.parent / "tests") as directory:
+                fake_proc = mock.MagicMock()
+                fake_proc.pid = 4242
+                fake_proc.stdout = io.BytesIO(b"hello\n")
+                fake_proc.returncode = None
+                args = metrics.argparse.Namespace(name="norm", directory=directory, command=["true"])
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(mock.patch.object(metrics.os, "name", "posix"))
+                    stack.enter_context(mock.patch.object(metrics.sys, "platform", platform))
+                    stack.enter_context(mock.patch.object(metrics.subprocess, "Popen", return_value=fake_proc))
+                    stack.enter_context(mock.patch.object(metrics.os, "getpgid", side_effect=OSError("already exited")))
+                    stack.enter_context(mock.patch.object(
+                        metrics.os, "wait4",
+                        return_value=(4242, 7 << 8, types.SimpleNamespace(ru_maxrss=ru_maxrss)),
+                    ))
+                    stack.enter_context(mock.patch("builtins.print"))
+                    code = metrics.measure(args)
+                self.assertEqual(code, 7)
+                self.assertEqual(fake_proc.returncode, 7)
+                data = json.loads((Path(directory) / "norm.json").read_text())
+                self.assertEqual(data["exit_code"], 7)
+                self.assertEqual(data["peak_rss_bytes"], expected_bytes)
+
+    def test_process_group_ps_sampling_exceeds_wait4_multi_child_sum(self):
+        completed = subprocess.CompletedProcess(
+            args=["ps", "-o", "rss=", "-g", "4321"],
+            returncode=0,
+            stdout="  12000\n 24576\n\n",
+            stderr="",
+        )
+        with mock.patch.object(metrics.os, "name", "posix"):
+            with mock.patch.object(metrics.subprocess, "run", return_value=completed) as run_mock:
+                self.assertEqual(metrics.sample_pg_rss_bytes(4321), (12000 + 24576) * 1024)
+        run_mock.assert_called_once_with(
+            ["ps", "-o", "rss=", "-g", "4321"],
+            capture_output=True, text=True, timeout=2, check=False,
+        )
+
+        for wait4_raw, ps_stdout, expected_bytes in (
+            # Multi-child ps sum (8192 + 4096 KiB = 12 MiB) exceeds wait4 (1024).
+            (1024, "  8192\n  4096\n", 12_582_912),
+            # wait4 exceeds smaller ps sample.
+            (50_000_000, "  1024\n", 50_000_000),
+        ):
+            with self.subTest(wait4_raw=wait4_raw), tempfile.TemporaryDirectory(dir=METRICS.parent / "tests") as directory:
+                sampled_event = threading.Event()
+
+                def fake_run(cmd, **_kwargs):
+                    sampled_event.set()
+                    return subprocess.CompletedProcess(args=cmd, returncode=0, stdout=ps_stdout, stderr="")
+
+                def fake_wait4(pid, _options):
+                    self.assertTrue(sampled_event.wait(timeout=2.0), "sampler thread did not run")
+                    return (pid, 0, types.SimpleNamespace(ru_maxrss=wait4_raw))
+
+                fake_proc = mock.MagicMock()
+                fake_proc.pid = 4321
+                fake_proc.stdout = io.BytesIO(b"line\n")
+                fake_proc.returncode = None
+                args = metrics.argparse.Namespace(name="pg-sample", directory=directory, command=["true"])
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(mock.patch.object(metrics, "RSS_SAMPLE_INTERVAL_SECONDS", 0.005))
+                    stack.enter_context(mock.patch.object(metrics.os, "name", "posix"))
+                    stack.enter_context(mock.patch.object(metrics.sys, "platform", "darwin"))
+                    stack.enter_context(mock.patch.object(metrics.subprocess, "Popen", return_value=fake_proc))
+                    stack.enter_context(mock.patch.object(metrics.subprocess, "run", side_effect=fake_run))
+                    stack.enter_context(mock.patch.object(metrics.os, "getpgid", return_value=4321))
+                    stack.enter_context(mock.patch.object(metrics.os, "wait4", side_effect=fake_wait4))
+                    stack.enter_context(mock.patch("builtins.print"))
+                    code = metrics.measure(args)
+                self.assertEqual(code, 0)
+                data = json.loads((Path(directory) / "pg-sample.json").read_text())
+                self.assertEqual(data["peak_rss_bytes"], expected_bytes)
+
+    def test_peak_rss_degrades_gracefully_on_sampling_and_non_posix_failures(self):
+        with mock.patch.object(metrics.os, "name", "posix"):
+            for side_effect, returncode, stdout in (
+                (FileNotFoundError("no ps"), None, None),
+                (subprocess.TimeoutExpired(["ps"], 2), None, None),
+                (None, 1, ""),
+                (None, 0, "  \n\n"),
+                (None, 0, "RSS\n100\n"),
+                (None, 0, "-5\n"),
+            ):
+                with self.subTest(side_effect=side_effect, returncode=returncode, stdout=stdout):
+                    if side_effect is not None:
+                        cm = mock.patch.object(metrics.subprocess, "run", side_effect=side_effect)
+                    else:
+                        cm = mock.patch.object(
+                            metrics.subprocess, "run",
+                            return_value=subprocess.CompletedProcess(["ps"], returncode, stdout, ""),
+                        )
+                    with cm:
+                        self.assertIsNone(metrics.sample_pg_rss_bytes(1234))
+
+        with mock.patch.object(metrics.os, "name", "nt"):
+            self.assertIsNone(metrics.sample_pg_rss_bytes(1234))
+
+        # Both getpgid and wait4 failing must still complete the command via process.wait().
+        with tempfile.TemporaryDirectory(dir=METRICS.parent / "tests") as directory:
+            fake_proc = mock.MagicMock()
+            fake_proc.pid = 5555
+            fake_proc.stdout = io.BytesIO(b"ok\n")
+            fake_proc.wait.return_value = 3
+            args = metrics.argparse.Namespace(name="fallback", directory=directory, command=["true"])
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(metrics.os, "name", "posix"))
+                stack.enter_context(mock.patch.object(metrics.subprocess, "Popen", return_value=fake_proc))
+                stack.enter_context(mock.patch.object(metrics.os, "getpgid", side_effect=OSError("no proc")))
+                stack.enter_context(mock.patch.object(metrics.os, "wait4", side_effect=OSError("no wait4")))
+                stack.enter_context(mock.patch("builtins.print"))
+                code = metrics.measure(args)
+            self.assertEqual(code, 3)
+            data = json.loads((Path(directory) / "fallback.json").read_text())
+            self.assertIsNone(data["peak_rss_bytes"])
+            summary = invoke("summary", "--directory", directory)
+            self.assertEqual(summary.returncode, 0, summary.stderr)
+            self.assertIn("| fallback | 3 |", summary.stdout)
+            self.assertIn("| unavailable | unavailable | unavailable | unavailable |", summary.stdout)
+
+        # Non-POSIX environment skips POSIX-only session/wait4/ps cleanly.
+        with tempfile.TemporaryDirectory(dir=METRICS.parent / "tests") as directory:
+            fake_proc = mock.MagicMock()
+            fake_proc.pid = 6666
+            fake_proc.stdout = io.BytesIO(b"win\n")
+            fake_proc.wait.return_value = 0
+            args = metrics.argparse.Namespace(name="non-posix", directory=directory, command=["cmd"])
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(metrics.os, "name", "nt"))
+                stack.enter_context(mock.patch.object(metrics, "Path", pathlib.PosixPath))
+                popen_mock = stack.enter_context(mock.patch.object(metrics.subprocess, "Popen", return_value=fake_proc))
+                stack.enter_context(mock.patch("builtins.print"))
+                code = metrics.measure(args)
+            self.assertEqual(code, 0)
+            self.assertFalse(popen_mock.call_args.kwargs["start_new_session"])
+            data = json.loads((Path(directory) / "non-posix.json").read_text())
+            self.assertIsNone(data["peak_rss_bytes"])
+
+    def test_summary_formats_peak_rss_mib_zero_positive_and_invalid(self):
+        with tempfile.TemporaryDirectory(dir=METRICS.parent / "tests") as directory:
+            root = Path(directory)
+            for name, rss in (
+                ("rss-zero", 0),
+                ("rss-half", 1_572_864),
+                ("rss-none", None),
+                ("rss-neg", -1),
+                ("rss-bool", True),
+            ):
+                record = {"schema_version": 1, "name": name, "exit_code": 0,
+                          "elapsed_seconds": 0.5, "peak_rss_bytes": rss}
+                (root / f"{name}.json").write_text(json.dumps(record))
+            result = invoke("summary", "--directory", directory)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("| rss-zero | 0 | 0.5 | unavailable | unavailable | 0.0 | unavailable |", result.stdout)
+        self.assertIn("| rss-half | 0 | 0.5 | unavailable | unavailable | 1.5 | unavailable |", result.stdout)
+        self.assertIn("| rss-none | 0 | 0.5 | unavailable | unavailable | unavailable | unavailable |", result.stdout)
+        self.assertIn("| rss-neg | 0 | 0.5 | unavailable | unavailable | unavailable | unavailable |", result.stdout)
+        self.assertIn("| rss-bool | 0 | 0.5 | unavailable | unavailable | unavailable | unavailable |", result.stdout)
+
 
 class WorkflowCommandTests(unittest.TestCase):
     """No line the collector prints can spell a workflow command, wherever its text came from."""
@@ -1089,13 +1287,22 @@ class WorkflowCommandTests(unittest.TestCase):
             # A record is a file in the measurements' folder, which a measured command can write.
             record = {"schema_version": 1, "name": "tests", "exit_code": "##[error]exit",
                       "elapsed_seconds": "1\N{PARAGRAPH SEPARATOR}::error::own line",
+                      "peak_rss_bytes": "##[error]rss\x85::error::own line",
                       "build_timing_artifact": "#\x00#[group]timing"}
             (Path(directory) / "tests.json").write_text(json.dumps(record))
             env = dict(os.environ, GITHUB_EVENT_NAME="##[add-mask]event", ImageVersion="image\x85::warning::own line")
             result = invoke("summary", "--directory", directory, env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("| tests | #\\x23[error]exit | 1 ::error::own line | unavailable | unavailable | #\\x23[group]timing |\n",
+        self.assertIn("| tests | #\\x23[error]exit | 1 ::error::own line | unavailable | unavailable | #\\x23[error]rss ::error::own line | #\\x23[group]timing |\n",
                       result.stdout)
+        # Also verify omitted peak_rss_bytes renders unavailable in the 7-column Markdown table.
+        with tempfile.TemporaryDirectory(dir=METRICS.parent / "tests") as directory:
+            record = {"schema_version": 1, "name": "tests-omitted", "exit_code": 0, "elapsed_seconds": 1}
+            (Path(directory) / "tests-omitted.json").write_text(json.dumps(record))
+            omitted = invoke("summary", "--directory", directory)
+        self.assertEqual(omitted.returncode, 0, omitted.stderr)
+        self.assertIn("| tests-omitted | 0 | 1 | unavailable | unavailable | unavailable | unavailable |\n",
+                      omitted.stdout)
         self.assertIn("Event: #\\x23[add-mask]event  \n", result.stdout)
         self.assertIn("Image version: image ::warning::own line  \n", result.stdout)
         self.assertNotIn("##[", result.stdout)
