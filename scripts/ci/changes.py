@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -478,6 +479,330 @@ def gate(needs: object) -> list[str]:
     return results
 
 
+WAVE1_JOBS = (
+    ("changes", "Changes and CI policy", "policy"),
+    (CI_TESTS_JOB, "CI unit tests · ubuntu-24.04", "policy"),
+    ("rust-format", "Rust formatting", "product"),
+    ("rust-build-macos", "Rust build · macos-15", "product"),
+    ("rust-build-ubuntu", "Rust build · ubuntu-24.04", "product"),
+    ("rust-build-arch", "Rust build · archlinux", "product"),
+    ("rust-clippy", "Rust Clippy · macos-15 / ubuntu-24.04", "product"),
+    ("rust-release-macos", "Rust release · macos-26", "product"),
+    ("rust-release-linux", "Rust release · ubuntu-24.04 / arm", "product"),
+    ("agent-tooling", "Development tooling · macos-15 / ubuntu-24.04", "tooling"),
+    ("website", "Website", "website"),
+)
+WAVE2_JOBS = (
+    ("rust-test-macos", "Rust tests · macos-15 · 1–4/4", "product"),
+    ("rust-test-ubuntu", "Rust tests · ubuntu-24.04 · 1–4/4", "product"),
+    ("rust-test-arch", "Rust tests · archlinux · 1–4/4", "product"),
+    ("package-transfer", "Package transfer · ubuntu-24.04 / arm", "product"),
+    (PRIVACY_JOB, "Image privacy", "privacy"),
+)
+SCALAR_NUMBER = re.compile(r"\d{1,7}(?:\.\d{1,3})?\Z")
+LINE_SEPARATORS = str.maketrans({"\N{LINE SEPARATOR}": " ", "\N{PARAGRAPH SEPARATOR}": " ", "\x85": " ", "\r": " ", "\n": " "})
+
+
+def _sanitize_inline(text: str) -> str:
+    cleaned = "".join(
+        ch for ch in str(text).translate(LINE_SEPARATORS)
+        if not (ch < " " or "\x7f" <= ch <= "\x9f")
+    )
+    cleaned = cleaned.replace("|", "&#124;").replace("`", "&#96;").replace("##[", "#\\x23[")
+    return cleaned[:240]
+
+
+def _parse_metric(outputs: object, key: str) -> float | None:
+    if not isinstance(outputs, dict):
+        return None
+    raw = outputs.get(key)
+    if not isinstance(raw, str) or not SCALAR_NUMBER.fullmatch(raw):
+        return None
+    value = float(raw)
+    return value if math.isfinite(value) and value >= 0 else None
+
+
+def _parse_cache_hit(outputs: object, key: str = "cache-hit") -> str | None:
+    if not isinstance(outputs, dict):
+        return None
+    raw = outputs.get(key)
+    if raw == "true":
+        return "hit"
+    if raw == "false":
+        return "miss"
+    return None
+
+
+def _format_duration(seconds: float | None) -> str:
+    if seconds is None:
+        return "—"
+    if seconds < 60.0:
+        return f"{seconds:.1f}s"
+    total = round(seconds)
+    mins, secs = divmod(total, 60)
+    return f"{mins}m {secs:02d}s"
+
+
+def _format_rss(mib: float | None) -> str:
+    if mib is None:
+        return "—"
+    if mib >= 1024.0:
+        return f"{mib / 1024.0:.2f} GiB"
+    return f"{mib:.0f} MiB"
+
+
+def _status_badge(result: object, *, required: bool | None) -> str:
+    if result == "success":
+        return "✅ success"
+    if result == "skipped":
+        if required is True:
+            return "❌ skipped (required)"
+        return "⏭️ skipped"
+    if result == "failure":
+        return "❌ failure"
+    if result == "cancelled":
+        return "🚫 cancelled"
+    return "⚠️ unknown"
+
+
+def _try_extract_plan(needs: object) -> dict | None:
+    if not isinstance(needs, dict):
+        return None
+    changes_entry = needs.get("changes")
+    if not isinstance(changes_entry, dict):
+        return None
+    outputs = changes_entry.get("outputs")
+    if not isinstance(outputs, dict):
+        return None
+    raw_plan = outputs.get("plan")
+    if not isinstance(raw_plan, str):
+        return None
+    try:
+        return validate_plan(json.loads(raw_plan))
+    except (PolicyError, TypeError, ValueError):
+        return None
+
+
+def _job_is_required(job: str, plan: dict | None) -> bool | None:
+    if plan is None:
+        return None
+    if job == "changes":
+        return True
+    if job == CI_TESTS_JOB:
+        return not is_cache_seed(plan)
+    if job == PRIVACY_JOB:
+        return bool(plan["has_images"])
+    if job in JOBS:
+        return job_required(job, plan)
+    return None
+
+
+def _linux_enum_pair(outputs: object, suffix: str, allowed: dict[str, str], *, ran: bool,
+                     required: bool | None = None) -> str:
+    if not ran:
+        return "not needed" if required is False else "—"
+    items = []
+    for label, short in (("linux-x86_64", "x86_64"), ("linux-aarch64", "aarch64")):
+        raw = outputs.get(f"{label}-{suffix}") if isinstance(outputs, dict) else None
+        if isinstance(raw, str) and raw in allowed:
+            word = allowed[raw]
+        elif raw is None or raw == "":
+            word = "missing"
+        else:
+            word = "unexpected"
+        items.append(f"{short}: {word}")
+    return ", ".join(items)
+
+
+def _wave1_metrics(job: str, result: object, outputs: object, plan: dict | None,
+                   *, required: bool | None) -> tuple[str, str, str, str]:
+    ran = result == "success"
+    seed = is_cache_seed(plan) if plan is not None else False
+    if job == "changes":
+        detail = f"`{plan['reason']}`" if plan is not None else "classification unavailable"
+        return "—", "—", "—", detail
+    if job == "rust-clippy":
+        mac_hit = _parse_cache_hit(outputs, "macos-cache-hit")
+        lin_hit = _parse_cache_hit(outputs, "linux-cache-hit")
+        cache_parts = ([f"mac: {mac_hit}"] if mac_hit else []) + ([f"lin: {lin_hit}"] if lin_hit else [])
+        mac_wall = _parse_metric(outputs, "macos-wall-seconds")
+        lin_wall = _parse_metric(outputs, "linux-wall-seconds")
+        wall_parts = ([f"mac: {_format_duration(mac_wall)}"] if mac_wall is not None else []) + (
+            [f"lin: {_format_duration(lin_wall)}"] if lin_wall is not None else []
+        )
+        mac_rss = _parse_metric(outputs, "macos-peak-rss-mib")
+        lin_rss = _parse_metric(outputs, "linux-peak-rss-mib")
+        rss_parts = ([f"mac: {_format_rss(mac_rss)}"] if mac_rss is not None else []) + (
+            [f"lin: {_format_rss(lin_rss)}"] if lin_rss is not None else []
+        )
+        detail = "all-targets `-D warnings`" if ran else ("not needed" if result == "skipped" and required is False else "—")
+        return (
+            ", ".join(cache_parts) or "—",
+            ", ".join(wall_parts) or "—",
+            ", ".join(rss_parts) or "—",
+            detail,
+        )
+    if job == "rust-release-linux":
+        detail = (
+            "seed-only"
+            if (ran and seed)
+            else _linux_enum_pair(outputs, "eligible", {"true": "eligible", "false": "held"}, ran=ran, required=required)
+        )
+        return "—", "—", "—", detail
+    cache_hit = _parse_cache_hit(outputs)
+    wall = _parse_metric(outputs, "wall-seconds")
+    comp = _parse_metric(outputs, "compile-seconds")
+    rss = _parse_metric(outputs, "peak-rss-mib")
+    if wall is not None and comp is not None:
+        timing = f"{_format_duration(wall)} (compile {_format_duration(comp)})"
+    elif wall is not None:
+        timing = _format_duration(wall)
+    elif comp is not None:
+        timing = f"compile {_format_duration(comp)}"
+    else:
+        timing = "—"
+    if result == "skipped":
+        detail = "not needed" if required is False else "—"
+    elif ran and seed and cache_hit == "hit" and wall is None:
+        detail = "cache hit (seed short-circuit)"
+    elif job.startswith("rust-build-"):
+        detail = "nextest archive + doctests" if ran else "—"
+    elif job == "rust-release-macos":
+        detail = "release + bundle check" if ran else "—"
+    elif job == "rust-format":
+        detail = "`cargo fmt --check`" if ran else "—"
+    elif job == CI_TESTS_JOB:
+        detail = "`scripts/ci/tests`" if ran else "—"
+    elif job == "agent-tooling":
+        detail = "macOS + Ubuntu tooling" if ran else "—"
+    elif job == "website":
+        detail = "static site checks" if ran else "—"
+    else:
+        detail = "—"
+    return cache_hit or "—", timing, _format_rss(rss), detail
+
+
+def _wave2_detail(job: str, result: object, outputs: object, plan: dict | None, *, required: bool | None) -> str:
+    if job.startswith("rust-test-"):
+        if result == "success":
+            return "4 archived shards"
+        if result == "skipped" and required is False:
+            return "not needed"
+        return "—"
+    if job == TRANSFER_JOB:
+        return _linux_enum_pair(
+            outputs, "transfer", {"verified": "verified", "held": "held"}, ran=(result == "success"), required=required
+        )
+    if job == PRIVACY_JOB:
+        shards = image_privacy_shards(plan["image_count"]) if plan is not None else None
+        if result == "skipped" and plan is not None and not plan["has_images"]:
+            if plan["reason"] in ("manual-full-validation", "scheduled-cache-seed", "main-no-comparison"):
+                return "NOT scanned (`no-comparison`)"
+            return "no added/changed raster images (`no-images`)"
+        status = outputs.get("status") if isinstance(outputs, dict) else None
+        if result == "success" and isinstance(status, str) and status in PRIVACY_RESULTS:
+            if status == "scanned":
+                suffix = f" ({shards} shard{'s' if shards != 1 else ''})" if shards is not None else ""
+                return f"template-scanned; no match{suffix}"
+            if status == "no-images":
+                return "no added/changed raster images (`no-images`)"
+            if status == "unavailable":
+                return "NOT scanned (`unavailable` — secret absent)"
+            return "NOT scanned (`no-comparison`)"
+        return "missing/unexpected status"
+    return "—"
+
+
+def render_dashboard(needs: object, *, error: str | None = None) -> str:
+    """Render a deterministic, offline, sanitized Markdown CI Health Dashboard."""
+    verdict = "✅ PASS" if error is None else f"❌ FAIL — {_sanitize_inline(error)}"
+    lines = ["## CI Health Dashboard", "", f"**Gate verdict:** {verdict}", ""]
+    plan = _try_extract_plan(needs)
+    if plan is not None:
+        seed = is_cache_seed(plan)
+        path_display = str(plan["path_count"]) if plan["path_count"] is not None else "fallback (full)"
+        img_count = plan["image_count"]
+        shards = image_privacy_shards(img_count)
+        if plan["has_images"]:
+            images_display = (
+                f"yes ({img_count} file{'s' if img_count != 1 else ''}, {shards} shard{'s' if shards != 1 else ''})"
+                if img_count is not None
+                else f"yes (fallback, {shards} shards)"
+            )
+        else:
+            images_display = "no (0 files)" if img_count == 0 else "no"
+        active_lanes = [lane for lane in LANES if plan[lane]]
+        lanes_display = ", ".join(f"`{lane}`" for lane in active_lanes) if active_lanes else "none (policy only)"
+        lines += [
+            "### Classification",
+            "",
+            "| Reason | Changed paths | Active lanes | `product` | `tooling` | `website` | `has-images` | `seed-only` |",
+            "| --- | ---: | --- | :---: | :---: | :---: | --- | :---: |",
+            (
+                f"| `{plan['reason']}` | {path_display} | {lanes_display} | "
+                f"{'yes' if plan['product'] else 'no'} | {'yes' if plan['tooling'] else 'no'} | "
+                f"{'yes' if plan['website'] else 'no'} | {images_display} | {'yes' if seed else 'no'} |"
+            ),
+            "",
+        ]
+    else:
+        lines += ["### Classification", "", "Classification plan unavailable or malformed.", ""]
+
+    needs_map = needs if isinstance(needs, dict) else {}
+    lines += [
+        "### Wave 1 — Classification, Build, Clippy, Release & Tooling",
+        "",
+        "| Job | Lane | Status | Cache | Key timing | Peak RSS | Details |",
+        "| --- | --- | --- | :---: | --- | ---: | --- |",
+    ]
+    for job, title, lane in WAVE1_JOBS:
+        entry = needs_map.get(job) if isinstance(needs_map.get(job), dict) else {}
+        result = entry.get("result")
+        outputs = entry.get("outputs")
+        req = _job_is_required(job, plan)
+        badge = _status_badge(result, required=req)
+        cache_col, timing_col, rss_col, detail_col = _wave1_metrics(job, result, outputs, plan, required=req)
+        lines.append(f"| {title} | `{lane}` | {badge} | {cache_col} | {timing_col} | {rss_col} | {detail_col} |")
+
+    lines += [
+        "",
+        "### Wave 2 — Test Shards, Package Transfer & Image Privacy",
+        "",
+        "| Job | Lane | Status | Details |",
+        "| --- | --- | --- | --- |",
+    ]
+    for job, title, lane in WAVE2_JOBS:
+        entry = needs_map.get(job) if isinstance(needs_map.get(job), dict) else {}
+        result = entry.get("result")
+        outputs = entry.get("outputs")
+        req = _job_is_required(job, plan)
+        badge = _status_badge(result, required=req)
+        detail_col = _wave2_detail(job, result, outputs, plan, required=req)
+        lines.append(f"| {title} | `{lane}` | {badge} | {detail_col} |")
+
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _summary_target(cli_summary: Path | None) -> Path | None:
+    if cli_summary is not None:
+        return cli_summary
+    if os.environ.get("QUALITY_GATE_SUMMARY") == "true":
+        env_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+        if env_path:
+            return Path(env_path)
+    return None
+
+
+def _append_summary(path: Path | None, markdown: str) -> None:
+    if path is None:
+        return
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(markdown)
+        if not markdown.endswith("\n"):
+            stream.write("\n")
+
+
 def load_json(path: Path) -> object:
     with path.open("rb") as stream:
         raw = stream.read(MAX_INPUT_BYTES + 1)
@@ -492,8 +817,11 @@ def main() -> int:
     classify = sub.add_parser("classify", help="classify the checked-out Actions event; uncertainty runs everything")
     classify.add_argument("--repository", type=Path, default=Path("."))
     classify.add_argument("--output", type=Path, help="write fixed boolean flags and plan to GITHUB_OUTPUT")
-    sub.add_parser("gate", help="validate JSON from the NEEDS_JSON environment variable")
+    gate_parser = sub.add_parser("gate", help="validate JSON from the NEEDS_JSON environment variable")
+    gate_parser.add_argument("--summary", type=Path, help="append Markdown CI Health Dashboard to this file")
     args = parser.parse_args()
+    summary_path = _summary_target(args.summary) if args.command == "gate" else None
+    parsed_needs: object = None
     try:
         if args.command == "classify":
             try:
@@ -518,9 +846,17 @@ def main() -> int:
             raw = os.environ.get("NEEDS_JSON", "")
             if len(raw.encode("utf-8")) > MAX_INPUT_BYTES:
                 raise PolicyError("job results exceed limit")
-            for result in gate(json.loads(raw)):
+            parsed_needs = json.loads(raw)
+            results = gate(parsed_needs)
+            _append_summary(summary_path, render_dashboard(parsed_needs))
+            for result in results:
                 print(result)
     except (PolicyError, OSError, ValueError) as error:
+        if summary_path is not None:
+            try:
+                _append_summary(summary_path, render_dashboard(parsed_needs, error=str(error)))
+            except OSError:
+                pass
         print(f"CI policy failed: {error}", file=sys.stderr)
         return 1
     return 0

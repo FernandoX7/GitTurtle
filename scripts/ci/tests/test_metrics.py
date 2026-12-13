@@ -1345,6 +1345,69 @@ class WorkflowCommandTests(unittest.TestCase):
                 self.assertEqual(metrics.main(["summary", "--directory", "unused"]), 2)
         self.assertEqual(errors.getvalue(), "ci-metrics: refused #\\x23[error]x ::error::own line\n")
 
+    def test_summary_github_output_emits_strict_scalars_and_optional_os_prefix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            metrics_dir = Path(tmp) / "metrics"
+            metrics_dir.mkdir()
+            (metrics_dir / "rust-cache-restore.json").write_text(json.dumps({
+                "schema_version": 1, "name": "rust-cache-restore", "elapsed_seconds": 6.4,
+                "cache": {"hit": True, "restore_seconds": 6.4},
+            }))
+            (metrics_dir / "test-build.json").write_text(json.dumps({
+                "schema_version": 1, "name": "test-build", "elapsed_seconds": 182.34,
+                "cargo_compilation_seconds": 160.12, "peak_rss_bytes": 2 * 1024 * 1024 * 1024,
+            }))
+            (metrics_dir / "doctests.json").write_text(json.dumps({
+                "schema_version": 1, "name": "doctests", "elapsed_seconds": 9.1,
+                "cargo_compilation_seconds": 1.25, "peak_rss_bytes": 512 * 1024 * 1024,
+            }))
+            out_file = Path(tmp) / "github_output.txt"
+            res = invoke("summary", "--directory", str(metrics_dir), "--github-output", str(out_file))
+            self.assertEqual(res.returncode, 0, res.stderr)
+            parsed = dict(line.split("=", 1) for line in out_file.read_text(encoding="utf-8").splitlines())
+            self.assertEqual(parsed, {
+                "cache-hit": "true",
+                "cache-restore-seconds": "6.4",
+                "wall-seconds": "182.3",
+                "compile-seconds": "161.4",
+                "peak-rss-mib": "2048.0",
+            })
+
+            # --prefix-os emits macos- / linux- keys and emits nothing for unknown OS.
+            for runner_os, expected_prefix in (("macOS", "macos-"), ("Linux", "linux-"), ("Windows", None)):
+                prefixed = Path(tmp) / f"out-{runner_os}.txt"
+                env = dict(os.environ, RUNNER_OS=runner_os)
+                res_os = invoke("summary", "--directory", str(metrics_dir), "--github-output", str(prefixed), "--prefix-os", env=env)
+                self.assertEqual(res_os.returncode, 0, res_os.stderr)
+                if expected_prefix is None:
+                    self.assertFalse(prefixed.exists())
+                else:
+                    kv = dict(line.split("=", 1) for line in prefixed.read_text(encoding="utf-8").splitlines())
+                    self.assertTrue(all(k.startswith(expected_prefix) for k in kv), kv)
+                    self.assertEqual(kv[f"{expected_prefix}cache-hit"], "true")
+                    self.assertEqual(kv[f"{expected_prefix}wall-seconds"], "182.3")
+
+    def test_summary_github_output_ignores_hostile_non_numeric_values_and_empty_dirs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            empty_dir = Path(tmp) / "empty"
+            out_empty = Path(tmp) / "out-empty.txt"
+            res_empty = invoke("summary", "--directory", str(empty_dir), "--github-output", str(out_empty))
+            self.assertEqual(res_empty.returncode, 0, res_empty.stderr)
+            self.assertFalse(out_empty.exists())
+
+            hostile_dir = Path(tmp) / "hostile"
+            hostile_dir.mkdir()
+            (hostile_dir / "test-build.json").write_text(json.dumps({
+                "schema_version": 1, "name": "test-build", "exit_code": 0,
+                "elapsed_seconds": "10\n##[error]inject",
+                "cargo_compilation_seconds": -5,
+                "peak_rss_bytes": "##[error]999",
+            }))
+            out_hostile = Path(tmp) / "out-hostile.txt"
+            res_hostile = invoke("summary", "--directory", str(hostile_dir), "--github-output", str(out_hostile))
+            self.assertEqual(res_hostile.returncode, 0, res_hostile.stderr)
+            self.assertFalse(out_hostile.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
