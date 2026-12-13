@@ -76,6 +76,7 @@ class SelectionPlan:
     name_collisions: tuple[str, ...]
     required_feature_tests: tuple[str, ...]
     cargo_args: tuple[str, ...]
+    disabled_test_collisions: tuple[str, ...] = ()
 
 
 def detect_target_os(platform: str | None = None) -> str:
@@ -87,8 +88,35 @@ def detect_target_os(platform: str | None = None) -> str:
     return "other"
 
 
+def _is_ident_start(ch: str) -> bool:
+    return ch == "_" or ch.isidentifier()
+
+
 def _is_ident_continue(ch: str) -> bool:
-    return ch == "_" or ch.isalnum()
+    return ("a" + ch).isidentifier()
+
+
+def _consume_ident_continue(text: str, pos: int) -> int:
+    n = len(text)
+    while pos < n and _is_ident_continue(text[pos]):
+        pos += 1
+    return pos
+
+
+def _scan_quoted_string_end(text: str, quote_pos: int) -> int | None:
+    """Scan a double-quoted Rust string at `quote_pos` plus any trailing literal suffix."""
+    n = len(text)
+    if quote_pos >= n or text[quote_pos] != '"':
+        return None
+    end = quote_pos + 1
+    while end < n:
+        if text[end] == "\\":
+            end += 2
+            continue
+        if text[end] == '"':
+            return _consume_ident_continue(text, end + 1)
+        end += 1
+    return None
 
 
 def _skip_ws_and_comments(text: str, pos: int, *, allow_outer_doc: bool = True) -> int | None:
@@ -137,10 +165,15 @@ def _skip_ws_and_comments(text: str, pos: int, *, allow_outer_doc: bool = True) 
 
 
 def _scan_bracketed_body(text: str, open_bracket: int) -> tuple[str, int] | None:
-    """Scan `[` ... `]` skipping strings, raw strings, char literals, and comments.
+    """Scan `[` ... `]` forward token-by-token, skipping literals and comments.
 
-    Replaces comments with spaces so adjacent tokens never merge. Returns
-    `(body, next_pos)` or None on unterminated/unbalanced syntax.
+    Consumes raw strings, byte/C/regular strings, char/byte literals (with any
+    trailing literal suffixes), raw identifiers (`r#<ident>`), lifetimes
+    (`'<ident>` / `'r#<ident>`), identifiers, and numbers as whole tokens so
+    adjacent tokens (such as `r#r"..."`, `'r"..."`, or `"a"r"..."`) can never
+    misparse a regular string as a raw string. Replaces comments with spaces so
+    adjacent tokens never merge. Returns `(body, next_pos)` or None on
+    unterminated/unbalanced/malformed syntax (fail closed).
     """
     n = len(text)
     if open_bracket >= n or text[open_bracket] != "[":
@@ -157,42 +190,42 @@ def _scan_bracketed_body(text: str, open_bracket: int) -> tuple[str, int] | None
             parts.append(" ")
             pos = after
             continue
-        at_token_start = pos == open_bracket + 1 or not _is_ident_continue(text[pos - 1])
-        if at_token_start and ch in ("r", "b", "c"):
+        if ch in ("r", "b", "c"):
             raw_match = RAW_STRING_START_RE.match(text, pos)
             if raw_match:
                 closing = '"' + raw_match.group(1)
                 end = text.find(closing, raw_match.end())
                 if end == -1:
                     return None
-                end += len(closing)
+                end = _consume_ident_continue(text, end + len(closing))
+                parts.append(text[pos:end])
+                pos = end
+                continue
+            if ch in ("b", "c") and pos + 1 < n and text[pos + 1] == '"':
+                end = _scan_quoted_string_end(text, pos + 1)
+                if end is None:
+                    return None
                 parts.append(text[pos:end])
                 pos = end
                 continue
             if ch == "b" and pos + 1 < n and text[pos + 1] == "'":
                 char_match = CHAR_LITERAL_RE.match(text, pos)
-                if char_match:
-                    parts.append(char_match.group(0))
-                    pos = char_match.end()
+                if not char_match:
+                    return None
+                end = _consume_ident_continue(text, char_match.end())
+                parts.append(text[pos:end])
+                pos = end
+                continue
+            if ch == "r" and pos + 1 < n and text[pos + 1] == "#":
+                if pos + 2 < n and _is_ident_start(text[pos + 2]):
+                    end = _consume_ident_continue(text, pos + 3)
+                    parts.append(text[pos:end])
+                    pos = end
                     continue
                 return None
-            if ch in ("b", "c") and pos + 1 < n and text[pos + 1] == '"':
-                parts.append(ch)
-                pos += 1
-                continue
         if ch == '"':
-            end = pos + 1
-            closed = False
-            while end < n:
-                if text[end] == "\\":
-                    end += 2
-                    continue
-                if text[end] == '"':
-                    end += 1
-                    closed = True
-                    break
-                end += 1
-            if not closed:
+            end = _scan_quoted_string_end(text, pos)
+            if end is None:
                 return None
             parts.append(text[pos:end])
             pos = end
@@ -200,11 +233,35 @@ def _scan_bracketed_body(text: str, open_bracket: int) -> tuple[str, int] | None
         if ch == "'":
             char_match = CHAR_LITERAL_RE.match(text, pos)
             if char_match:
-                parts.append(char_match.group(0))
-                pos = char_match.end()
+                end = _consume_ident_continue(text, char_match.end())
+                parts.append(text[pos:end])
+                pos = end
                 continue
-            parts.append(ch)
-            pos += 1
+            if (
+                pos + 3 < n
+                and text[pos + 1] == "r"
+                and text[pos + 2] == "#"
+                and _is_ident_start(text[pos + 3])
+            ):
+                end = _consume_ident_continue(text, pos + 4)
+                parts.append(text[pos:end])
+                pos = end
+                continue
+            if pos + 1 < n and _is_ident_start(text[pos + 1]):
+                end = _consume_ident_continue(text, pos + 2)
+                parts.append(text[pos:end])
+                pos = end
+                continue
+            return None
+        if _is_ident_start(ch):
+            end = _consume_ident_continue(text, pos + 1)
+            parts.append(text[pos:end])
+            pos = end
+            continue
+        if ch.isascii() and ch.isdigit():
+            end = _consume_ident_continue(text, pos + 1)
+            parts.append(text[pos:end])
+            pos = end
             continue
         if ch == "[":
             depth += 1
@@ -463,6 +520,7 @@ def select_targets(metadata: dict, *, target_os: str) -> SelectionPlan:
     bins: list[TargetRecord] = []
     included_tests: list[TargetRecord] = []
     skipped_tests: list[TargetRecord] = []
+    disabled_tests: list[TargetRecord] = []
 
     for pkg in sorted(metadata["packages"], key=lambda item: (str(item.get("name", "")), str(item.get("id", "")))):
         if not isinstance(pkg, dict):
@@ -484,6 +542,9 @@ def select_targets(metadata: dict, *, target_os: str) -> SelectionPlan:
                 raise TargetSelectionError(f"target in {pkg_name} missing src_path")
             rel = _relative_in_workspace(workspace_root, Path(src_path))
             rel_posix = rel.as_posix() if rel is not None else None
+            raw_test = target.get("test", True)
+            if not isinstance(raw_test, bool):
+                raise TargetSelectionError(f"malformed test flag in {pkg_name}")
             raw_req = target.get("required-features")
             if raw_req is None:
                 req_features: tuple[str, ...] = ()
@@ -491,13 +552,13 @@ def select_targets(metadata: dict, *, target_os: str) -> SelectionPlan:
                 req_features = tuple(raw_req)
             else:
                 raise TargetSelectionError(f"malformed required-features in {pkg_name}")
-            if any(kind in LIBRARY_KINDS for kind in kinds) and target.get("test", True) is not False:
+            if any(kind in LIBRARY_KINDS for kind in kinds) and raw_test:
                 name = _validate_target_name(target.get("name"))
                 libs.append(TargetRecord(package=pkg_name, name=name, src_path=src_path, rel_path=rel_posix))
-            elif "bin" in kinds and target.get("test", True) is not False:
+            elif "bin" in kinds and raw_test:
                 name = _validate_target_name(target.get("name"))
                 bins.append(TargetRecord(package=pkg_name, name=name, src_path=src_path, rel_path=rel_posix))
-            elif "test" in kinds and target.get("test", True) is not False:
+            elif "test" in kinds:
                 name = _validate_target_name(target.get("name"))
                 record = TargetRecord(
                     package=pkg_name,
@@ -506,6 +567,9 @@ def select_targets(metadata: dict, *, target_os: str) -> SelectionPlan:
                     rel_path=rel_posix,
                     required_features=req_features,
                 )
+                if not raw_test:
+                    disabled_tests.append(record)
+                    continue
                 if target_os == "macos" and pkg_name == APP_PACKAGE_NAME:
                     source, checked_rel = _read_regular_app_test_source(workspace_root, Path(src_path))
                     if source is not None and is_linux_only_source(source):
@@ -525,10 +589,23 @@ def select_targets(metadata: dict, *, target_os: str) -> SelectionPlan:
         raise TargetSelectionError("workspace metadata contained no testable [lib] or [[bin]] targets")
 
     included_names = sorted({item.name for item in included_tests})
+    included_name_set = set(included_names)
     skipped_names = {item.name for item in skipped_tests}
-    collisions = tuple(sorted(skipped_names.intersection(included_names)))
+    collisions = tuple(sorted(skipped_names.intersection(included_name_set)))
+    # Cargo resolves `--workspace --test <name>` across every package, including
+    # colliding skipped or `test = false` targets; fall back to `--tests` if any
+    # selected name matches a target with `required-features` or `test = false`.
     required_feature_tests = tuple(
-        f"{item.package}::{item.name}" for item in included_tests if item.required_features
+        f"{item.package}::{item.name}"
+        for item in (
+            *included_tests,
+            *(t for t in skipped_tests if t.name in included_name_set),
+            *(t for t in disabled_tests if t.name in included_name_set),
+        )
+        if item.required_features
+    )
+    disabled_test_collisions = tuple(
+        f"{item.package}::{item.name}" for item in disabled_tests if item.name in included_name_set
     )
 
     args: list[str] = ["--workspace"]
@@ -536,7 +613,7 @@ def select_targets(metadata: dict, *, target_os: str) -> SelectionPlan:
         args.append("--lib")
     if bins:
         args.append("--bins")
-    if skipped_tests and not required_feature_tests:
+    if skipped_tests and not required_feature_tests and not disabled_test_collisions:
         for name in included_names:
             args.extend(["--test", name])
     else:
@@ -555,6 +632,7 @@ def select_targets(metadata: dict, *, target_os: str) -> SelectionPlan:
         name_collisions=collisions,
         required_feature_tests=required_feature_tests,
         cargo_args=tuple(args),
+        disabled_test_collisions=disabled_test_collisions,
     )
 
 
@@ -623,8 +701,13 @@ def format_audit_report(plan: SelectionPlan) -> str:
     ]
     if plan.required_feature_tests and plan.skipped_tests:
         lines.append(
-            "nextest-targets: warning: included [[test]] target(s) declare required-features; falling back to --tests "
+            "nextest-targets: warning: selected [[test]] target(s) declare required-features; falling back to --tests "
             "(fail-closed): " + ", ".join(plan.required_feature_tests)
+        )
+    if plan.disabled_test_collisions and plan.skipped_tests:
+        lines.append(
+            "nextest-targets: warning: test = false [[test]] target(s) collide with included names; falling back to --tests "
+            "(fail-closed): " + ", ".join(plan.disabled_test_collisions)
         )
     if plan.name_collisions:
         lines.append(

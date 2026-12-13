@@ -83,6 +83,7 @@ class CfgParserTests(unittest.TestCase):
             '#![cfg(not(any(not(target_os = "linux"), target_arch = "wasm32")))]\n',
             '/*! inner block doc */\n//// normal 4-slash comment\n/**/\n/*** normal block comment */\n#![cfg(target_os = "linux")]\n',
             '#![doc = c"c-string ]"]\n#![doc = cr#"raw c-string ]"#]\n#![cfg(target_os = "linux")]\n',
+            '#![cfg_attr(any(), custom(r#match, \'a, \'r#type, b\'[\', \']\', "a"r, r#"b"#r))]\n#![cfg(target_os = "linux")]\n',
         ]
         for source in linux_only_cases:
             with self.subTest(source=source):
@@ -114,6 +115,27 @@ class CfgParserTests(unittest.TestCase):
             '#![custom(foo_br"\\" ] #![cfg(target_os = "linux")]")]\n#[test]\nfn runs_on_macos() {}\n',
             '#![doc = c"\\" ] #![cfg(target_os = "linux")]"]\n#[test]\nfn runs_on_macos() {}\n',
             '#![doc = cr#"] #![cfg(target_os = "linux")]"#]\n#[test]\nfn runs_on_macos() {}\n',
+            # Raw identifiers, lifetimes, raw lifetimes, and literal suffixes before a regular
+            # string MUST NOT misparse the following regular string as a raw string.
+            '#![cfg_attr(any(), custom(r#r"\\" ] #![cfg(target_os = "linux")]"))]\n#[test]\nfn runs_on_macos() {}\n',
+            '#![cfg_attr(any(), custom(r#br"\\" ] #![cfg(target_os = "linux")]"))]\n#[test]\nfn runs_on_macos() {}\n',
+            '#![cfg_attr(any(), custom(r#cr"\\" ] #![cfg(target_os = "linux")]"))]\n#[test]\nfn runs_on_macos() {}\n',
+            "#![cfg_attr(any(), custom('r\"\\\" ] #![cfg(target_os = \"linux\")]\"))]\n#[test]\nfn runs_on_macos() {}\n",
+            "#![cfg_attr(any(), custom('br\"\\\" ] #![cfg(target_os = \"linux\")]\"))]\n#[test]\nfn runs_on_macos() {}\n",
+            "#![cfg_attr(any(), custom('cr\"\\\" ] #![cfg(target_os = \"linux\")]\"))]\n#[test]\nfn runs_on_macos() {}\n",
+            "#![cfg_attr(any(), custom('r#r\"\\\" ] #![cfg(target_os = \"linux\")]\"))]\n#[test]\nfn runs_on_macos() {}\n",
+            '#![cfg_attr(any(), custom("a"r"\\" ] #![cfg(target_os = "linux")]"))]\n#[test]\nfn runs_on_macos() {}\n',
+            '#![cfg_attr(any(), custom("a"br"\\" ] #![cfg(target_os = "linux")]"))]\n#[test]\nfn runs_on_macos() {}\n',
+            '#![cfg_attr(any(), custom(b"a"r"\\" ] #![cfg(target_os = "linux")]"))]\n#[test]\nfn runs_on_macos() {}\n',
+            '#![cfg_attr(any(), custom(c"a"r"\\" ] #![cfg(target_os = "linux")]"))]\n#[test]\nfn runs_on_macos() {}\n',
+            '#![cfg_attr(any(), custom(r"a"r"\\" ] #![cfg(target_os = "linux")]"))]\n#[test]\nfn runs_on_macos() {}\n',
+            '#![cfg_attr(any(), custom(r#"a"#r"\\" ] #![cfg(target_os = "linux")]"))]\n#[test]\nfn runs_on_macos() {}\n',
+            "#![cfg_attr(any(), custom('a'r\"\\\" ] #![cfg(target_os = \"linux\")]\"))]\n#[test]\nfn runs_on_macos() {}\n",
+            "#![cfg_attr(any(), custom(b'a'r\"\\\" ] #![cfg(target_os = \"linux\")]\"))]\n#[test]\nfn runs_on_macos() {}\n",
+            '#![cfg_attr(any(), custom(0r"\\" ] #![cfg(target_os = "linux")]"))]\n#[test]\nfn runs_on_macos() {}\n',
+            # Invalid raw-prefix or quote tokens before a crate cfg fail closed.
+            '#![custom(r#123)]\n#![cfg(target_os = "linux")]\n',
+            "#![custom(')]\n#![cfg(target_os = \"linux\")]\n",
             # cfg_attr is not crate-disabling cfg.
             '#![cfg_attr(target_os = "linux", allow(dead_code))]\n',
             # Commented-out attributes MUST NOT match.
@@ -356,6 +378,46 @@ class TargetSelectionTests(unittest.TestCase):
             self.assertEqual(fallback_plan.cargo_args, ("--workspace", "--lib", "--bins", "--tests"))
             report = nextest_targets.format_audit_report(fallback_plan)
             self.assertIn("declare required-features; falling back to --tests", report)
+
+            # 3) A colliding skipped app test with required-features also falls back to --tests
+            #    so `--workspace --test <name>` never fails on unmet features.
+            collision_app = tests_dir / "history.rs"
+            collision_app.write_text('#![cfg(target_os = "linux")]\n', encoding="utf-8")
+            meta_skip_req = synthetic_metadata(
+                ws,
+                app_tests=[("history", collision_app)],
+                other_tests=[("gitturtle-core", "history", normal_test)],
+            )
+            meta_skip_req["packages"][0]["targets"][1]["required-features"] = ["linux-only"]
+            skip_req_plan = nextest_targets.select_targets(meta_skip_req, target_os="macos")
+            self.assertEqual(skip_req_plan.required_feature_tests, ("gitturtle::history",))
+            self.assertEqual(skip_req_plan.cargo_args, ("--workspace", "--lib", "--bins", "--tests"))
+
+            # 4) A colliding `test = false` [[test]] target falls back to --tests so explicit
+            #    `--test <name>` does not unintentionally compile or run a disabled test target.
+            meta_disabled_col = synthetic_metadata(
+                ws,
+                app_tests=[("linux_only", linux_file)],
+                other_tests=[("gitturtle-core", "history", normal_test)],
+            )
+            meta_disabled_col["packages"][0]["targets"].append(
+                {
+                    "kind": ["test"],
+                    "name": "history",
+                    "src_path": str(disabled_test),
+                    "test": False,
+                }
+            )
+            disabled_col_plan = nextest_targets.select_targets(meta_disabled_col, target_os="macos")
+            self.assertEqual(disabled_col_plan.disabled_test_collisions, ("gitturtle::history",))
+            self.assertEqual(disabled_col_plan.cargo_args, ("--workspace", "--lib", "--bins", "--tests"))
+            self.assertIn("test = false [[test]] target(s) collide", nextest_targets.format_audit_report(disabled_col_plan))
+
+            # 5) Non-boolean `test` metadata fails closed with TargetSelectionError.
+            meta_bad_test = synthetic_metadata(ws, app_tests=[("linux_only", linux_file)])
+            meta_bad_test["packages"][0]["targets"][1]["test"] = "false"
+            with self.assertRaises(nextest_targets.TargetSelectionError):
+                nextest_targets.select_targets(meta_bad_test, target_os="macos")
 
     def test_cli_writes_args_file_and_prints_audit_report(self):
         with tempfile.TemporaryDirectory(dir=ROOT / "scripts/ci/tests") as td:
