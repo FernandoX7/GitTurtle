@@ -1508,6 +1508,7 @@ mod tests {
             .env("GIT_CONFIG_GLOBAL", null_device())
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE")
+            .env("GIT_CONFIG_PARAMETERS", "'core.fsync=none'")
             .status()
             .unwrap();
         assert!(status.success());

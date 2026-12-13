@@ -78,6 +78,7 @@ impl Fixture {
             .arg("-C")
             .arg(&self.root)
             .args(args)
+            .env("GIT_CONFIG_PARAMETERS", "'core.fsync=none'")
             .output()
             .unwrap();
         assert!(

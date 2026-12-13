@@ -21,6 +21,7 @@ fn git(path: &Path, args: &[&str]) -> String {
         .arg("-C")
         .arg(path)
         .args(args)
+        .env("GIT_CONFIG_PARAMETERS", "'core.fsync=none'")
         .output()
         .unwrap();
     assert!(

@@ -4105,6 +4105,7 @@ mod tests {
         ] {
             command.env_remove(name);
         }
+        command.env("GIT_CONFIG_PARAMETERS", "'core.fsync=none'");
         let output = command.output().unwrap();
         assert!(output.status.success(), "{}", text(&output.stderr));
     }

@@ -72,6 +72,7 @@ fn git_at(root: &Path, args: &[&str]) -> String {
         .arg("-C")
         .arg(root)
         .args(args)
+        .env("GIT_CONFIG_PARAMETERS", "'core.fsync=none'")
         .output()
         .unwrap();
     assert!(

@@ -43,6 +43,7 @@ impl Fixture {
             .args(args)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_EDITOR", "true")
+            .env("GIT_CONFIG_PARAMETERS", "'core.fsync=none'")
             .output()
             .unwrap()
     }
@@ -964,6 +965,7 @@ fn external_reword_sequences_require_their_editor_without_skipping_message_edits
             .arg(&f.root)
             .args(["rebase", "--continue"])
             .env("GIT_EDITOR", &editor)
+            .env("GIT_CONFIG_PARAMETERS", "'core.fsync=none'")
             .output()
             .unwrap();
         assert!(

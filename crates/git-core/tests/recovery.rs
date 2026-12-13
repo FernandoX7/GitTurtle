@@ -443,6 +443,7 @@ fn undo_rechecks_remote_publication_after_the_plan_was_reviewed() {
         Command::new("git")
             .args(["init", "--bare"])
             .arg(&bare)
+            .env("GIT_CONFIG_PARAMETERS", "'core.fsync=none'")
             .output()
             .unwrap()
             .status
@@ -591,6 +592,7 @@ impl Fixture {
         ] {
             command.env_remove(name);
         }
+        command.env("GIT_CONFIG_PARAMETERS", "'core.fsync=none'");
         command
     }
 
@@ -830,6 +832,7 @@ fn undo_refuses_root_merge_and_commits_known_to_remote_history() {
     let output = Command::new("git")
         .args(["init", "--bare"])
         .arg(&bare)
+        .env("GIT_CONFIG_PARAMETERS", "'core.fsync=none'")
         .output()
         .unwrap();
     assert!(output.status.success());

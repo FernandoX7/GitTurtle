@@ -53,6 +53,7 @@ fn git(root: &Path, args: &[&str]) -> String {
         .arg(root)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_PARAMETERS", "'core.fsync=none'")
         .output()
         .unwrap();
     assert!(

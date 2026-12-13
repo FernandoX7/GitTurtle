@@ -19,6 +19,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_PARAMETERS", "'core.fsync=none'")
         .args(args)
         .output()
         .expect("run git");
@@ -499,6 +500,7 @@ fn submodules_inspection_returns_empty_without_gitmodules_and_lists_when_present
         .env_remove("SSH_ASKPASS_REQUIRE")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_PARAMETERS", "'core.fsync=none'")
         .args([
             "-c",
             "protocol.file.allow=always",
