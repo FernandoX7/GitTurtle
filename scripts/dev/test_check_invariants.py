@@ -158,6 +158,52 @@ class CheckInvariantsTests(unittest.TestCase):
             self.assertIn("crate-boundary", rules)
             self.assertIn("test-support-isolation", rules)
 
+    def test_flags_helper_gpui_and_app_unconfined_model3d(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _make_clean_repo(repo)
+            (repo / "crates/helper/src").mkdir(parents=True)
+            (repo / "crates/helper/src/lib.rs").write_text(
+                "#![cfg_attr(not(test), deny(clippy::unwrap_used))]\n",
+                encoding="utf-8",
+            )
+            (repo / "crates/helper/Cargo.toml").write_text(
+                '[package]\nname = "gitturtle-helper"\n[dependencies]\ngpui-kit = "0.10"\ngitturtle = { path = "../app" }\n',
+                encoding="utf-8",
+            )
+            (repo / "crates/app/src/bad_model.rs").write_text(
+                "pub fn bad(b: &[u8]) { let _ = model3d::decode_geometry(b, \"a.obj\", &|| Ok(())); }\n",
+                encoding="utf-8",
+            )
+            rules = [v.rule for v in check_invariants.check_repo(repo)]
+            self.assertEqual(rules.count("crate-boundary"), 2)
+            self.assertIn("model3d-confinement", rules)
+
+    def test_enforces_ui_and_diff_ui_layering_and_safety(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _make_clean_repo(repo)
+            (repo / "crates/ui/src").mkdir(parents=True)
+            (repo / "crates/ui/src/lib.rs").write_text("pub fn ui() {}\n", encoding="utf-8")
+            (repo / "crates/ui/Cargo.toml").write_text(
+                '[package]\nname = "gitturtle-ui"\n[dependencies]\ngitturtle-diff-ui = { path = "../diff-ui" }\n',
+                encoding="utf-8",
+            )
+            (repo / "crates/diff-ui/src").mkdir(parents=True)
+            (repo / "crates/diff-ui/src/lib.rs").write_text(
+                "#![forbid(unsafe_code)]\n#![cfg_attr(not(test), deny(clippy::unwrap_used))]\n"
+                'fn render(&mut self) { let _ = std::fs::write("x", b"y"); }\n',
+                encoding="utf-8",
+            )
+            (repo / "crates/diff-ui/Cargo.toml").write_text(
+                '[package]\nname = "gitturtle-diff-ui"\n[dependencies]\ngitturtle = { path = "../app" }\n',
+                encoding="utf-8",
+            )
+            rules = [v.rule for v in check_invariants.check_repo(repo)]
+            self.assertEqual(rules.count("crate-safety"), 2)
+            self.assertEqual(rules.count("crate-boundary"), 2)
+            self.assertIn("ui-render-nonblocking", rules)
+
 
 if __name__ == "__main__":
     unittest.main()

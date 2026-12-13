@@ -9,14 +9,16 @@ the images were not scanned; nothing reports a pass. `scan` writes the secret
 to a private file under the runner's temporary directory, runs the redacted
 scan in scripts/native_qa, and removes the file.
 
-The matching is brute force, so the workflow runs the job as a matrix of
-SHARDS shards. Every shard makes the same plan, and `slice` gives it every
-SHARDS-th image of the sorted list: the slices are disjoint and together are
-the list. A shard whose slice is empty has nothing to scan and never sees the
-secret. A matrix job's output is the last shard's to set it, so a shard writes
-`scanned` only when its whole slice is clean (an empty slice of a list other
-shards scan included): with every shard successful, `scanned` is true of the
-whole list.
+The workflow scales the job's matrix from 1 to SHARDS shards (up to
+IMAGES_PER_SHARD images per shard, or SHARDS on unknown fallback). Every shard
+makes the same plan, and `slice` gives it every `shards`-th image of the sorted
+list: the slices are disjoint and together are the list. `slice` refuses any
+count outside 1..SHARDS, any mismatch against the matrix's declared shard count,
+or fewer shards than the image list requires. A shard whose slice is empty has
+nothing to scan and never sees the secret. A matrix job's output is the last
+shard's to set it, so a shard writes `scanned` only when its whole slice is
+clean (an empty slice of a list other shards scan included): with every shard
+successful, `scanned` is true of the whole list.
 
 The only workflow outputs are fixed status words and a count. Image paths
 travel NUL-delimited in a file. Workflow commands are stopped before the
@@ -43,10 +45,12 @@ SECRET = "NATIVE_QA_PRIVACY_TEMPLATES"
 QA = HERE.parent / "native_qa" / "qa.py"
 SUFFIXES = (b".png", b".jpg", b".jpeg", b".gif", b".webp")
 ZERO = "0" * 40
-# The image-privacy matrix in .github/workflows/quality.yml has this many
-# shards. `slice` refuses any other count: a matrix of fewer jobs cutting the
-# list this many ways would leave slices that no job scans.
+# The image-privacy matrix in .github/workflows/quality.yml scales from 1 up to
+# SHARDS shards (IMAGES_PER_SHARD images per shard, matching changes.py).
+# `slice` refuses any count outside 1..SHARDS, any mismatch with the declared
+# matrix count, or fewer shards than the planned image list requires.
 SHARDS = 8
+IMAGES_PER_SHARD = 8
 
 
 def comparisons(repository: Path, event_name: str, event: dict, checkout_sha: str) -> list[tuple[str, str]]:
@@ -97,7 +101,16 @@ def plan(repository: Path, event_name: str, event: dict, checkout_sha: str, conf
     return "scan", images
 
 
-def slice_of(images: list[bytes], shard: int, shards: int) -> list[bytes]:
+def expected_shards_for(image_count: int) -> int:
+    """Minimum shard count required for `image_count` images (aligned with changes.py)."""
+    if type(image_count) is not int or image_count < 0:
+        raise changes.PolicyError(f"invalid image count {image_count!r}")
+    if image_count <= IMAGES_PER_SHARD:
+        return 1
+    return min(SHARDS, (image_count + IMAGES_PER_SHARD - 1) // IMAGES_PER_SHARD)
+
+
+def slice_of(images: list[bytes], shard: int, shards: int, expected_shards: int | None = None) -> list[bytes]:
     """Shard `shard`'s images: every `shards`-th one of the sorted list, from index `shard - 1`.
 
     A pure function of the list, the shard's number and the count, so jobs that
@@ -105,8 +118,19 @@ def slice_of(images: list[bytes], shard: int, shards: int) -> list[bytes]:
     one slice, in list order, and neighbours in the list (one directory's large
     or small frames) go to different shards.
     """
-    if type(shard) is not int or type(shards) is not int or shards != SHARDS or not 1 <= shard <= shards:
-        raise changes.PolicyError(f"shard {shard!r} of {shards!r} is not one of the workflow's {SHARDS} shards")
+    if (type(shard) is not int or type(shards) is not int
+            or not 1 <= shards <= SHARDS or not 1 <= shard <= shards):
+        raise changes.PolicyError(f"shard {shard!r} of {shards!r} is outside the workflow's 1..{SHARDS} shards")
+    if expected_shards is not None:
+        if type(expected_shards) is not int or shards != expected_shards:
+            raise changes.PolicyError(
+                f"matrix job count {shards!r} disagrees with expected shard count {expected_shards!r}"
+            )
+    required = expected_shards_for(len(images))
+    if shards < required:
+        raise changes.PolicyError(
+            f"{shards} shard(s) is fewer than the {required} required for {len(images)} image(s)"
+        )
     if any(first >= second for first, second in zip(images, images[1:])):
         raise changes.PolicyError("the image list is not sorted and unique, so its slices are undefined")
     return images[shard - 1::shards]
@@ -148,7 +172,7 @@ def run_plan(args) -> int:
 def run_slice(args) -> int:
     try:
         images = [path for path in args.list.read_bytes().split(b"\0") if path]
-        mine = slice_of(images, args.shard, args.shards)
+        mine = slice_of(images, args.shard, args.shards, expected_shards=args.expected_shards)
     except (changes.PolicyError, OSError) as error:
         print(f"::error title=Image privacy::cannot take this shard's slice of the image list: {error}")
         return 2
@@ -254,7 +278,9 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--list", type=Path, required=True, help="the NUL-delimited list `plan` wrote")
     c.add_argument("--slice", type=Path, required=True, help="write this shard's NUL-delimited images here")
     c.add_argument("--shard", type=int, required=True, help=f"this job's number, 1 to {SHARDS}")
-    c.add_argument("--shards", type=int, required=True, help=f"the matrix's job count; anything but {SHARDS} is refused")
+    c.add_argument("--shards", type=int, required=True, help=f"the matrix's job count (1 to {SHARDS})")
+    c.add_argument("--expected-shards", type=int, default=None,
+                   help="the shard count declared by the matrix entry; must match --shards when provided")
     c.add_argument("--output", type=Path, help="append slice= and, for an empty slice, status=scanned to GITHUB_OUTPUT")
     c.add_argument("--summary", type=Path, help="append this shard's share to GITHUB_STEP_SUMMARY")
     c.set_defaults(func=run_slice)

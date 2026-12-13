@@ -26,40 +26,7 @@ use std::sync::Arc;
 use crate::{split_diff::SplitPresentation, text::PatchPresentation};
 #[cfg(test)]
 use gitturtle_diff_model::text_review::MAX_REVIEW_ROWS;
-pub use gitturtle_diff_model::text_review::{CONTEXT_STEPS, Options, next_change};
-/// The collapsed Options button's tooltip: the explanations of the options
-/// it holds.
-pub(crate) const OPTIONS_TOOLTIP: &str = "Hide whitespace-only changes, expand unchanged \
-     context (3, 12, 48, then 192 lines) or reset to the original diff. Source tabs keep exact \
-     content; partial staging requires the original diff.";
-/// The caption while the review shows Git's own diff. Like the captions of
-/// the review's other states, it says what the review shows, so where it
-/// closes the Options menu below a separator it reads as state rather than
-/// as the title of an empty group, as "Original Git diff" did.
-pub(crate) const ORIGINAL_CAPTION: &str = "Showing the original Git diff";
-/// The caption while the review's own read failed, as past its limits, and
-/// its error replaces the diff: the content area shows no diff, original or
-/// reviewed, so the caption says the review is unavailable; the body gives
-/// the reason, and Reset review beside it brings the diff back. It once said
-/// [`ORIGINAL_CAPTION`] beside the error (QA-101 O1). Any other error keeps
-/// the caption the options give.
-pub(crate) const UNAVAILABLE_CAPTION: &str = "Review unavailable";
-
-/// The review bar's caption for `options`, or for a read whose error
-/// replaces the diff (`unavailable`), and whether it reads in the colour of
-/// a modified review rather than muted: it names what the content area
-/// shows.
-fn review_caption(options: Options, unavailable: bool) -> (&'static str, bool) {
-    if unavailable {
-        (UNAVAILABLE_CAPTION, true)
-    } else if options.hide_whitespace {
-        ("Review filter active · exact source retained", true)
-    } else if options != Options::default() {
-        ("Expanded context · partial staging unavailable", true)
-    } else {
-        (ORIGINAL_CAPTION, false)
-    }
-}
+pub use gitturtle_diff_ui::text_review::*;
 
 #[derive(Clone, Default)]
 pub struct State {
@@ -698,173 +665,6 @@ impl GitTurtle {
     }
 }
 
-/// One item of the collapsed review options' menu.
-struct MenuItem {
-    label: String,
-    /// The accessible name, where it says more than the label: the full
-    /// row's button's name.
-    name: Option<String>,
-    /// `Some` for an item that toggles, announced as a check menu item.
-    checked: Option<bool>,
-    disabled: bool,
-    /// The options it chooses, from those current when it is chosen.
-    choose: fn(Options) -> Option<Options>,
-}
-
-/// `options` with the next context step, or `None` at the last.
-fn more_context(options: Options) -> Option<Options> {
-    CONTEXT_STEPS
-        .iter()
-        .copied()
-        .find(|&n| n > options.context)
-        .map(|context| Options { context, ..options })
-}
-
-/// The context control's label, led by what it does and showing the context
-/// each hunk has now, in the full row and the Options menu alike.
-fn context_label(context: usize) -> String {
-    format!(
-        "More context ({})",
-        crate::counted(context, "line", "lines")
-    )
-}
-
-/// The context control's accessible name, its label in words, for the full
-/// row's button and the Options menu's item alike.
-fn context_name(context: usize) -> String {
-    format!(
-        "More context, {} shown",
-        crate::counted(context, "line", "lines")
-    )
-}
-
-/// The full row's context button. Its accessible name says what it does and
-/// the context shown now, and its tooltip the step it takes. `busy` refuses
-/// it, which it looks only where `looks_busy` (`workspace::refusing`).
-pub(crate) fn context_button(options: Options, busy: bool, looks_busy: bool) -> Button {
-    let context = options.context;
-    let next = more_context(options);
-    Button::new("expand-text-context")
-        .debug_selector(|| "expand-text-context".into())
-        .small()
-        .ghost()
-        .label(context_label(context))
-        .accessibility_label(context_name(context))
-        .map(|button| {
-            crate::workspace::refusing(
-                button,
-                || "expand-text-context".into(),
-                busy || next.is_none(),
-                looks_busy || next.is_none(),
-            )
-        })
-        .tooltip(match next {
-            Some(next) => format!(
-                "Show {} unchanged lines around each hunk instead of {context}, in steps of 3, \
-                 12, 48, then 192. Split and source tabs contain the full bounded preview.",
-                next.context
-            ),
-            None => format!(
-                "Each hunk shows {context} unchanged lines around it, the most this review \
-                 shows. Split and source tabs contain the full bounded preview."
-            ),
-        })
-}
-
-/// The Options menu, as the full row's Hide whitespace, More context and
-/// Reset review buttons: whitespace a checked item, context showing its value,
-/// named as its button is and disabled at its last step, reset disabled as its
-/// button is.
-fn options_menu(options: Options, busy: bool, reset_disabled: bool) -> [MenuItem; 3] {
-    [
-        MenuItem {
-            label: "Hide whitespace".into(),
-            name: None,
-            checked: Some(options.hide_whitespace),
-            disabled: busy,
-            choose: |options| {
-                Some(Options {
-                    hide_whitespace: !options.hide_whitespace,
-                    ..options
-                })
-            },
-        },
-        MenuItem {
-            label: context_label(options.context),
-            name: Some(context_name(options.context)),
-            checked: None,
-            disabled: busy || more_context(options).is_none(),
-            choose: more_context,
-        },
-        MenuItem {
-            label: "Reset review".into(),
-            name: None,
-            checked: None,
-            disabled: reset_disabled,
-            choose: |_| Some(Options::default()),
-        },
-    ]
-}
-
-/// The width the review options take on one row as they first appear, with
-/// [`ORIGINAL_CAPTION`]: `px_3` on either side, six items `gap_1` apart, and
-/// five small buttons with `px_2` on either side of a `text_sm` label. Fixed
-/// labels keep the layout from switching when an option is chosen; a longer
-/// caption wraps to a line of its own.
-pub(crate) fn options_row_width(window: &Window) -> Pixels {
-    let rem = window.rem_size();
-    rem * (2. * 0.75 + 5. * 0.25 + 5. * 2. * 0.5)
-        + crate::views::cached_width(
-            &OPTIONS_ROW,
-            &crate::views::LineKey::current(window),
-            || {
-                let label = rem * 0.875;
-                let context = context_label(Options::default().context);
-                crate::views::line_widths(
-                    &[
-                        ("Previous change", label),
-                        ("Next change", label),
-                        ("Hide whitespace", label),
-                        (&context, label),
-                        ("Reset review", label),
-                        (ORIGINAL_CAPTION, appearance::ui_text(11.)),
-                    ],
-                    window,
-                )
-            },
-        )
-}
-
-/// The column the collapsed review options need to show `caption` whole
-/// beside them: `px_3` on either side, four items `gap_1` apart, the two
-/// arrow buttons (`size_6`), the Options button (`px_2` on either side of
-/// its `text_sm` label, `gap_1` and the small caret, `size_3p5`), and the
-/// caption's 11 pt text. The Options button's `mr_neg_2` gives back the
-/// caption's `pl_2`, so the caption's text starts one gap after the button,
-/// as it does after Reset review in the full row. The fixed part is rounded
-/// up to a whole pixel, as the texts are, so a caption shown is never cut.
-pub(crate) fn collapsed_caption_width(caption: &str, window: &Window) -> Pixels {
-    let rem = window.rem_size();
-    (rem * (2. * 0.75 + 3. * 0.25 + 2. * 1.5 + 2. * 0.5 + 0.25 + 0.875)).ceil()
-        + crate::views::cached_text_width(&COLLAPSED_CAPTION, caption, window, || {
-            crate::views::line_widths(
-                &[
-                    ("Options", rem * 0.875),
-                    (caption, appearance::ui_text(11.)),
-                ],
-                window,
-            )
-        })
-}
-
-thread_local! {
-    /// The review options' laid-out labels, by font and size.
-    pub(crate) static OPTIONS_ROW: std::cell::RefCell<Option<(crate::views::LineKey, Pixels)>> =
-        const { std::cell::RefCell::new(None) };
-    /// The collapsed row's Options label and the caption it shows, laid out.
-    static COLLAPSED_CAPTION: crate::views::TextWidth = const { std::cell::RefCell::new(None) };
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -967,52 +767,17 @@ mod tests {
     #[test]
     fn review_removes_actionable_partial_ids_and_reset_retains_the_exact_snapshot() {
         use gitturtle_core::{ChangeArea, GitRepository, TextPreview};
-        use std::{fs, process::Command};
+        use std::fs;
         // In this process's test root, named by its process-wide sequence.
         let fixture = crate::preferences::test_directories::TestDirectory::new("text-review");
-        let git = |args: &[&str]| {
-            let mut command = Command::new("git");
-            command
-                .arg("-C")
-                .arg(fixture.path())
-                .args([
-                    "-c",
-                    "user.name=Review Fixture",
-                    "-c",
-                    "user.email=review@example.invalid",
-                    "-c",
-                    "commit.gpgsign=false",
-                    "-c",
-                    "core.hooksPath=/dev/null",
-                ])
-                .args(args)
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_CONFIG_GLOBAL", "/dev/null");
-            for key in [
-                "GIT_DIR",
-                "GIT_WORK_TREE",
-                "GIT_COMMON_DIR",
-                "GIT_INDEX_FILE",
-                "GIT_OBJECT_DIRECTORY",
-                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-                "GIT_CONFIG_COUNT",
-                "GIT_CONFIG_PARAMETERS",
-            ] {
-                command.env_remove(key);
-            }
-            let output = command.output().unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            output.stdout
-        };
-        git(&["init", "--quiet"]);
-        fs::write(fixture.path().join("file.txt"), "a = 1\nold\n").unwrap();
-        git(&["add", "--", "file.txt"]);
-        git(&["commit", "--quiet", "-m", "baseline"]);
-        fs::write(fixture.path().join("file.txt"), "a=1\nnew\n").unwrap();
+        let script = b"commit refs/heads/main\ncommitter Review Fixture <review@example.invalid> 1700000000 +0000\ndata 8\nbaseline\nM 100644 inline file.txt\ndata 10\na = 1\nold\n\ndone\n";
+        crate::test_support::git_fixture::import_fast_import_repo(fixture.path(), script).unwrap();
+        crate::test_support::git_fixture::populate_working_tree(
+            fixture.path(),
+            &[],
+            &[("file.txt", b"a=1\nnew\n")],
+        )
+        .unwrap();
         let repo = GitRepository::open(fixture.path()).unwrap();
         let status = repo.status().unwrap();
         let preview = repo
@@ -1368,13 +1133,52 @@ mod tests {
         gpui::Entity<GitTurtle>,
         &'a mut gpui::VisualTestContext,
     ) {
-        use crate::views::tests::{fixture_git, history_window_from, settle};
-        let (fixture, app, cx) = history_window_from(cx, script).await;
+        use crate::views::tests::{init_app, land_recent_saves_for_test, settle};
+        use gpui_kit::{AppContext as _, component::Root};
+        use std::{cell::RefCell, rc::Rc};
+
+        cx.executor().allow_parking();
+        init_app(cx);
+        let fixture = tempfile::tempdir().unwrap();
         let root = fixture.path().join("narrow");
-        fixture_git(&root, &["reset", "--hard", "--quiet"]);
-        for (path, text) in edits {
-            std::fs::write(root.join(path), text).unwrap();
-        }
+        crate::test_support::git_fixture::import_fast_import_repo(&root, script.as_bytes())
+            .unwrap();
+        let unstaged: Vec<(&str, &[u8])> = edits
+            .iter()
+            .map(|(path, text)| (*path, text.as_bytes()))
+            .collect();
+        crate::test_support::git_fixture::populate_working_tree(&root, &[], &unstaged).unwrap();
+
+        let captured: Rc<RefCell<Option<gpui::Entity<GitTurtle>>>> = Default::default();
+        let observed = captured.clone();
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            let app = cx.new(|cx| {
+                GitTurtle::new(
+                    Some(root),
+                    crate::Preferences::default(),
+                    crate::repository_tabs::Session::default(),
+                    crate::activity::State::default(),
+                    crate::recovery_drafts::State::default(),
+                    window,
+                    cx,
+                )
+            });
+            *captured.borrow_mut() = Some(app.clone());
+            Root::new(app, window, cx)
+        });
+        let app = observed.borrow_mut().take().unwrap();
+        cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(680.)));
+        settle(&app, cx).await;
+        app.read_with(cx, |app, _| app.file_paths.drain());
+        land_recent_saves_for_test(&app, cx);
+        assert_eq!(
+            app.read_with(cx, |app, _| app
+                .profile
+                .as_ref()
+                .map(|profile| (profile.name.clone(), profile.email.clone()))),
+            Some(("Fixture".to_owned(), "fixture@example.invalid".to_owned())),
+            "the app reads the fixture's own identity, never the caller's"
+        );
         cx.update(|window, cx| app.update(cx, |app, cx| app.show_working(window, cx)));
         settle(&app, cx).await;
         crate::path_filter::filters_land(&app, cx);
@@ -2089,6 +1893,15 @@ mod tests {
         panic!("the window still asks for frames after 8");
     }
 
+    fn settle_frames(cx: &mut gpui::VisualTestContext) {
+        for _ in 0..2 {
+            cx.run_until_parked();
+            if cx.update(|window, cx| window.simulate_next_frame(cx)) == 0 {
+                return;
+            }
+        }
+    }
+
     /// Another repository tab, opened while a review of the shown diff is
     /// prepared, keeps this tab's diff warm for its return: the review ends
     /// with its read, and the diff the tab comes back with offers its
@@ -2204,7 +2017,7 @@ mod tests {
         press(cx, "enter");
         app.read_with(cx, |app, _| app.operations.drain());
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         let staged = crate::views::tests::fixture_git_output(
             &fixture.path().join("narrow"),
             &["diff", "--cached", "--name-only"],
@@ -2567,7 +2380,7 @@ mod tests {
         drop(held);
         app.read_with(cx, |app, _| app.operations.drain());
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         let staged = crate::views::tests::fixture_git_output(
             &fixture.path().join("narrow"),
             &["diff", "--cached"],
@@ -2615,7 +2428,7 @@ mod tests {
         drop(held);
         app.read_with(cx, |app, _| app.operations.drain());
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         let staged = crate::views::tests::fixture_git_output(
             &fixture.path().join("narrow"),
             &["diff", "--cached"],
@@ -2658,7 +2471,7 @@ mod tests {
         drop(held);
         app.read_with(cx, |app, _| app.operations.drain());
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         std::fs::remove_file(&lock).unwrap();
         let staged = crate::views::tests::fixture_git_output(
             &fixture.path().join("narrow"),
@@ -2895,7 +2708,7 @@ mod tests {
         app.read_with(cx, |app, _| app.worker.cancel());
         drop(reads);
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         assert!(
             app.read_with(cx, |app, _| app.patch_view.is_none()),
             "the view went with its landing"
@@ -2926,7 +2739,7 @@ mod tests {
         drop(held);
         app.read_with(cx, |app, _| app.operations.drain());
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         std::fs::remove_file(
             fixture
                 .path()
@@ -3836,7 +3649,7 @@ mod tests {
         // A write the click started has run before the index is read.
         app.read_with(cx, |app, _| app.operations.drain());
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         assert_eq!(
             staged_hunks(&fixture),
             unpressed,
@@ -4178,7 +3991,7 @@ mod tests {
         as_the_read_lands(&fixture, &app, cx, area, &hunks_named("BC"), first);
         app.read_with(cx, |app, _| app.operations.drain());
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         assert_eq!(
             (staged_hunks(&fixture), drawn_stage_hunk(cx, row)),
             (String::new(), stage),
@@ -4532,7 +4345,7 @@ mod tests {
         drop(held);
         app.read_with(cx, |app, _| app.operations.drain());
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         std::fs::remove_file(&lock).unwrap();
         if other.is_none() {
             repeat_key(cx, key, repeats, 2);
@@ -4557,7 +4370,7 @@ mod tests {
     ) -> String {
         app.read_with(cx, |app, _| app.operations.drain());
         crate::views::tests::settle(app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         staged_patch(fixture)
     }
 
@@ -4650,7 +4463,7 @@ mod tests {
         drop(held);
         app.read_with(cx, |app, _| app.operations.drain());
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         if ending == Ending::Failed {
             std::fs::remove_file(&lock).unwrap();
         }
@@ -4706,7 +4519,7 @@ mod tests {
         );
         app.read_with(cx, |app, _| app.operations.drain());
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         assert_eq!(staged_patch(&fixture), staged, "{at}: nothing more staged");
         assert_eq!(
             route.view.read_with(cx, |view, _| view.selected_lines()),
@@ -5216,7 +5029,7 @@ mod tests {
         drop(held);
         app.read_with(cx, |app, _| app.operations.drain());
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         std::fs::remove_file(&lock).unwrap();
         assert!(
             app.read_with(cx, |app, _| app.operation_error.is_some()),
@@ -5266,7 +5079,7 @@ mod tests {
         drop(held);
         app.read_with(cx, |app, _| app.operations.drain());
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         app.read_with(cx, |app, _| {
             assert_eq!(
                 app.working_selected,
@@ -5340,7 +5153,7 @@ mod tests {
                 app.worker.wait_idle();
             });
             cx.executor().run_until_parked();
-            crate::tags::tests::draw(cx);
+            native_frames(cx);
             assert!(cx.debug_bounds("empty-state").is_none(), "step {step}");
             app.read_with(cx, |app, _| {
                 assert_eq!(app.patch_view.as_ref(), Some(&route.view), "step {step}");
@@ -5361,7 +5174,7 @@ mod tests {
             }
         }
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         let shown = route
             .editor
             .read_with(cx, |state, _| state.value().to_string());
@@ -5462,7 +5275,7 @@ mod tests {
         drop(held);
         app.read_with(cx, |app, _| app.operations.drain());
         crate::views::tests::settle(app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
     }
 
     /// The staged patch of the fixture, as Git reads it.
@@ -6236,7 +6049,7 @@ mod tests {
         );
         drop(reads);
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         route.assert_landed(
             &app,
             cx,
@@ -6270,7 +6083,7 @@ mod tests {
         app.read_with(cx, |app, _| app.worker.cancel());
         drop(reads);
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         app.read_with(cx, |app, cx| {
             assert!(!app.lands_partial_write(cx), "nothing waits on the view");
             assert!(app.patch_view.is_none(), "the view went with its landing");
@@ -6380,7 +6193,7 @@ mod tests {
         std::fs::set_permissions(&notes, std::fs::Permissions::from_mode(0o000)).unwrap();
         drop(reads);
         crate::views::tests::settle(&app, cx).await;
-        crate::tags::tests::draw(cx);
+        settle_frames(cx);
         std::fs::set_permissions(&notes, std::fs::Permissions::from_mode(0o644)).unwrap();
         let staged = staged_patch(&fixture);
         assert!(

@@ -1,5 +1,11 @@
 use crate::*;
 use gitturtle_core::{ChangeArea, ChangeStatus, StatusEntry, WriteCommand};
+pub(crate) use gitturtle_ui::{
+    BUSY_REASON, PlaceholderFit, WaitingTooltip, placeholder_fit, refusing, refusing_input,
+    text_tooltip, waiting_tooltip,
+};
+#[cfg(test)]
+pub(crate) use gitturtle_ui::{WAITING_TEXTS_FORMATTED, cut_to_fit, refusals};
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::prelude::FluentBuilder;
@@ -1203,39 +1209,12 @@ pub(crate) struct BusyLook {
 /// when the download starts: the file, the mode and the read generation.
 pub(crate) type LfsView = (FileChange, WorkspaceMode, u64);
 
-/// Why a control a running write refuses is unavailable, in its tooltip once
-/// it looks busy and in the command palette's and the Linux Main Menu's row;
-/// a GitHub request running as the busy spell gives its own reason
-/// ([`GitTurtle::busy_reason`]).
-pub(crate) const BUSY_REASON: &str = "Wait for the current Git operation to finish";
-
 /// What the Diff view's place says under "Preview unavailable" when the read
 /// of its diff after a partial write is dropped unanswered
 /// ([`GitTurtle::end_partial_landing`]): the view goes, as for a failed read,
 /// and once went with nothing said; "File preview was interrupted" repeated
 /// the heading's "preview".
 pub(crate) const LANDING_INTERRUPTED: &str = "The diff could not be read again. Refresh to retry.";
-
-/// `control` as a busy spell leaves it: while `refused`, its own handler or
-/// `write_from` refuses a press at once, and assistive technology hears it
-/// unavailable at once with it, while it takes the disabled look only where
-/// `dimmed`, once the spell looks busy ([`BusyLook`]). Through the delay a
-/// control that looked available was announced enabled, though every press
-/// was refused. `key` names it for tests (`refusals`).
-pub(crate) fn refusing(
-    control: Button,
-    key: impl FnOnce() -> String,
-    refused: bool,
-    dimmed: bool,
-) -> Button {
-    #[cfg(test)]
-    refusals::record(key(), refused || dimmed, dimmed);
-    #[cfg(not(test))]
-    let _ = key;
-    control
-        .disabled(dimmed)
-        .accessibility_disabled(refused || dimmed)
-}
 
 /// Targets' Switch's or Create's tooltip, noted under `id` for a test:
 /// what it does, and on a marked tab the mark's reason after it, as a
@@ -1249,95 +1228,6 @@ fn branch_form_tooltip(id: &'static str, purpose: &'static str, marked: bool) ->
     };
     crate::views::note_control_tooltip(&id.into(), &tooltip);
     tooltip
-}
-
-/// `control` with `tooltip` as its text, drawn as the kit draws a text
-/// tooltip, for a control the rows being prepared refuse
-/// ([`GitTurtle::rows_wait`]): its text is drawn as `‹key›/tooltip/‹text›`,
-/// so a test reads the tooltip shown under the pointer, as Projects' is read
-/// ([`GitTurtle::refusing_with_reason`]).
-pub(crate) fn waiting_tooltip(control: Button, key: &'static str, tooltip: String) -> Button {
-    let tooltip = SharedString::from(tooltip);
-    control.tooltip_view(move |window, cx| {
-        let text = tooltip.clone();
-        Tooltip::element(move |_, _| {
-            let probe = text.clone();
-            div()
-                .debug_selector(move || format!("{key}/tooltip/{probe}"))
-                .child(text.clone())
-        })
-        .build(window, cx)
-    })
-}
-
-/// A tooltip saying `text`, drawn as the kit draws a text tooltip, its text
-/// drawn as `‹key›/tooltip/‹text›`, so a test reads the one shown under the
-/// pointer: what [`GitTurtle::refusing_with_reason`] and the Diff view's
-/// partial controls (`DiffView::live_tooltip`) build each time theirs
-/// renders, from the state then.
-pub(crate) fn text_tooltip(
-    key: SharedString,
-    text: SharedString,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyView {
-    Tooltip::element(move |_, _| {
-        let (key, probe) = (key.clone(), text.clone());
-        div()
-            .debug_selector(move || format!("{key}/tooltip/{probe}"))
-            .child(text.clone())
-    })
-    .build(window, cx)
-}
-
-/// What a control that waits for a running write says in its tooltip
-/// ([`GitTurtle::refusing_with_reason`]).
-pub(crate) struct WaitingTooltip {
-    /// What it is, which leads the tooltip.
-    pub(crate) name: SharedString,
-    /// Its shortcut, which ends the tooltip.
-    pub(crate) shortcut: Option<SharedString>,
-    /// Whether it looks refused, which adds why
-    /// ([`GitTurtle::busy_reason`]).
-    pub(crate) dimmed: bool,
-}
-
-impl WaitingTooltip {
-    /// The name, `reason` while it looks refused, then the shortcut:
-    /// every tooltip that names a shortcut ends with it ("History ·
-    /// Primary+1") and a refusing one gives its reason after its name
-    /// ("Open Projects · Wait for …"). Back to Projects once read
-    /// "Back to Projects · Primary+[ · Wait for …". Formatted only as the
-    /// tooltip shows ([`GitTurtle::refusing_with_reason`]): built with the
-    /// control, it made a few allocations on every frame, however steady.
-    fn text(&self, reason: &str) -> SharedString {
-        #[cfg(test)]
-        WAITING_TEXTS_FORMATTED.with(|formatted| formatted.set(formatted.get() + 1));
-        self.compose(reason)
-    }
-
-    /// [`Self::text`]'s formatting, uncounted, as a test reads what a
-    /// control was built with (`refusals::tooltip`).
-    fn compose(&self, reason: &str) -> SharedString {
-        let mut text = self.name.to_string();
-        if self.dimmed {
-            text.push_str(" · ");
-            text.push_str(reason);
-        }
-        if let Some(shortcut) = &self.shortcut {
-            text.push_str(" · ");
-            text.push_str(shortcut);
-        }
-        text.into()
-    }
-}
-
-#[cfg(test)]
-thread_local! {
-    /// How many times a [`WaitingTooltip`]'s text was formatted for its
-    /// tooltip ([`WaitingTooltip::text`]), for a test.
-    pub(crate) static WAITING_TEXTS_FORMATTED: std::cell::Cell<usize> =
-        const { std::cell::Cell::new(0) };
 }
 
 impl GitTurtle {
@@ -1400,96 +1290,6 @@ impl GitTurtle {
             );
             text_tooltip(SharedString::new_static(key), text, window, cx)
         })
-    }
-}
-
-/// `input`, which a busy spell leaves `refused`: it takes no edit and is
-/// announced read-only at once, and takes the disabled look only where
-/// `dimmed`, as [`refusing`] has a control. Targets' fields dimmed the
-/// moment any write started, a quick Stage's too.
-pub(crate) fn refusing_input(
-    input: Input,
-    key: impl FnOnce() -> String,
-    refused: bool,
-    dimmed: bool,
-) -> Input {
-    #[cfg(test)]
-    refusals::record(key(), refused || dimmed, dimmed);
-    #[cfg(not(test))]
-    let _ = key;
-    input.disabled(dimmed).readonly(refused || dimmed)
-}
-
-/// What [`refusing`] last gave each control, for tests: the test platform
-/// builds no accessibility tree.
-#[cfg(test)]
-pub(crate) mod refusals {
-    use std::{cell::RefCell, collections::HashMap};
-
-    /// Whether a control is announced unavailable, and whether it looks it.
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    pub(crate) struct Refusal {
-        pub announced: bool,
-        pub dimmed: bool,
-    }
-
-    /// What a control the rows being prepared refuse was last built
-    /// saying: the name of its own, if any, and its tooltip
-    /// (`GitTurtle::rows_wait`).
-    pub(crate) type Waiting = (Option<gpui_kit::SharedString>, Option<String>);
-
-    thread_local! {
-        static LAST: RefCell<HashMap<String, Refusal>> = Default::default();
-        static TOOLTIPS: RefCell<HashMap<String, (super::WaitingTooltip, &'static str)>> =
-            Default::default();
-        static WAITING: RefCell<HashMap<&'static str, Waiting>> = Default::default();
-    }
-
-    pub(crate) fn record_waiting(
-        key: &'static str,
-        name: Option<gpui_kit::SharedString>,
-        tooltip: Option<String>,
-    ) {
-        WAITING.with(|last| last.borrow_mut().insert(key, (name, tooltip)));
-    }
-
-    /// What the control `key` was last built saying ([`Waiting`]).
-    pub(crate) fn waiting(key: &str) -> Option<Waiting> {
-        WAITING.with(|last| last.borrow().get(key).cloned())
-    }
-
-    pub(crate) fn record(key: String, announced: bool, dimmed: bool) {
-        LAST.with(|last| last.borrow_mut().insert(key, Refusal { announced, dimmed }));
-    }
-
-    /// Records the parts the control `key` was built with, its tooltip and
-    /// the reason it gives, which [`tooltip`] formats as a test reads it:
-    /// formatted as the control is built, the record made the frames a
-    /// release benchmark times format it again on every frame.
-    pub(crate) fn record_tooltip(
-        key: String,
-        tooltip: super::WaitingTooltip,
-        reason: &'static str,
-    ) {
-        TOOLTIPS.with(|last| last.borrow_mut().insert(key, (tooltip, reason)));
-    }
-
-    /// What the control `key` was last built with.
-    pub(crate) fn get(key: &str) -> Option<Refusal> {
-        LAST.with(|last| last.borrow().get(key).copied())
-    }
-
-    /// The tooltip the control `key` was last built with
-    /// (`GitTurtle::refusing_with_reason`).
-    pub(crate) fn tooltip(key: &str) -> Option<gpui_kit::SharedString> {
-        TOOLTIPS
-            .with(|last| (last.borrow().get(key)).map(|(tooltip, reason)| tooltip.compose(reason)))
-    }
-
-    /// Forgets every control, so only those built after it are found.
-    pub(crate) fn forget() {
-        LAST.with(|last| last.borrow_mut().clear());
-        TOOLTIPS.with(|last| last.borrow_mut().clear());
     }
 }
 
@@ -1580,10 +1380,6 @@ fn wrapped_lines(text: &str, size: Pixels, width: Pixels, window: &Window) -> us
         lines
     })
 }
-
-/// A placeholder as it fits a field's width, with the font and sizes and the
-/// width it was fitted to.
-pub(super) type PlaceholderFit = RefCell<Option<(crate::views::LineKey, Pixels, SharedString)>>;
 
 /// The status words a file row shows (`render_working_row`).
 const FILE_STATUS_WORDS: [&str; 6] = ["Conflict", "New", "Modified", "Deleted", "Renamed", "Type"];
@@ -2400,154 +2196,6 @@ fn committed_length(text: &str, marked: Option<std::ops::Range<usize>>) -> usize
             !marked.contains(&start)
         })
         .count()
-}
-
-/// `full`, or where it is wider than `room` at `size`, the most of it that
-/// fits with an ellipsis, cut at a grapheme-cluster boundary after any spaces
-/// and ellipsis it ends with; empty where not even its first cluster does, so
-/// no lone ellipsis shows.
-fn ellipsized(full: &str, room: Pixels, size: Pixels, window: &Window) -> SharedString {
-    let weight = window.text_style().font_weight;
-    cut_to_fit(full, |text| {
-        crate::views::shaped_width(text, size, weight, window) <= room
-    })
-}
-
-/// [`ellipsized`]'s cut, with `fits` saying whether a text fits its room: a
-/// longer text never fits where a shorter one does not, so a binary search
-/// of the grapheme-cluster boundaries finds the longest cut that fits.
-fn cut_to_fit(full: &str, fits: impl Fn(&str) -> bool) -> SharedString {
-    use unicode_segmentation::UnicodeSegmentation as _;
-    if fits(full) {
-        return SharedString::from(full.to_owned());
-    }
-    let stem = crate::text_cut::trim_end_clusters(full, |c| c == '…');
-    // The byte ends of `stem`'s first one, two, … grapheme clusters, short
-    // of all, so a cut keeps a letter's marks, an emoji sequence or a flag.
-    let ends: Vec<usize> = stem
-        .grapheme_indices(true)
-        .skip(1)
-        .map(|(end, _)| end)
-        .collect();
-    let cut = |clusters: usize| {
-        let kept = crate::text_cut::trim_end_clusters(&stem[..ends[clusters]], char::is_whitespace);
-        format!("{kept}…")
-    };
-    let (mut fitting, mut low, mut high) = (SharedString::default(), 0, ends.len());
-    while low < high {
-        let middle = (low + high) / 2;
-        let text = cut(middle);
-        if fits(&text) {
-            fitting = text.into();
-            low = middle + 1;
-        } else {
-            high = middle;
-        }
-    }
-    fitting
-}
-
-/// The first of `forms` that fits `room` whole at `size`, each a shorter
-/// wording of the one before it in whole words; where none does, the last
-/// as [`ellipsized`] fits it, so a word is cut only where even the shortest
-/// form is too wide.
-fn whole_form(forms: &[&str], room: Pixels, size: Pixels, window: &Window) -> SharedString {
-    let weight = window.text_style().font_weight;
-    let (shortest, wider) = forms.split_last().expect("a placeholder");
-    wider
-        .iter()
-        .find(|form| crate::views::shaped_width(form, size, weight, window) <= room)
-        .map_or_else(
-            || ellipsized(shortest, room, size, window),
-            |form| SharedString::from(form.to_string()),
-        )
-}
-
-/// Fits `field`'s placeholder to the width the field lays its text out at:
-/// the first of `forms`, its whole-word wordings from the longest, that
-/// fits, else the shortest ending with an ellipsis rather than clipping a
-/// glyph (`whole_form`). The field chooses it as it is prepainted, in the
-/// frame that lays it out at that width
-/// (`InputBaseState::set_placeholder_fit`), so a new width draws the
-/// placeholder it takes in its first frame. Chosen after the field had been
-/// painted, it was a frame late, and the refresh that drew it asked for a
-/// second frame at every width that changed it: History's search field and
-/// the changed files' filter between a 461 px half tile and 980 px at 18 pt
-/// drew each such step twice. What this returns hands the field its choice
-/// as it is laid out, before the field is prepainted; its parent is
-/// positioned and it takes no room. The placeholder is no name: the field
-/// keeps its whole accessible name (`aria_label`) whichever form shows, and
-/// reports the first, whole form as its accessible placeholder at every
-/// width (`InputPresentation::accessible_placeholder`). The field's
-/// accessible metadata is given as it is built, before the frame lays it out:
-/// following the drawn form, it kept the earlier width's form after a step
-/// until something else redrew. `text` is the size the field draws its text at, at the default interface
-/// size: 12 pt for most fields, 11 pt for the navigation's filter.
-pub(super) fn placeholder_fit<M: gpui_kit::base::input::InputModeKind + 'static>(
-    field: Entity<gpui_kit::base::input::InputBaseState<M>>,
-    cache: &'static std::thread::LocalKey<PlaceholderFit>,
-    forms: &'static [&'static str],
-    text: f32,
-) -> impl IntoElement {
-    FittedPlaceholder {
-        field,
-        cache,
-        forms,
-        text,
-    }
-}
-
-/// What [`placeholder_fit`] returns: as it is laid out, it hands its field
-/// the choice the field makes for its width as it is prepainted.
-#[derive(IntoElement)]
-struct FittedPlaceholder<M: gpui_kit::base::input::InputModeKind + 'static> {
-    field: Entity<gpui_kit::base::input::InputBaseState<M>>,
-    cache: &'static std::thread::LocalKey<PlaceholderFit>,
-    forms: &'static [&'static str],
-    text: f32,
-}
-
-impl<M: gpui_kit::base::input::InputModeKind + 'static> RenderOnce for FittedPlaceholder<M> {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Self {
-            field,
-            cache,
-            forms,
-            text,
-        } = self;
-        field.update(cx, |state, _| {
-            state.set_placeholder_fit(Some(gpui_kit::base::input::PlaceholderFit {
-                whole: forms.first().copied().unwrap_or_default().into(),
-                fit: std::rc::Rc::new(move |room, window| {
-                    fitted_placeholder(cache, forms, room, text, window)
-                }),
-            }));
-        });
-        div().absolute().size_0()
-    }
-}
-
-/// `forms` at `text` pt as they fit `room` (`whole_form`), laid out again
-/// only when the room, the font or the sizes change.
-fn fitted_placeholder(
-    cache: &'static std::thread::LocalKey<PlaceholderFit>,
-    forms: &[&str],
-    room: Pixels,
-    text: f32,
-    window: &Window,
-) -> SharedString {
-    let key = crate::views::LineKey::current(window);
-    cache.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        match &*cache {
-            Some((cached, width, text)) if *cached == key && *width == room => text.clone(),
-            _ => {
-                let fit = whole_form(forms, room, crate::appearance::ui_text(text), window);
-                *cache = Some((key, room, fit.clone()));
-                fit
-            }
-        }
-    })
 }
 
 fn commit_composer_height(available: f32, row_height: f32, preferred: f32) -> f32 {

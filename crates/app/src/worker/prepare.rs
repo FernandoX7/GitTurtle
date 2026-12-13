@@ -1909,8 +1909,11 @@ pub(super) fn working_image_side(
         // this one. An image decoded in this process checks nothing until it
         // ends, so the same preview asked for again meanwhile takes the
         // decode over (`Cancellation::unobserved`).
-        let decode =
-            || crate::image_helper::decode(&bytes, name, PREVIEW_EDGE, &|| cancellation.check());
+        let decode = || {
+            gitturtle_helper::image_helper::decode(&bytes, name, PREVIEW_EDGE, &|| {
+                cancellation.check()
+            })
+        };
         let decoded = if decoded_in_process(&bytes) {
             cancellation.unobserved(decode)??
         } else {
@@ -1957,7 +1960,7 @@ pub(super) fn working_image_side(
     }
 }
 
-/// Whether [`crate::image_helper::decode`] decodes `bytes` in this process,
+/// Whether [`gitturtle_helper::image_helper::decode`] decodes `bytes` in this process,
 /// where it checks nothing until it ends, rather than in the confined helper,
 /// which runs the reader's check at least every 25 ms.
 fn decoded_in_process(bytes: &[u8]) -> bool {

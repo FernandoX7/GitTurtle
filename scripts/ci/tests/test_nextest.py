@@ -80,14 +80,14 @@ class Transport:
             yield self
 
 
+def uncommented(text):
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+
+
 def quality_job_steps(name):
     text = (ROOT / ".github/workflows/quality.yml").read_text(encoding="utf-8")
     job = re.split(r"\n  [a-z][a-z0-9-]*:\n", text.split(f"\n  {name}:\n", 1)[1], maxsplit=1)[0]
     return job, job.split("\n      - ")[1:]
-
-
-def rust_debug_steps():
-    return quality_job_steps("rust-debug")
 
 
 def job_header(job, key):
@@ -96,22 +96,15 @@ def job_header(job, key):
 
 
 def step_index(steps, markers):
-    return {name: next(i for i, step in enumerate(steps) if marker in step) for name, marker in markers.items()}
+    return {
+        name: next(i for i, step in enumerate(steps) if marker in uncommented(step))
+        for name, marker in markers.items()
+    }
 
 
 def matrix_include_entries(job):
-    """Parse matrix `include:` entries (or `changes.py` dynamic matrices) into a list of dicts."""
+    """Parse matrix `include:` entries into a list of dicts, or None if not an `include:` matrix."""
     strategy = job_header(job, "strategy")
-    if "matrix: ${{ fromJSON(needs.changes.outputs.debug-matrix) }}" in strategy:
-        spec = importlib.util.spec_from_file_location("ci_changes_nextest", ROOT / "scripts/ci/changes.py")
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return [{k: str(v) for k, v in entry.items()} for entry in mod.DEBUG_MATRIX_FULL["include"]]
-    if "matrix: ${{ fromJSON(needs.changes.outputs.arch-matrix) }}" in strategy:
-        spec = importlib.util.spec_from_file_location("ci_changes_nextest", ROOT / "scripts/ci/changes.py")
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return [{k: str(v) for k, v in entry.items()} for entry in mod.ARCH_MATRIX_FULL["include"]]
     if "        include:\n" not in strategy:
         return None
     block = strategy.split("        include:\n", 1)[1]
@@ -166,16 +159,26 @@ def step_conditions(steps):
     return conditions
 
 
-# The two test jobs and the legs their matrices produce: 3 macOS shards, 2 Ubuntu and 2 Arch.
+# Build-once jobs and their downstream 4-shard test matrices: 4 macOS, 4 Ubuntu, 4 Arch.
+BUILD_JOBS = ("rust-build-macos", "rust-build-ubuntu", "rust-build-arch")
 TEST_LEGS = {
-    "rust-debug": ["Rust tests · macos-15 · 1/3", "Rust tests · macos-15 · 2/3", "Rust tests · macos-15 · 3/3",
-                   "Rust tests · ubuntu-24.04 · 1/2", "Rust tests · ubuntu-24.04 · 2/2"],
-    "rust-arch": ["Rust tests · archlinux · 1/2", "Rust tests · archlinux · 2/2"],
+    "rust-test-macos": [f"Rust tests · macos-15 · {shard}/4" for shard in range(1, 5)],
+    "rust-test-ubuntu": [f"Rust tests · ubuntu-24.04 · {shard}/4" for shard in range(1, 5)],
+    "rust-test-arch": [f"Rust tests · archlinux · {shard}/4" for shard in range(1, 5)],
 }
-TEST_AXES = {"rust-debug": ["include"], "rust-arch": ["shard", "shards"]}
+TEST_BUILD_PARENT = {
+    "rust-test-macos": "rust-build-macos",
+    "rust-test-ubuntu": "rust-build-ubuntu",
+    "rust-test-arch": "rust-build-arch",
+}
+ARCHIVE_BUILD = ('python3 scripts/ci/metrics.py measure --name test-build --directory "$RUNNER_TEMP/ci-metrics" -- '
+                 'cargo nextest archive --locked --workspace --lib --tests --timings --archive-format tar-zst '
+                 '--archive-file "$RUNNER_TEMP/nextest-bundle/nextest-archive.tar.zst"')
 PARTITIONED_TESTS = ('python3 scripts/ci/metrics.py measure --name tests --directory "$RUNNER_TEMP/ci-metrics" -- '
-                     'cargo nextest run --locked --workspace -P ci --no-fail-fast --timings '
-                     '--partition "slice:$SHARD/$SHARDS"')
+                     'cargo-nextest nextest run --archive-file "$RUNNER_TEMP/nextest-bundle/nextest-archive.tar.zst" '
+                     '--workspace-remap "$GITHUB_WORKSPACE" -P ci --no-fail-fast --partition "hash:$SHARD/4"')
+WARM_SEED_SKIP = "needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'"
+NOT_SEED = "needs.changes.outputs.seed-only != 'true'"
 SHARD_ARTIFACT = ("ci-diagnostics-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-shard-${{ matrix.shard }}-"
                   "${{ github.run_id }}-${{ github.run_attempt }}")
 
@@ -464,48 +467,102 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(result.status, 1)
             self.assertFalse(result.path_file.exists())
 
+    def test_offline_direct_and_copy_archive_modes_enforce_pin_without_cargo_or_network(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / "scripts/ci/tests") as directory:
+            base = Path(directory)
+            cache = base / "cache"
+            bundle = base / "bundle"
+            data = self.archive_bytes()
+            pins = {("Linux", "X64"): (self.ARCHIVE, hashlib.sha256(data).hexdigest())}
+            completed = subprocess.CompletedProcess([], 0, self.VERSION_LINE + "\n", "")
+            path_file = base / "github-path"
+            # --copy-archive stages the verified archive into bundle alongside cache.
+            with mock.patch.dict(tools.NEXTEST_ARCHIVES, pins, clear=True), \
+                    mock.patch.object(tools, "download", return_value=data) as download, \
+                    mock.patch.object(tools.subprocess, "run", return_value=completed) as run, \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                status = tools.main(["install-nextest", "--directory", str(base / "bin1"),
+                                     "--path-file", str(path_file), "--archive-cache", str(cache),
+                                     "--copy-archive", str(bundle), "--os", "Linux", "--arch", "X64"])
+            self.assertEqual(status, 0)
+            download.assert_called_once()
+            self.assertEqual(run.call_args.args[0], ["cargo", "nextest", "--version"])
+            self.assertEqual((bundle / self.ARCHIVE).read_bytes(), data)
+            # --offline --direct installs from bundle with zero network fetch and verifies binary directly.
+            with mock.patch.dict(tools.NEXTEST_ARCHIVES, pins, clear=True), \
+                    mock.patch.object(tools, "download", side_effect=AssertionError("offline must not fetch")), \
+                    mock.patch.object(tools.subprocess, "run", return_value=completed) as run, \
+                    contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+                status = tools.main(["install-nextest", "--directory", str(base / "bin2"),
+                                     "--archive-cache", str(bundle), "--offline", "--direct",
+                                     "--os", "Linux", "--arch", "X64"])
+            self.assertEqual(status, 0)
+            self.assertIn("archive from: cache", out.getvalue())
+            self.assertEqual(run.call_args.args[0], [str((base / "bin2/cargo-nextest").resolve()), "nextest", "--version"])
+            # --offline fails closed when archive is absent.
+            empty = base / "empty"
+            empty.mkdir()
+            with mock.patch.dict(tools.NEXTEST_ARCHIVES, pins, clear=True), \
+                    mock.patch.object(tools, "download", side_effect=AssertionError("offline must not fetch")), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                status = tools.main(["install-nextest", "--directory", str(base / "bin3"),
+                                     "--archive-cache", str(empty), "--offline", "--direct",
+                                     "--os", "Linux", "--arch", "X64"])
+            self.assertEqual(status, 1)
+            self.assertIn("--offline refuses network fetch", err.getvalue())
+
 
 class WorkflowPolicyTests(unittest.TestCase):
-    def test_tests_run_with_pinned_nextest_then_doctests_before_finish(self):
-        job, steps = rust_debug_steps()
-        index = {name: next(i for i, step in enumerate(steps) if marker in step) for name, marker in {
-            "refs": "git pack-refs --all --no-prune",
-            "setup": "uses: ./.github/actions/setup-rust\n        with:\n          profile: debug",
-            "install": "scripts/ci/tools.py install-nextest",
-            "tests": "cargo nextest run",
-            "doctests": "--name doctests ",
-            "finish": "phase: finish",
-        }.items()}
-        self.assertEqual(sorted(index, key=index.get), ["refs", "setup", "install", "tests", "doctests", "finish"])
-        # Clippy has its own job, so the test job's path is the build and the tests.
-        self.assertNotIn("cargo clippy", job)
-        self.assertTrue(steps[index["tests"]].rstrip().endswith(PARTITIONED_TESTS))
-        # Default selection reuses the nextest build; the filter matches only
-        # doctest names (`src/lib.rs - item (line 3)`), never a test path.
-        self.assertTrue(steps[index["doctests"]].rstrip().endswith(
-            '-- cargo test --locked --workspace --timings -- "(line "'))
-        self.assertIn('--path-file "$GITHUB_PATH"', steps[index["install"]])
-        # The only other Cargo test invocation in the job runs doctests.
-        self.assertEqual(job.count("cargo test "), 1)
-        # Every shard installs nextest and runs its tests; only shard 1 runs the doctests.
-        for name in ("install", "tests"):
-            self.assertNotIn("\n        if:", steps[index[name]])
-        self.assertIn("\n        if: matrix.shard == 1\n", steps[index["doctests"]])
-        self.assertNotIn("permissions:", job)
+    def test_build_jobs_archive_once_run_doctests_upload_ephemeral_bundle_and_finish(self):
+        for name in BUILD_JOBS:
+            with self.subTest(job=name):
+                job, steps = quality_job_steps(name)
+                markers = {
+                    "refs": "git pack-refs --all --no-prune",
+                    "setup": "uses: ./.github/actions/setup-rust\n        with:\n          profile: debug",
+                    "install": "scripts/ci/tools.py install-nextest",
+                    "archive": "cargo nextest archive",
+                    "doctests": "--name doctests ",
+                    "upload": "name: nextest-bundle-",
+                    "finish": "phase: finish",
+                }
+                if name in ("rust-build-ubuntu", "rust-build-arch"):
+                    markers["elf"] = "scripts/ci/libdav1d_elf.py"
+                    markers["cargo"] = "nextest-bundle/cargo.gz"
+                index = step_index(steps, markers)
+                expected_order = (
+                    ["refs", "setup", "install", "archive", "elf", "doctests", "cargo", "upload", "finish"]
+                    if name in ("rust-build-ubuntu", "rust-build-arch")
+                    else ["refs", "setup", "install", "archive", "doctests", "upload", "finish"]
+                )
+                self.assertEqual(sorted(index, key=index.get), expected_order)
+                self.assertNotIn("cargo clippy", job)
+                self.assertNotIn("cargo nextest run", job)
+                self.assertEqual(re.findall(r"^        run: (.*)$", steps[index["archive"]], re.M), [ARCHIVE_BUILD])
+                self.assertTrue(steps[index["doctests"]].rstrip().endswith(
+                    '-- cargo test --locked --workspace --doc --timings'))
+                self.assertEqual(job.count("cargo test "), 1)
+                self.assertIn("retention-days: 1", steps[index["upload"]])
+                self.assertIn("compression-level: 0", steps[index["upload"]])
+                self.assertIn(f"\n        if: {NOT_SEED}\n", steps[index["upload"]])
+                for gated in ("install", "archive", "doctests", "finish"):
+                    self.assertIn(f"\n        if: {WARM_SEED_SKIP}\n", steps[index[gated]])
+                self.assertEqual((job.count("phase: finish"), job.count("uses: ./.github/actions/setup-rust")), (1, 2))
+                self.assertNotIn("permissions:", uncommented(job))
 
-    def test_clippy_runs_beside_the_tests_and_only_restores_their_debug_cache(self):
+    def test_clippy_runs_beside_the_builds_and_only_restores_their_debug_cache(self):
         job, steps = quality_job_steps("rust-clippy")
-        debug, _ = rust_debug_steps()
-        # Every product change (outside weekly cache-seed), on the test job's platforms,
-        # with its exact environment: the cache key reads build flags from the environment,
-        # so a different one would restore nothing.
+        macos_build, _ = quality_job_steps("rust-build-macos")
+        ubuntu_build, _ = quality_job_steps("rust-build-ubuntu")
+        # Exact same env as rust-build-macos and rust-build-ubuntu so Clippy restores
+        # the exact debug cache written on main.
         self.assertEqual(
             job_header(job, "if"),
             "    if: needs.changes.outputs.product == 'true' && needs.changes.outputs.seed-only != 'true'\n",
         )
-        self.assertEqual(job_header(job, "env"), job_header(debug, "env"), "env")
-        # The same platforms; the test job's matrix also has its shards.
-        self.assertEqual(matrix_axis(job, "os"), matrix_axis(debug, "os"))
+        self.assertEqual(job_header(job, "env"), job_header(macos_build, "env"), "macos env")
+        self.assertEqual(job_header(job, "env"), job_header(ubuntu_build, "env"), "ubuntu env")
+        self.assertIn("CARGO_PROFILE_TEST_DEBUG: '0'", job_header(job, "env"))
         self.assertEqual(job_header(job, "strategy"),
                          "    strategy:\n      fail-fast: false\n      max-parallel: 2\n      matrix:\n"
                          "        os: [macos-15, ubuntu-24.04]\n")
@@ -515,8 +572,6 @@ class WorkflowPolicyTests(unittest.TestCase):
         self.assertEqual(len(setup), 1)
         self.assertEqual({line.strip() for line in setup[0].split("\n        with:\n", 1)[1].splitlines()},
                          {"profile: debug", "vendor-reuse: true", "install-tool-packages: false"})
-        # No finish phase, so no save: the test job alone writes the debug entry
-        # it restores, and this job's checked dependencies never replace its build.
         self.assertNotIn("phase: finish", job)
         self.assertNotIn("Swatinem/rust-cache", job)
         index = step_index(steps, {
@@ -534,89 +589,45 @@ class WorkflowPolicyTests(unittest.TestCase):
         self.assertNotIn("permissions:", job)
         self.assertRegex(job, r"\n    timeout-minutes: \d+\n")
 
-    def test_rust_test_jobs_keep_their_60_minute_limit(self):
-        # Runners have been seen 1.8 times slower, which takes the Arch job's
-        # 28 minutes to about 50: past 45 (docs/ci.md#test-execution-with-nextest).
-        # Sharding leaves the limit where it was: a shard still builds the
-        # whole workspace, and no step carries a limit of its own.
-        for name in ("rust-debug", "rust-arch"):
+    def test_build_and_test_jobs_have_bounded_timeouts(self):
+        for name in BUILD_JOBS:
             job, _ = quality_job_steps(name)
-            self.assertEqual(re.findall(r"^    timeout-minutes: (.*)$", job, re.M), ["60"], name)
+            self.assertEqual(re.findall(r"^    timeout-minutes: (.*)$", job, re.M), ["45"], name)
+            self.assertEqual(len(re.findall(r"^ *timeout-minutes:", job, re.M)), 1, name)
+        for name in TEST_LEGS:
+            job, _ = quality_job_steps(name)
+            self.assertEqual(re.findall(r"^    timeout-minutes: (.*)$", job, re.M), ["30"], name)
             self.assertEqual(len(re.findall(r"^ *timeout-minutes:", job, re.M)), 1, name)
 
-    def test_each_test_job_gives_every_shard_of_its_matrix_one_nextest_slice(self):
-        for name in TEST_LEGS:
-            with self.subTest(job=name):
-                job, steps = quality_job_steps(name)
-                (tests,) = [step for step in steps if "cargo nextest run" in step]
-                # The unsharded command and the partition alone: no filter,
-                # package or target selection, other profile or retry option.
-                self.assertEqual(re.findall(r"^        run: (.*)$", tests, re.M), [PARTITIONED_TESTS])
-                self.assertIn("\n        env:\n          SHARD: ${{ matrix.shard }}\n"
-                              "          SHARDS: ${{ matrix.shards }}\n        run: ", tests)
-                self.assertNotIn("\n        if:", tests)
-                self.assertEqual((job.count("--partition"), job.count("cargo nextest ")), (1, 1))
-                # For every platform, shards cover exactly 1..=total without gaps.
-                entries = matrix_include_entries(job)
-                if entries is not None:
-                    by_os = {}
-                    for entry in entries:
-                        by_os.setdefault(entry.get("os", name), []).append((int(entry["shard"]), int(entry["shards"])))
-                    for os_name, pairs in by_os.items():
-                        totals = {total for _, total in pairs}
-                        self.assertEqual(len(totals), 1, os_name)
-                        total = next(iter(totals))
-                        self.assertEqual([shard for shard, _ in pairs], list(range(1, total + 1)), os_name)
-                else:
-                    (total,) = matrix_axis(job, "shards")
-                    self.assertEqual(matrix_axis(job, "shard"), [str(shard) for shard in range(1, int(total) + 1)])
-                if "fromJSON(needs.changes.outputs." not in job_header(job, "strategy"):
-                    self.assertEqual(re.findall(r"^        ([a-z-]+):", job_header(job, "strategy"), re.M), TEST_AXES[name])
-
-    def test_the_test_legs_are_two_shards_per_platform_and_all_start_at_once(self):
+    def test_each_test_matrix_runs_4_archive_shards_without_rustup_or_cache_restore(self):
         for name, legs in TEST_LEGS.items():
             with self.subTest(job=name):
-                job, _ = quality_job_steps(name)
+                job, steps = quality_job_steps(name)
                 self.assertEqual(leg_names(job), legs)
+                self.assertEqual(len(legs), 4)
                 strategy = job_header(job, "strategy")
                 self.assertIn("\n      fail-fast: false\n", strategy)
-                self.assertIn(f"\n      max-parallel: {len(legs)}\n", strategy)
-
-    def test_shard_1_alone_runs_the_doctests_and_the_cache_save_and_every_linux_shard_the_libdav1d_records(self):
-        # A condition without a status function also requires every earlier
-        # step to have succeeded, so the save still follows shard 1's tests.
-        once = {"Locked workspace doctests": "matrix.shard == 1",
-                "Prepare bounded successful-main debug cache save": "matrix.shard == 1"}
-        always = {"Summarize CI measurements": "always()",
-                  "Preserve CI measurements and sanitized diagnostics": "always()"}
-        # Each shard's runner or container installs its own libdav1d, and the
-        # helper tests run in whichever shard the slice puts them: a shard
-        # condition would leave a log without the records of the library its
-        # tests met. Only the macOS legs skip the step; the Arch job has none.
-        records = {"rust-debug": {"Print the libdav1d link and initializers": "runner.os == 'Linux'"}, "rust-arch": {}}
-        for name in TEST_LEGS:
-            with self.subTest(job=name):
-                job, steps = quality_job_steps(name)
-                # Every other step, the tests among them, runs in every shard.
-                self.assertEqual(step_conditions(steps), {**records[name], **once, **always})
-                index = step_index(steps, {"records": "scripts/ci/libdav1d_elf.py", "doctests": "--name doctests ",
-                                           "finish": "phase: finish"})
-                self.assertEqual([steps[position].split("\n", 1)[0] for position in index.values()],
-                                 ["name: Print the libdav1d link and initializers", "name: Locked workspace doctests",
-                                  "name: Prepare bounded successful-main debug cache save"])
-                # One finish phase, so one writer of the platform's debug entry:
-                # the restore in the setup phase never saves (`save-if: false`).
-                self.assertEqual((job.count("phase: finish"), job.count("uses: ./.github/actions/setup-rust")), (1, 2))
-                self.assertNotIn("Swatinem/rust-cache", job)
-                self.assertNotIn("actions/cache", job)
+                self.assertIn("\n      max-parallel: 4\n", strategy)
+                self.assertEqual(matrix_axis(job, "shard"), ["1", "2", "3", "4"])
+                self.assertIn(f"\n    needs: [changes, {TEST_BUILD_PARENT[name]}]\n", "\n" + job)
+                self.assertEqual(
+                    re.findall(r"^    if: (.*)$", job, re.M),
+                    ["needs.changes.outputs.product == 'true' && needs.changes.outputs.seed-only != 'true'"],
+                )
+                # Zero rustup, zero Cargo cache restore, zero compilation on test shards.
+                job_code = uncommented(job)
+                for forbidden in ("./.github/actions/setup-rust", "Swatinem/rust-cache", "actions/cache",
+                                  "rustup", "cargo nextest archive", "cargo test ", "continue-on-error", "exclude:"):
+                    self.assertNotIn(forbidden, job_code, forbidden)
+                (download,) = [step for step in steps if "actions/download-artifact@" in step]
+                self.assertIn("digest-mismatch: error", download)
+                (tests,) = [step for step in steps if "cargo-nextest nextest run" in step]
+                self.assertEqual(re.findall(r"^        run: (.*)$", tests, re.M), [PARTITIONED_TESTS])
+                self.assertIn("\n        env:\n          SHARD: ${{ matrix.shard }}\n        run: ", tests)
+                self.assertEqual(re.findall(r"^          name: (ci-diagnostics-.*)$", job, re.M), [SHARD_ARTIFACT])
 
     def test_no_shard_value_reaches_the_rust_cache_key(self):
-        # cache.py keys an entry on the profile, the container, tracked build
-        # inputs, native packages, rustc and compiler-flag environment, and
-        # rust-cache adds the environment under its prefixes. A shard number in
-        # the job's environment or the setup action's inputs could give one
-        # platform's shards different keys from each other and from Clippy's.
-        for name in TEST_LEGS:
+        for name in BUILD_JOBS:
             with self.subTest(job=name):
                 job, steps = quality_job_steps(name)
                 self.assertNotRegex(job_header(job, "env"), r"matrix\.|strategy\.|SHARD")
@@ -625,88 +636,64 @@ class WorkflowPolicyTests(unittest.TestCase):
                 for step in setup:
                     self.assertNotIn("${{", step)
                     self.assertNotIn("env:", step)
-                self.assertEqual([step.split("\n", 1)[0] for step in steps if "SHARD" in step],
-                                 ["name: Locked workspace tests with nextest"])
 
-    def test_each_shard_uploads_its_diagnostics_under_its_own_artifact_name(self):
-        # Both shards of a platform share the job id, the OS and the
-        # architecture, and the upload action refuses a name already taken.
-        for name in TEST_LEGS:
-            with self.subTest(job=name):
-                job, _ = quality_job_steps(name)
-                self.assertEqual(re.findall(r"^          name: (.*)$", job, re.M), [SHARD_ARTIFACT])
-
-    def test_a_failed_or_dropped_shard_cannot_leave_its_matrix_successful(self):
-        # Quality gate reads one result per needed job id (scripts/ci/changes.py
-        # `gate`), and a matrix's is success only when every leg succeeded. Each
-        # of these would break that: a leg allowed to fail, a leg removed from
-        # the matrix, or a condition that skips the job for a product change.
-        for name in TEST_LEGS:
-            with self.subTest(job=name):
-                job, steps = quality_job_steps(name)
-                self.assertEqual(re.findall(r"^    if: (.*)$", job, re.M), ["needs.changes.outputs.product == 'true'"])
-                for unwanted in ("continue-on-error", "exclude:"):
-                    self.assertNotIn(unwanted, job)
-                if name == "rust-arch":
-                    self.assertNotIn("include:", job)
+    def test_a_failed_or_dropped_build_or_shard_cannot_leave_quality_gate_successful(self):
         gate, _ = quality_job_steps("quality")
         self.assertIn("\n    if: always()\n", gate)
         needs = re.search(r"^    needs: \[(.*)\]$", gate, re.M).group(1).split(", ")
-        self.assertLessEqual(set(TEST_LEGS), set(needs))
+        self.assertLessEqual(set(BUILD_JOBS) | set(TEST_LEGS), set(needs))
         self.assertIn("          NEEDS_JSON: ${{ toJSON(needs) }}\n        run: python3 scripts/ci/changes.py gate\n", gate)
 
-    def test_arch_job_runs_the_debug_test_phases_unprivileged_in_a_pinned_image_with_the_shared_cache(self):
-        job, steps = quality_job_steps("rust-arch")
-        _, debug_steps = rust_debug_steps()
-        self.assertRegex(job, r"\n    container:\n      image: archlinux:base-devel@sha256:[0-9a-f]{64}\n")
-        # The cache goes only through setup-rust, whose save is main-only.
-        self.assertEqual({use.split("@")[0] for use in re.findall(r"\buses: (\S+)", job)},
-                         {"actions/checkout", "actions/upload-artifact", "./.github/actions/setup-rust"})
-        setup = [step for step in steps if "uses: ./.github/actions/setup-rust" in step]
-        self.assertEqual(len(setup), 2)
-        for step in setup:
-            options = {line.strip() for line in step.splitlines()}
-            self.assertLessEqual({"profile: debug", "container: archlinux", "run-as: builder"}, options)
-        self.assertIn("          vendor-reuse: true", setup[0].splitlines())
-        self.assertIn("          phase: finish", setup[1].splitlines())
-        # The action owns CARGO_HOME; the job keeps only rustup's home.
-        self.assertNotIn("CARGO_HOME=", job)
-        self.assertRegex(job, r"\n    timeout-minutes: \d+\n")
-        # Root bypasses file permissions, which permission-refusal tests rely on;
-        # only package installation and ownership setup keep the root shell.
-        self.assertIn("\n        shell: setpriv --reuid=builder --regid=builder --init-groups -- bash ", job)
-        root = [step for step in steps if "\n        shell: " in step]
-        self.assertEqual(len(root), 3)
-        for step in root:
-            self.assertTrue(any(command in step for command in ("pacman -Su", "useradd ", "chown -R builder")), step)
-        index = step_index(steps, {
-            "packages": "pacman -Su",
-            "user": "useradd ",
-            "checkout": "uses: actions/checkout@",
-            "owner": "chown -R builder",
-            "refs": "git pack-refs --all --no-prune",
-            "toolchain": "rustup toolchain install",
-            "setup": "vendor-reuse: true",
-            "install": "scripts/ci/tools.py install-nextest",
-            "tests": "cargo nextest run",
-            "doctests": "--name doctests ",
-            "finish": "phase: finish",
-            "summary": "metrics.py summary",
-        })
-        self.assertEqual(sorted(index, key=index.get), list(index))
-        # Git must be installed before checkout, or checkout downloads no .git.
-        self.assertRegex(steps[index["packages"]], r"\bgit\b")
-        self.assertIn("persist-credentials: false", steps[index["checkout"]])
-        debug = step_index(debug_steps, {
-            "install": "scripts/ci/tools.py install-nextest",
-            "tests": "cargo nextest run",
-            "doctests": "--name doctests ",
-        })
-        # The same commands as the Ubuntu and macOS test phases; a comment that
-        # introduces the next step is not part of this one.
-        for name, position in debug.items():
-            self.assertEqual(steps[index[name]].split("\n      #")[0].rstrip(),
-                             debug_steps[position].split("\n      #")[0].rstrip(), name)
+    def test_arch_build_and_offline_test_shards_enforce_pinned_image_strict_siglevel_and_unprivileged_execution(self):
+        build_job, build_steps = quality_job_steps("rust-build-arch")
+        test_job, test_steps = quality_job_steps("rust-test-arch")
+        build_img = re.search(r"\n    container:\n      image: (archlinux:base-devel@sha256:[0-9a-f]{64})\n", build_job)
+        test_img = re.search(r"\n    container:\n      image: (archlinux:base-devel@sha256:[0-9a-f]{64})\n", test_job)
+        self.assertIsNotNone(build_img)
+        self.assertIsNotNone(test_img)
+        self.assertEqual(build_img.group(1), test_img.group(1))
+        # Build job uses setup-rust + unprivileged builder via setpriv.
+        self.assertIn("\n        shell: setpriv --reuid=builder --regid=builder --init-groups -- bash ", build_job)
+        self.assertIn("\n        shell: setpriv --reuid=builder --regid=builder --init-groups -- bash ", test_job)
+        build_root = [step for step in build_steps if "\n        shell: " in step]
+        self.assertEqual(len(build_root), 3)
+        test_root = [step for step in test_steps if "\n        shell: " in step]
+        self.assertEqual(len(test_root), 3)
+        # Build job initializes pacman-key for future keyring rotations and checks per-package .sig files.
+        build_upgrade = build_root[0]
+        self.assertIn("pacman-key --init", build_upgrade)
+        self.assertIn("pacman-key --populate archlinux", build_upgrade)
+        self.assertIn('if [ ! -f "${pkg}.sig" ]; then', build_upgrade)
+        self.assertIn("arch-pkgs.tar", build_upgrade)
+        # Offline Arch test shards MUST enforce LocalFileSigLevel = PackageRequired PackageTrustedOnly,
+        # verify it via pacman-conf, verify 1:1 .pkg.tar.zst/.sig pairing, initialize pacman-key and
+        # populate archlinux when installing archlinux-keyring first, install offline via pacman -U
+        # (never -Sy/-Su), and verify exact pacman -Q parity.
+        offline_step = test_root[0]
+        self.assertIn("arch-pkgs.tar", offline_step)
+        self.assertIn("tar --no-same-owner --no-same-permissions -xf", offline_step)
+        self.assertIn("LocalFileSigLevel = PackageRequired PackageTrustedOnly", offline_step)
+        self.assertIn("pacman-conf --config", offline_step)
+        self.assertIn(".pkg.tar.zst.sig", offline_step)
+        self.assertIn("archlinux-keyring-*.pkg.tar.zst", offline_step)
+        self.assertIn("pacman-key --init", offline_step)
+        self.assertIn("pacman-key --populate archlinux", offline_step)
+        self.assertIn("pacman --config \"$strict_conf\" -U --noconfirm", offline_step)
+        self.assertIn('diff -u "$bundle/runtime-packages.txt" <(pacman -Q)', offline_step)
+        self.assertNotRegex(test_job, r"\bpacman\b[^\n]*-(?:Sy|Su|S\b)")
+
+    def test_rust_jobs_use_safe_sparse_checkout_and_changes_never_does(self):
+        changes_job, _ = quality_job_steps("changes")
+        self.assertNotIn("sparse-checkout", changes_job)
+        expected_excludes = ("!/docs/evidence/", "!/docs/benchmarks/", "!/docs/screenshots/", "!/website/")
+        for name in ("rust-format", *BUILD_JOBS, *TEST_LEGS, "rust-clippy", "rust-release-linux", "rust-release-macos"):
+            with self.subTest(job=name):
+                job, steps = quality_job_steps(name)
+                (checkout,) = [step for step in steps if "uses: actions/checkout@" in step]
+                self.assertIn("sparse-checkout-cone-mode: false", checkout)
+                self.assertIn("filter: blob:none", checkout)
+                for pattern in expected_excludes:
+                    self.assertIn(pattern, checkout)
 
     def test_quality_keeps_read_only_permissions_and_no_third_party_installer(self):
         text = (ROOT / ".github/workflows/quality.yml").read_text(encoding="utf-8")

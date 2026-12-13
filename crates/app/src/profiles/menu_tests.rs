@@ -1031,6 +1031,10 @@ async fn settings_identity_fields_draw_no_value_read_before_the_mark(cx: &mut Te
             .current_dir(&root)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env(
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+            )
             .status()
             .unwrap();
         assert!(status.success(), "{key} configured");
@@ -1339,6 +1343,10 @@ async fn settings_identity_waits_after_an_in_place_clear(
                 .current_dir(&root)
                 .env("GIT_CONFIG_NOSYSTEM", "1")
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env(
+                    crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+                    crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+                )
                 .output()
                 .unwrap();
             String::from_utf8_lossy(&output.stdout).trim().to_owned()
@@ -1539,6 +1547,10 @@ fn configured_identity(root: &std::path::Path) -> (String, String) {
             .current_dir(root)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env(
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+            )
             .output()
             .unwrap();
         String::from_utf8_lossy(&output.stdout).trim().to_owned()
@@ -2482,6 +2494,10 @@ async fn settings_identity_actions_say_the_mark(cx: &mut TestAppContext) {
             .current_dir(&root)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env(
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+            )
             .output()
             .unwrap();
         String::from_utf8_lossy(&output.stdout).trim().to_owned()
@@ -2680,6 +2696,10 @@ async fn settings_identity_save_pressed_before_the_mark_writes_nothing(cx: &mut 
                 .current_dir(&root)
                 .env("GIT_CONFIG_NOSYSTEM", "1")
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env(
+                    crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+                    crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+                )
                 .output()
                 .unwrap();
             String::from_utf8_lossy(&output.stdout).trim().to_owned()

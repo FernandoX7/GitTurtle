@@ -1,0 +1,25 @@
+[package]
+name = "gitturtle-diff-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Enables diff/find view test probes for crates/app test suites; off in production builds.
+test-support = ["gpui-kit/test-support", "gitturtle-ui/test-support"]
+
+[dependencies]
+gpui-kit = "=0.10.0"
+gitturtle-core = { path = "../git-core" }
+gitturtle-diff-model = { path = "../diff-model" }
+gitturtle-prefs = { path = "../prefs" }
+gitturtle-ui = { path = "../ui" }
+
+[dev-dependencies]
+gpui-kit = { version = "=0.10.0", features = ["tree-sitter-diff", "test-support"] }
+gitturtle-ui = { path = "../ui", features = ["test-support"] }
+serde_json = "1"

@@ -205,16 +205,7 @@ pub(crate) fn global_shutdown_gate() -> &'static Arc<UpdateShutdownGate> {
 }
 
 fn sync_confined_helpers_draining(draining: bool) {
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
-    crate::pdf_helper::set_helpers_draining(draining);
-    #[cfg(not(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    )))]
-    let _ = draining;
+    gitturtle_helper::pdf_helper::set_helpers_draining(draining);
 }
 
 struct ExecutorActivity {

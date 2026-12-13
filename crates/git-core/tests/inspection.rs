@@ -14,6 +14,7 @@ fn git(path: &Path, args: &[&str]) -> String {
         ])
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_PARAMETERS", "'core.fsync=none'")
         .args(args)
         .output()
         .unwrap();
@@ -161,6 +162,7 @@ fn quick_open_retains_filename_bytes_and_never_follows_symlinks() {
         .arg("-C")
         .arg(path)
         .args(["update-index", "-z", "--index-info"])
+        .env("GIT_CONFIG_PARAMETERS", "'core.fsync=none'")
         .stdin(std::process::Stdio::piped())
         .spawn()
         .unwrap();

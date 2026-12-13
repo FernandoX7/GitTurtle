@@ -111,9 +111,9 @@ struct Observation {
 /// where the control itself grows or shrinks, as the commit title's stop
 /// does as its long-title note comes inside it, its top where it was.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct Moved {
-    pub(crate) top: Pixels,
-    pub(crate) foot: Pixels,
+pub struct Moved {
+    pub top: Pixels,
+    pub foot: Pixels,
 }
 
 /// A control a frame drew: its focus handle, where it lay with the container
@@ -151,7 +151,7 @@ struct Kept {
 
 /// Which focus changes reveal a control.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Trigger {
+pub enum Trigger {
     /// Every focus change, from the keyboard or a pointer: the project hub's
     /// form fields and the custom theme editor's columns. A pointer's focus
     /// scrolls only by the least amount that shows its control whole, so a
@@ -195,7 +195,7 @@ enum Shown {
 /// where its controls lay, and stable focus handles for the controls it
 /// reveals.
 #[derive(Clone)]
-pub(crate) struct FocusReveal {
+pub struct FocusReveal {
     scroll: ScrollHandle,
     /// The list this reveals in, for a container whose rows hold the
     /// controls rather than a `ScrollHandle`'s element ([`Self::for_list`]).
@@ -241,12 +241,12 @@ pub(crate) struct FocusReveal {
     drawing: Rc<RefCell<Vec<Drawn>>>,
     /// The controls the last prepainted frame drew.
     drawn: Rc<RefCell<Frame>>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     painted: Rc<RefCell<Vec<tests::Painted>>>,
 }
 
 impl FocusReveal {
-    pub(crate) fn new(trigger: Trigger) -> Self {
+    pub fn new(trigger: Trigger) -> Self {
         Self {
             scroll: ScrollHandle::new(),
             list: None,
@@ -260,7 +260,7 @@ impl FocusReveal {
             controls: Rc::default(),
             drawing: Rc::default(),
             drawn: Rc::default(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             painted: Rc::default(),
         }
     }
@@ -269,7 +269,7 @@ impl FocusReveal {
     /// list's own element: the rows report through [`Self::control`], its
     /// viewport prepaints [`Self::observe`] and its view calls
     /// [`Self::reveal`] as for a scroll handle's element.
-    pub(crate) fn for_list(list: ListState, trigger: Trigger) -> Self {
+    pub fn for_list(list: ListState, trigger: Trigger) -> Self {
         Self {
             list: Some(list),
             ..Self::new(trigger)
@@ -277,7 +277,7 @@ impl FocusReveal {
     }
 
     /// The container's scroll handle, for `track_scroll`.
-    pub(crate) fn scroll(&self) -> &ScrollHandle {
+    pub fn scroll(&self) -> &ScrollHandle {
         &self.scroll
     }
 
@@ -323,7 +323,7 @@ impl FocusReveal {
     /// draws gives its handle up once that frame's controls are known,
     /// unless it holds focus or something else still holds the handle
     /// ([`Self::release_undrawn`]).
-    pub(crate) fn focus(&self, id: impl Into<ElementId>, cx: &App) -> FocusHandle {
+    pub fn focus(&self, id: impl Into<ElementId>, cx: &App) -> FocusHandle {
         let mut controls = self.controls.borrow_mut();
         let kept = controls.entry(id.into()).or_insert_with(|| Kept {
             focus: None,
@@ -373,8 +373,8 @@ impl FocusReveal {
     }
 
     /// How many control ids the reveal holds a handle for.
-    #[cfg(test)]
-    pub(crate) fn kept(&self) -> usize {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn kept(&self) -> usize {
         self.controls.borrow().len()
     }
 
@@ -386,7 +386,7 @@ impl FocusReveal {
     /// when the page opens again, scrolled to its top, onto the control it
     /// was left with: reopened by Ctrl+, after Back, Settings left the
     /// Omarchy theme's card below the fold.
-    pub(crate) fn reveal_next_focus(&self) {
+    pub fn reveal_next_focus(&self) {
         self.next_focus.set(true);
     }
 
@@ -407,7 +407,7 @@ impl FocusReveal {
     /// and cut its label at the body's top; revealed from its top's move
     /// alone, the title's stop, its note come below its field, was drawn
     /// past the body's foot for the frame the note came in.
-    pub(crate) fn content(&self, key: u64, moved: Moved) {
+    pub fn content(&self, key: u64, moved: Moved) {
         self.content.set((key, moved));
     }
 
@@ -415,7 +415,7 @@ impl FocusReveal {
     /// or inside one, as on a list's row or an editor's text: a view that
     /// scrolls the container for another reason leaves it where it is
     /// rather than scroll the focused control out of view.
-    pub(crate) fn holds_focus(&self, window: &Window, cx: &App) -> bool {
+    pub fn holds_focus(&self, window: &Window, cx: &App) -> bool {
         self.drawn_focus(window, cx).is_some()
     }
 
@@ -423,13 +423,13 @@ impl FocusReveal {
     /// the container drew it: read after the container has prepainted, as
     /// its scroll cue's fades are (`tags::ScrollCue::revealing`), which stop
     /// short of the control's ring.
-    pub(crate) fn focused_bounds(&self, window: &Window, cx: &App) -> Option<Bounds<Pixels>> {
+    pub fn focused_bounds(&self, window: &Window, cx: &App) -> Option<Bounds<Pixels>> {
         self.drawn_focus(window, cx)
             .map(|(bounds, _)| bounds + point(px(0.), self.offset().y))
     }
 
     /// The control holding focus among those [`Self::focus`] handed out.
-    pub(crate) fn focused(&self, window: &Window) -> Option<ElementId> {
+    pub fn focused(&self, window: &Window) -> Option<ElementId> {
         self.controls
             .borrow()
             .iter()
@@ -444,7 +444,7 @@ impl FocusReveal {
     /// Whether the last frame showed the control holding focus as it ended:
     /// whole in the container's view or, taller than the view, by its leading
     /// edge, as a resize that cuts it then reveals it again.
-    pub(crate) fn shows_focus(&self) -> bool {
+    pub fn shows_focus(&self) -> bool {
         self.shown.get().is_some()
     }
 
@@ -460,7 +460,7 @@ impl FocusReveal {
     /// not moved since the last frame: a picker a press opened on its
     /// trigger's visible edge at the theme editor column's foot opened
     /// beside the cut trigger, and both stayed there.
-    pub(crate) fn reveal_opener(&self, opener: &FocusHandle, window: &Window, cx: &App) {
+    pub fn reveal_opener(&self, opener: &FocusHandle, window: &Window, cx: &App) {
         let observed = self.observation(window, cx);
         let Some(due @ (Due::Focus | Due::Press)) = self.due(&observed, window) else {
             return;
@@ -487,7 +487,7 @@ impl FocusReveal {
     /// the last frame drew outside the container's view, scrolls the
     /// container now, so the frame being rendered lays the control out
     /// revealed and the first frame that draws the focus shows it whole.
-    pub(crate) fn reveal(&self, window: &Window, cx: &App) {
+    pub fn reveal(&self, window: &Window, cx: &App) {
         let observed = self.observation(window, cx);
         let Some(due) = self.due(&observed, window) else {
             return;
@@ -519,7 +519,7 @@ impl FocusReveal {
     /// reveal listener inside it has run: records the focus this frame drew
     /// with and the controls it drew. Focus outside the container is
     /// recorded too, so returning to the same control reveals it again.
-    pub(crate) fn observe(&self) -> impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static {
+    pub fn observe(&self) -> impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static {
         let this = self.clone();
         move |_, window, cx| this.finish(None, window, cx)
     }
@@ -527,7 +527,7 @@ impl FocusReveal {
     /// For the `on_children_prepainted` of an element inside the container
     /// whose children together make up one control: reveals them, `margin`
     /// clear of the container's edges, when focus has moved into `focus`.
-    pub(crate) fn control(
+    pub fn control(
         &self,
         focus: FocusHandle,
         margin: Pixels,
@@ -542,7 +542,7 @@ impl FocusReveal {
     /// [`Self::reveal`] runs `inner`'s first and shows the control where
     /// `inner` has scrolled it in that frame, not where the last frame drew
     /// it.
-    pub(crate) fn control_within(
+    pub fn control_within(
         &self,
         focus: FocusHandle,
         margin: Pixels,
@@ -578,7 +578,7 @@ impl FocusReveal {
     /// whose children include controls, `focus` holding each child's handle
     /// in order: reveals the child that has gained focus, `margin` clear of
     /// the container's edges.
-    pub(crate) fn controls(
+    pub fn controls(
         &self,
         focus: Vec<Option<FocusHandle>>,
         margin: Pixels,
@@ -606,7 +606,7 @@ impl FocusReveal {
     /// moved onto any of them. The list reveals the control inside itself;
     /// the container shows the list, whose bounds the list's own scroll does
     /// not move, so the two reveals agree in the frame focus moves.
-    pub(crate) fn group(
+    pub fn group(
         &self,
         focus: Vec<FocusHandle>,
         margin: Pixels,
@@ -633,7 +633,7 @@ impl FocusReveal {
     /// order: reveals the control that has gained focus, `margin` clear of
     /// the container's edges, then records the frame as [`Self::observe`]
     /// does.
-    pub(crate) fn items(
+    pub fn items(
         &self,
         focus: Vec<FocusHandle>,
         margin: Pixels,
@@ -669,7 +669,7 @@ impl FocusReveal {
     /// share of File History's body would have been a share of the `div`,
     /// and a click on a part of it no control handles would have focused
     /// the `div`.
-    pub(crate) fn region(
+    pub fn region(
         &self,
         id: impl Into<ElementId>,
         margin: Pixels,
@@ -809,7 +809,7 @@ impl FocusReveal {
         self.next_focus.set(false);
         // The move is the one since the last frame, which this frame now is.
         self.content.set((self.content.get().0, Moved::default()));
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.painted.borrow_mut().push(tests::Painted {
             focus: window.focused(cx).map(|focus| focus.downgrade()),
             control: self.focused_bounds(window, cx),
@@ -972,7 +972,7 @@ type Report = Box<dyn Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App)>;
 
 /// The element [`FocusReveal::region`] returns: laid out, prepainted and
 /// painted as the element it holds, then reported to the container.
-pub(crate) struct Region {
+pub struct Region {
     focus: FocusHandle,
     report: Report,
     element: Option<AnyElement>,
@@ -1068,47 +1068,110 @@ fn leads(bounds: Bounds<Pixels>, margin: Pixels, viewport: Bounds<Pixels>) -> bo
         && bounds.top() + margin <= viewport.bottom() + slack
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+#[cfg(any(test, feature = "test-support"))]
+pub mod tests {
     use super::*;
-    use crate::tags::tests::{content_mask, draw, holds, rendered};
-    use core::prelude::v1::test;
     use gpui_kit::component::Theme;
+    pub(super) fn draw(cx: &mut VisualTestContext) {
+        for _ in 0..3 {
+            cx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            });
+            cx.executor().run_until_parked();
+        }
+    }
+
+    fn rendered(cx: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixels> {
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("rendered {selector}"))
+    }
+
+    fn logical(bounds: Bounds<gpui_kit::ScaledPixels>, scale: f32) -> Bounds<Pixels> {
+        let logical = |value: gpui_kit::ScaledPixels| px(value.as_f32() / scale);
+        Bounds::from_corners(
+            point(logical(bounds.left()), logical(bounds.top())),
+            point(logical(bounds.right()), logical(bounds.bottom())),
+        )
+    }
+
+    fn content_mask(cx: &mut VisualTestContext, control: &'static str) -> Bounds<Pixels> {
+        let surface = rendered(cx, control);
+        cx.simulate_mouse_move(surface.center(), None, Modifiers::default());
+        draw(cx);
+        cx.update(|window, _| {
+            let scale = window.scale_factor();
+            let device = px(1. / scale);
+            let masks = window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| {
+                    let drawn = logical(quad.bounds, scale);
+                    !quad.background.is_transparent()
+                        && [
+                            (drawn.left(), surface.left()),
+                            (drawn.top(), surface.top()),
+                            (drawn.right(), surface.right()),
+                            (drawn.bottom(), surface.bottom()),
+                        ]
+                        .into_iter()
+                        .all(|(drawn, expected)| (drawn - expected).abs() < device)
+                })
+                .map(|quad| logical(quad.content_mask.bounds, scale))
+                .collect::<Vec<_>>();
+            assert!(
+                !masks.is_empty(),
+                "no painted fill under pointer for {control} at {surface:?}"
+            );
+            masks
+                .into_iter()
+                .reduce(|a, b| a.intersect(&b))
+                .unwrap_or(surface)
+        })
+    }
+
+    fn holds(mask: Bounds<Pixels>, ring: Bounds<Pixels>) -> bool {
+        let slack = px(0.01);
+        mask.left() <= ring.left() + slack
+            && mask.top() <= ring.top() + slack
+            && mask.right() + slack >= ring.right()
+            && mask.bottom() + slack >= ring.bottom()
+    }
 
     /// One frame the container was prepainted and painted in, as it ended:
     /// the window's focus, where the control holding focus was drawn, if the
     /// container drew it, the container's visible bounds, and its offset and
     /// reach.
     #[derive(Clone, Debug)]
-    pub(crate) struct Painted {
+    pub struct Painted {
         /// Weak, as the reveal's own record is: a strong one kept a control
         /// that had gone holding focus, which masked the window's repair.
-        pub(crate) focus: Option<WeakFocusHandle>,
-        pub(crate) control: Option<Bounds<Pixels>>,
-        pub(crate) viewport: Bounds<Pixels>,
-        pub(crate) offset: Pixels,
-        pub(crate) max_offset: Pixels,
+        pub focus: Option<WeakFocusHandle>,
+        pub control: Option<Bounds<Pixels>>,
+        pub viewport: Bounds<Pixels>,
+        pub offset: Pixels,
+        pub max_offset: Pixels,
     }
 
     impl FocusReveal {
         /// Every frame painted since the last call.
-        pub(crate) fn take_painted(&self) -> Vec<Painted> {
+        pub fn take_painted(&self) -> Vec<Painted> {
             std::mem::take(&mut *self.painted.borrow_mut())
         }
 
         /// The controls reported to a frame no [`FocusReveal::observe`] has
         /// ended: none between frames.
-        pub(crate) fn controls_in_progress(&self) -> usize {
+        pub fn controls_in_progress(&self) -> usize {
             self.drawing.borrow().len()
         }
     }
 
     /// A control of a revealing list: the id it tracks focus under and the
     /// debug selector it is drawn under.
-    pub(crate) type Control = (ElementId, &'static str);
+    pub type Control = (ElementId, &'static str);
 
     /// The control `name`, `index` tracks focus under, drawn as `name-index`.
-    pub(crate) fn control(name: &'static str, index: usize) -> Control {
+    pub fn control(name: &'static str, index: usize) -> Control {
         (
             ElementId::from((name, index)),
             format!("{name}-{index}").leak(),
@@ -1116,14 +1179,14 @@ pub(crate) mod tests {
     }
 
     /// The room the installed Button focus ring takes outside a Button.
-    fn ring_room(cx: &mut VisualTestContext) -> Pixels {
+    pub(super) fn ring_room(cx: &mut VisualTestContext) -> Pixels {
         cx.read(|cx| {
             let ring = Theme::global(cx).button_focus_ring;
             ring.gap + ring.width
         })
     }
 
-    fn focused(cx: &mut VisualTestContext, list: &FocusReveal) -> Option<ElementId> {
+    pub(super) fn focused(cx: &mut VisualTestContext, list: &FocusReveal) -> Option<ElementId> {
         cx.update(|window, _| list.focused(window))
     }
 
@@ -1134,7 +1197,7 @@ pub(crate) mod tests {
 
     /// `control` holds focus, and grown by the installed ring's gap plus
     /// width it lies inside the bounds `list` draws its rows in.
-    fn assert_revealed(
+    pub(super) fn assert_revealed(
         cx: &mut VisualTestContext,
         list: &FocusReveal,
         selector: &'static str,
@@ -1170,7 +1233,7 @@ pub(crate) mod tests {
     /// is long enough to scroll: Tab moves through every
     /// control and Shift+Tab back, and after each key the focused control
     /// and its ring lie inside the list.
-    pub(crate) fn assert_tab_reveals(
+    pub fn assert_tab_reveals(
         cx: &mut VisualTestContext,
         list: &FocusReveal,
         selector: &'static str,
@@ -1201,7 +1264,7 @@ pub(crate) mod tests {
     /// Shift+Tab back, and in every frame painted after each key, the first
     /// that draws the new focus included, the focused control grown by the
     /// installed ring's room lies inside the list's visible bounds.
-    pub(crate) fn assert_every_frame_reveals(
+    pub fn assert_every_frame_reveals(
         cx: &mut VisualTestContext,
         list: &FocusReveal,
         selector: &'static str,
@@ -1252,7 +1315,7 @@ pub(crate) mod tests {
     /// Tabs from wherever focus starts until `first` holds focus, then steps
     /// back once onto the control before it: the list's filter, or the
     /// action between the filter and the list.
-    pub(crate) fn focus_filter(cx: &mut VisualTestContext, list: &FocusReveal, first: &Control) {
+    pub fn focus_filter(cx: &mut VisualTestContext, list: &FocusReveal, first: &Control) {
         for _ in 0..4 {
             cx.simulate_keystrokes("tab");
             draw(cx);
@@ -1275,7 +1338,7 @@ pub(crate) mod tests {
     /// while focus does not change, and a click on a partly visible control
     /// scrolls nothing. The kit's Buttons keep focus where it was when
     /// pressed, so the click leaves it on the control Tab moved onto.
-    pub(crate) fn assert_steady(
+    pub fn assert_steady(
         cx: &mut VisualTestContext,
         list: &FocusReveal,
         selector: &'static str,
@@ -1320,6 +1383,14 @@ pub(crate) mod tests {
             "clicking {control} leaves {selector} where it was"
         );
     }
+}
+
+#[cfg(test)]
+mod gpui_tests {
+    use super::tests::{assert_revealed, control, draw, focused, ring_room};
+    use super::*;
+    use core::prelude::v1::test;
+    use gpui_kit::component::Theme;
 
     /// The height of [`Tall`]'s page's view.
     const VIEW: f32 = 200.;

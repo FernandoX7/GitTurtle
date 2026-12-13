@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 import time
+import tomllib
 
 PROFILES = {"debug", "release", "debug-release"}
 MAX_FILES = 250_000
@@ -31,7 +32,14 @@ PROFILE_LIMITS = {"debug": 7 * 1024**3, "release": 3584 * 1024**2, "debug-releas
 # dependency artifacts. Test, example, bench, bin and build-script names do not.
 LIBRARY_KINDS = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
 ARTIFACT_DIRECTORIES = {"deps", "build", ".fingerprint"}
+V2_UNIT_SUBDIRS = frozenset({"out", "fingerprint", "run"})
 LIBRARY_SUFFIXES = {".rlib", ".rmeta", ".a", ".so", ".dylib", ".dll"}
+CARGO_CONFIG_PATHS = (".cargo/config", ".cargo/config.toml")
+WORKSPACE_VERSION_PLACEHOLDER = "0.0.0-workspace"
+TOML_SECTION = re.compile(r"^[ \t]*\[([^\[\]\n]+)\][ \t]*(?:#.*)?$")
+TOML_ARRAY_SECTION = re.compile(r"^[ \t]*\[\[[^\n]+\]\][ \t]*(?:#.*)?$")
+TOML_VERSION_LINE = re.compile(r'^([ \t]*version[ \t]*=[ \t]*)(?:"[^"\n]*"|\'[^\'\n]*\')([ \t]*(?:#.*)?)$')
+MACOS_PRODUCT_MAJOR_MINOR = re.compile(r"(\d+\.\d+)(?:\.\d+)*")
 # Vendored path packages are the only local outputs kept: every tracked byte
 # under this prefix is in the key. Their sources are rewound to Cargo's own
 # deterministic registry timestamp (2006-07-24) before any Cargo command.
@@ -74,6 +82,17 @@ UBUNTU_BUILD_PACKAGES = (
     "libfontconfig-dev", "libwayland-dev", "libxkbcommon-x11-dev", "libx11-xcb-dev",
     "libssl-dev", "libzstd-dev", "libvulkan-dev", "libdav1d-dev",
 )
+# Direct ABI-relevant compiler, linker, C runtime, and linked -dev packages
+# hashed by Ubuntu's native identity (plus each package's exact-same-version
+# `=` direct runtime dependency). Avoids walking recursive dpkg closures that
+# pull in unrelated runtime packages (python3.12, libicu74, libsqlite3-0,
+# libexpat1) and split caches across rolling x64/ARM64 runner images.
+UBUNTU_KEYED_PACKAGES = (
+    *UBUNTU_BUILD_PACKAGES,
+    "binutils", "gcc", "g++", "make", "pkgconf",
+    "libc6", "libc6-dev", "linux-libc-dev",
+    "libfreetype-dev", "libx11-dev", "libxcb1-dev", "libxcb-xkb-dev", "libxkbcommon-dev",
+)
 # apt's cmake is neither installed nor a root: every hosted image selects its
 # own CMake under /usr/local, which the tool part keys. The closure therefore
 # keys no dpkg CMake, so a snapshot that holds a package of this name, on any
@@ -96,6 +115,7 @@ DPKG_NAME = r"[a-z0-9][a-z0-9+.-]+"
 DPKG_VERSION = re.compile(r"[A-Za-z0-9.+~:-]+")
 DPKG_PACKAGE = re.compile(rf"({DPKG_NAME}):[a-z0-9-]+")
 DPKG_DEPENDENCY = re.compile(rf"({DPKG_NAME})(?::[a-z0-9-]+)?(?: \((?:<<|<=|=|>=|>>) {DPKG_VERSION.pattern}\))?")
+DPKG_EXACT_DEPENDENCY = re.compile(rf"({DPKG_NAME})(?::[a-z0-9-]+)? \(= ({DPKG_VERSION.pattern})\)")
 DPKG_PROVIDED = re.compile(rf"({DPKG_NAME})(?: \(= {DPKG_VERSION.pattern}\))?")
 # The names a build script or the cc and cmake crates run bare, and the linker,
 # the assembler and the make that gcc and CMake take from PATH in their turn.
@@ -136,7 +156,7 @@ PKG_CONFIG_SYSROOT = "PKG_CONFIG_SYSROOT_DIR"
 # rerun-if-env-changed. ring 0.17.14 archives with cc's metadata off and the
 # cmake crate declares nothing, so for what they read this identity is all that
 # keeps a restored object from being used under another setting. The read set
-# is that of the locked cc 1.4.5, cmake 0.1.58 and pkg-config 0.3.34, taken
+# is that of the locked cc 1.14.0, cmake 0.1.58 and pkg-config 0.3.34, taken
 # from their sources; a test pins the three versions to this list.
 #
 # Each of the three looks a FLAG_TARGETED name up as <VAR>_<target>, as
@@ -146,7 +166,8 @@ PKG_CONFIG_SYSROOT = "PKG_CONFIG_SYSROOT_DIR"
 # others as exact names: never by a bare HOST_ or TARGET_ prefix, under which a
 # runner's own variables would split the key between images.
 FLAG_TARGETED = (
-    "AR", "ARFLAGS", "CC", "CFLAGS", "CXX", "CXXFLAGS", "CXXSTDLIB", "NVCC", "RANLIB", "RANLIBFLAGS",
+    "AR", "ARFLAGS", "CC", "CFLAGS", "CPPFLAGS", "CXX", "CXXFLAGS", "CXXSTDLIB", "CXXSTDLIB_STATIC",
+    "NVCC", "RANLIB", "RANLIBFLAGS",
     "CMAKE", "CMAKE_GENERATOR", "CMAKE_PREFIX_PATH", "CMAKE_TOOLCHAIN_FILE", "EMCMAKE", "EMMAKE",
     "PKG_CONFIG", "PKG_CONFIG_ALLOW_CROSS", "PKG_CONFIG_LIBDIR", "PKG_CONFIG_PATH", "PKG_CONFIG_SYSROOT_DIR",
 )
@@ -163,9 +184,12 @@ FLAG_TARGETED = (
 # reruns it: AWS_LC_SYS_*, bindgen's LIBCLANG_PATH and BINDGEN_EXTRA_CLANG_ARGS,
 # a name it hands to cc's flags_from_environment, and SYSTEM_DEPS_*, which the
 # install step refuses anyway.
-FLAG_NAMES = {"CPPFLAGS", "LDFLAGS", "LIBRARY_PATH", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH",
-              "RUSTC", "RUSTC_WRAPPER", "RUSTC_BOOTSTRAP", "RUSTC_LINKER", "RUSTFLAGS", "RUSTDOCFLAGS",
-              "CARGO_ENCODED_RUSTFLAGS", "CARGO_INCREMENTAL", "CARGO_TRIM_PATHS_REMAP", "CARGO_TRIM_PATHS_SCOPE",
+FLAG_NAMES = {"LDFLAGS", "LIBRARY_PATH", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH",
+              "RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "RUSTC_BOOTSTRAP", "RUSTC_LINKER",
+              "RUSTC_FORCE_RUSTC_VERSION", "RUSTFLAGS", "RUSTDOCFLAGS",
+              "CARGO_ENCODED_RUSTFLAGS", "CARGO_ENCODED_RUSTDOCFLAGS", "CARGO_INCREMENTAL",
+              "CARGO_TRIM_PATHS_REMAP", "CARGO_TRIM_PATHS_SCOPE",
+              "CARGO_CFG_SANITIZE",
               "CARGO_CFG_TARGET_ABI", "CARGO_CFG_TARGET_ARCH", "CARGO_CFG_TARGET_ENV", "CARGO_CFG_TARGET_FEATURE",
               "CARGO_CFG_TARGET_OS", "CARGO_CFG_TARGET_VENDOR",
               "SDKROOT", "MACOSX_DEPLOYMENT_TARGET", "IPHONEOS_DEPLOYMENT_TARGET", "TVOS_DEPLOYMENT_TARGET",
@@ -173,8 +197,9 @@ FLAG_NAMES = {"CPPFLAGS", "LDFLAGS", "LIBRARY_PATH", "CPATH", "C_INCLUDE_PATH", 
               "CRATE_CC_NO_DEFAULTS", "CROSS_COMPILE", "PAUTHTEST_RESOURCE_DIR", "PAUTHTEST_SYSROOT",
               "WASI_SDK_PATH", "WASI_SYSROOT", "WASM_MUSL_SYSROOT", "SYSROOT",
               *(kind + name for name in FLAG_TARGETED for kind in ("", "HOST_", "TARGET_"))}
-FLAG_PREFIXES = (*(name + "_" for name in FLAG_TARGETED), "CMAKE", "PKG_CONFIG",
-                 "CARGO_BUILD_", "CARGO_PROFILE_", "CARGO_TARGET_")
+FLAG_PREFIXES = (*(name + "_" for name in FLAG_TARGETED), "LDFLAGS_", "CMAKE", "PKG_CONFIG",
+                 "CARGO_BUILD_", "CARGO_PROFILE_", "CARGO_TARGET_",
+                 "CARGO_UNSTABLE_", "CARGO_PATCH_", "CARGO_SOURCE_", "CARGO_ENV_", "CARGO_REGISTRIES_")
 # The forms built around a caller's name: the cmake crate's DEP_<dependency>_ROOT
 # and the pkg-config crate's <LIBRARY>_NO_PKG_CONFIG, <LIBRARY>_STATIC and
 # <LIBRARY>_DYNAMIC. A build script's own name of such a form
@@ -221,8 +246,8 @@ def profile_limit(profile):
     return PROFILE_LIMITS[profile]
 
 
-def run(command, *, cwd=None, timeout=120):
-    result = subprocess.run(command, cwd=cwd, check=True, capture_output=True, timeout=timeout)
+def run(command, *, cwd=None, timeout=120, env=None):
+    result = subprocess.run(command, cwd=cwd, env=env, check=True, capture_output=True, timeout=timeout)
     if len(result.stdout) > 16 * 1024**2:
         raise ValueError("cache metadata exceeded its byte limit")
     return result.stdout
@@ -234,11 +259,14 @@ def digest(data):
 
 def keyed_inputs(root):
     """Tracked build inputs whose actual bytes form the cache identity, sorted."""
-    names = run(["git", "ls-files", "-z"], cwd=root).split(b"\0")
+    git_env = {k: v for k, v in os.environ.items() if k not in {"DEVELOPER_DIR", "SDKROOT"}}
+    names = run(["git", "ls-files", "-z"], cwd=root, env=git_env).split(b"\0")
     inputs = []
     for raw in sorted(filter(None, names)):
         name = raw.decode("utf-8", errors="surrogateescape")
         path = Path(name)
+        if name.startswith(("docs/", "website/")):
+            continue
         if name.startswith(VENDOR_PREFIX) and path.name in VENDOR_DOC_NAMES:
             continue
         if (name.startswith(VENDOR_PREFIX) or name.startswith(".github/actions/setup-rust/")
@@ -248,18 +276,189 @@ def keyed_inputs(root):
     return inputs
 
 
+def _read_toml_table(path):
+    """Return parsed TOML dict for a regular file, or None if absent/symlink/non-TOML."""
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        return tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+
+
+def workspace_member_info(root, inputs):
+    """Discover (member_names, member_manifest_relpaths) from tracked manifests.
+
+    Only workspace members outside vendor/ are eligible for version
+    normalization; vendored crates and third-party dependencies keep their
+    exact versions in the cache key.
+    """
+    vendor_names = set()
+    for raw, path in inputs:
+        if raw.startswith(VENDOR_PREFIX.encode()) and path.name == "Cargo.toml":
+            data = _read_toml_table(root / path)
+            if isinstance(data, dict):
+                pkg = data.get("package")
+                if isinstance(pkg, dict) and isinstance(pkg.get("name"), str):
+                    vendor_names.add(pkg["name"])
+    member_names = set()
+    member_manifests = set()
+    root_manifest = _read_toml_table(root / "Cargo.toml")
+    if isinstance(root_manifest, dict):
+        root_pkg = root_manifest.get("package")
+        if isinstance(root_pkg, dict) and isinstance(root_pkg.get("name"), str):
+            member_names.add(root_pkg["name"])
+            member_manifests.add("Cargo.toml")
+        workspace = root_manifest.get("workspace")
+        if isinstance(workspace, dict) and isinstance(workspace.get("members"), list):
+            resolved_root = root.resolve()
+            excluded_dirs = set()
+            for excluded in workspace.get("exclude") or ():
+                if not isinstance(excluded, str):
+                    continue
+                excl_candidates = sorted(root.glob(excluded)) if any(ch in excluded for ch in "*?[") else [root / excluded]
+                for candidate in excl_candidates:
+                    try:
+                        excluded_dirs.add(candidate.resolve().relative_to(resolved_root).as_posix())
+                    except (OSError, ValueError):
+                        continue
+            for member in workspace["members"]:
+                if not isinstance(member, str) or member.startswith(VENDOR_PREFIX):
+                    continue
+                if any(ch in member for ch in "*?["):
+                    candidates = sorted(root.glob(member))
+                else:
+                    candidates = [root / member]
+                for candidate in candidates:
+                    if candidate.is_symlink() or not candidate.is_dir():
+                        continue
+                    try:
+                        rel_dir = candidate.resolve().relative_to(resolved_root)
+                    except ValueError:
+                        continue
+                    rel_dir_posix = rel_dir.as_posix()
+                    if any(rel_dir_posix == ex or rel_dir_posix.startswith(ex + "/") for ex in excluded_dirs):
+                        continue
+                    rel = (rel_dir / "Cargo.toml").as_posix()
+                    if rel.startswith(VENDOR_PREFIX) or ".." in Path(rel).parts:
+                        continue
+                    data = _read_toml_table(root / rel)
+                    if isinstance(data, dict):
+                        pkg = data.get("package")
+                        if isinstance(pkg, dict) and isinstance(pkg.get("name"), str):
+                            member_names.add(pkg["name"])
+                            member_manifests.add(rel)
+    member_names -= vendor_names
+    return member_names, member_manifests
+
+
+def normalize_workspace_manifest(data, *, sections):
+    """Replace `version = "..."` only within named TOML sections; invalid TOML passes through verbatim."""
+    try:
+        text = data.decode("utf-8")
+        tomllib.loads(text)
+    except (UnicodeDecodeError, ValueError):
+        return data
+    current = None
+    out = []
+    for line in text.splitlines(keepends=True):
+        stripped = line.rstrip("\r\n")
+        ending = line[len(stripped):]
+        if TOML_ARRAY_SECTION.fullmatch(stripped):
+            current = None
+            out.append(line)
+            continue
+        section = TOML_SECTION.fullmatch(stripped)
+        if section:
+            current = ".".join(part.strip() for part in section.group(1).split("."))
+            out.append(line)
+            continue
+        if current in sections:
+            match = TOML_VERSION_LINE.fullmatch(stripped)
+            if match:
+                out.append(f'{match.group(1)}"{WORKSPACE_VERSION_PLACEHOLDER}"{match.group(2)}{ending}')
+                continue
+        out.append(line)
+    return "".join(out).encode("utf-8")
+
+
+def normalize_cargo_lock(data, member_names):
+    """Replace `version = "..."` only for path-only (no `source`) workspace member stanzas in Cargo.lock."""
+    if not member_names:
+        return data
+    try:
+        text = data.decode("utf-8")
+        tomllib.loads(text)
+    except (UnicodeDecodeError, ValueError):
+        return data
+    parts = re.split(r"(?m)(?=^\[\[package\]\][ \t]*\r?$)", text)
+    if len(parts) <= 1:
+        return data
+    out = [parts[0]]
+    for stanza in parts[1:]:
+        try:
+            parsed = tomllib.loads(stanza)
+            pkgs = parsed.get("package", [])
+            pkg = pkgs[0] if len(pkgs) == 1 and isinstance(pkgs[0], dict) else None
+        except ValueError:
+            pkg = None
+        if pkg is not None and "source" not in pkg and pkg.get("name") in member_names:
+            lines = []
+            for line in stanza.splitlines(keepends=True):
+                stripped = line.rstrip("\r\n")
+                ending = line[len(stripped):]
+                match = TOML_VERSION_LINE.fullmatch(stripped)
+                if match:
+                    lines.append(f'{match.group(1)}"{WORKSPACE_VERSION_PLACEHOLDER}"{match.group(2)}{ending}')
+                else:
+                    lines.append(line)
+            out.append("".join(lines))
+        else:
+            out.append(stanza)
+    return "".join(out).encode("utf-8")
+
+
 def source_identity(root, inputs=None):
-    """Hash actual tracked build inputs, including local patches, not their names."""
+    """Hash actual build inputs, including local patches and untracked .cargo/config*.
+
+    Normalizes workspace member `version` fields in workspace Cargo.toml and
+    path-only workspace stanzas in Cargo.lock so release version bumps do not
+    invalidate dependency caches while vendored and registry crate versions
+    remain strictly keyed.
+    """
+    resolved_inputs = list(keyed_inputs(root) if inputs is None else inputs)
+    seen = {raw for raw, _ in resolved_inputs}
+    for rel in CARGO_CONFIG_PATHS:
+        raw = rel.encode()
+        if raw not in seen and os.path.lexists(root / rel):
+            resolved_inputs.append((raw, Path(rel)))
+    resolved_inputs.sort(key=lambda item: item[0])
+    member_names, member_manifests = workspace_member_info(root, resolved_inputs)
     hasher = hashlib.sha256()
-    for raw, path in keyed_inputs(root) if inputs is None else inputs:
+    if (root / ".cargo").is_symlink():
+        hasher.update(b".cargo\0symlink\0" + os.fsencode(os.readlink(root / ".cargo")) + b"\0")
+    for raw, path in resolved_inputs:
         source = root / path
         hasher.update(raw + b"\0")
         if source.is_symlink():
             hasher.update(b"symlink\0" + os.fsencode(os.readlink(source)))
+        elif source.is_dir():
+            hasher.update(b"dir\0")
+        elif not stat.S_ISREG(os.lstat(source).st_mode):
+            hasher.update(b"special\0")
         else:
-            with source.open("rb") as stream:
-                while chunk := stream.read(1024 * 1024):
-                    hasher.update(chunk)
+            rel = path.as_posix()
+            if rel == "Cargo.toml":
+                sections = {"workspace.package", *({"package"} if "Cargo.toml" in member_manifests else ())}
+                hasher.update(normalize_workspace_manifest(source.read_bytes(), sections=sections))
+            elif rel in member_manifests:
+                hasher.update(normalize_workspace_manifest(source.read_bytes(), sections={"package"}))
+            elif rel == "Cargo.lock":
+                hasher.update(normalize_cargo_lock(source.read_bytes(), member_names))
+            else:
+                with source.open("rb") as stream:
+                    while chunk := stream.read(1024 * 1024):
+                        hasher.update(chunk)
         hasher.update(b"\0")
     return hasher.hexdigest()
 
@@ -324,22 +523,17 @@ def relation_groups(field, owner):
     return groups
 
 
-def ubuntu_closure(lines):
-    """Installed packages a build can read: UBUNTU_BUILD_PACKAGES and all they depend on.
+def ubuntu_direct_packages(lines):
+    """Installed direct ABI-relevant packages: UBUNTU_KEYED_PACKAGES and their lockstep (`=`) runtime deps.
 
-    Follows Pre-Depends and Depends, never Recommends or Suggests (the action
-    installs without them). A name resolves to every package of that name on
-    any architecture and to every package that Provides it, and every
-    alternative that resolves is followed, so the result is a superset of what
-    apt needed. Only state `ii ` is installed. A root with no installed package
-    raises, as `pacman -Q` fails on Arch, whatever else is wrong with the
-    snapshot. Any other abnormality raises InventoryFallback, a reached package
-    in another state included (unpacked, half installed, or removed with its
-    configuration left): a dependency is never skipped and the closure is never
-    partial. So does a package of UBUNTU_UNKEYED_PACKAGES, in any state.
+    Avoids walking recursive dpkg closures (which pull in unrelated runtime
+    packages like python3.12, libicu74, libsqlite3-0, and libexpat1). Still
+    validates snapshot grammar, checks direct dependencies of keyed packages
+    resolve cleanly, refuses any UBUNTU_UNKEYED_PACKAGES, and raises ValueError
+    when any UBUNTU_BUILD_PACKAGES root is not installed.
     """
     # The roots are checked first, on a reading that refuses no line, so a line
-    # the closure cannot be trusted on never turns a missing root into a fallback.
+    # the direct lookup cannot be trusted on never turns a missing root into a fallback.
     installed = {match.group(1) for fields in (line.split("\t") for line in lines)
                  if fields[2:3] == [DPKG_INSTALLED] and (match := DPKG_PACKAGE.fullmatch(fields[0]))}
     for root in UBUNTU_BUILD_PACKAGES:
@@ -364,40 +558,59 @@ def ubuntu_closure(lines):
     for name in UBUNTU_UNKEYED_PACKAGES:
         if name in by_name:
             raise InventoryFallback(f"the snapshot holds {', '.join(by_name[name])}, which no build package keys")
-    closure = {}
-    pending = [identity for root in UBUNTU_BUILD_PACKAGES for identity in by_name[root]]
-    while pending:
-        identity = pending.pop()
-        if identity in closure:
-            continue
-        version, status, relations = packages[identity]
-        if status != DPKG_INSTALLED:
-            raise InventoryFallback(f"{identity} is in dpkg state {status!r}, not installed")
-        closure[identity] = version
+    keyed = {}
+    root_identities = []
+    for name in UBUNTU_KEYED_PACKAGES:
+        identities = by_name.get(name, ())
+        if not identities:
+            raise InventoryFallback(f"Ubuntu ABI package {name} is not installed")
+        for identity in identities:
+            version, status, _relations = packages[identity]
+            if status != DPKG_INSTALLED:
+                raise InventoryFallback(f"{identity} is in dpkg state {status!r}, not installed")
+            keyed[identity] = version
+            root_identities.append(identity)
+    for identity in root_identities:
+        _version, _status, relations = packages[identity]
         for field in relations:
-            for names in relation_groups(field, identity):
-                resolved = [found for name in names for found in (*by_name.get(name, ()), *providers.get(name, ()))]
+            for group_text in (field.split(",") if field else ()):
+                names = []
+                for term in group_text.split("|"):
+                    match = DPKG_DEPENDENCY.fullmatch(term.strip(" "))
+                    if not match:
+                        raise InventoryFallback(f"{identity} has a dependency outside dpkg's grammar: {term.strip(' ')!r}")
+                    names.append(match.group(1))
+                resolved = [found for dep in names for found in (*by_name.get(dep, ()), *providers.get(dep, ()))]
                 if not resolved:
                     raise InventoryFallback(f"nothing installed satisfies {' | '.join(names)!r} of {identity}")
-                pending.extend(resolved)
-    return sorted(f"{identity}={version}" for identity, version in closure.items())
+                exact = DPKG_EXACT_DEPENDENCY.fullmatch(group_text.strip(" "))
+                if exact:
+                    exact_targets = dict.fromkeys((*by_name.get(exact.group(1), ()), *providers.get(exact.group(1), ())))
+                    for dep_id in exact_targets:
+                        dep_version, dep_status, _ = packages[dep_id]
+                        if dep_status != DPKG_INSTALLED:
+                            raise InventoryFallback(f"{dep_id} is in dpkg state {dep_status!r}, not installed")
+                        keyed[dep_id] = dep_version
+                if not any(packages[found][1] == DPKG_INSTALLED for found in resolved):
+                    raise InventoryFallback(f"nothing installed satisfies {' | '.join(names)!r} of {identity}")
+    return sorted(f"{identity}={version}" for identity, version in keyed.items())
 
 
 def ubuntu_packages(snapshot, resolved=(), directed=()):
     """One dpkg snapshot as (mode, keyed lines, keyed installed, installed, other lines, fallback cause).
 
-    `closure` keys `name:arch=version` of the closure and nothing else from the
-    inventory. `inventory` is the fallback: every line of the snapshot with its
-    package, architecture, version and status. `resolved` names the
-    UBUNTU_UNSUPPLIED_PROBES that pkg-config resolves and `directed` the set
-    variables that send pkg-config elsewhere: any of them is a cause.
+    `direct` keys `name:arch=version` of direct ABI-relevant packages and their
+    lockstep (`=`) runtime libraries. `inventory` is the fallback: every line of
+    the snapshot with its package, architecture, version and status. `resolved`
+    names the UBUNTU_UNSUPPLIED_PROBES that pkg-config resolves and `directed`
+    the set variables that send pkg-config elsewhere: any of them is a cause.
     """
     lines = snapshot.split("\n")
     if lines[-1] == "":
         lines.pop()
     installed = sum(line.split("\t")[2:3] == [DPKG_INSTALLED] for line in lines)
     try:
-        keyed = ubuntu_closure(lines)
+        keyed = ubuntu_direct_packages(lines)
         causes = []
         if directed:
             causes.append(f"the environment sets {', '.join(directed)}, and a digest keys a .pc file's text, not what it leads to")
@@ -405,7 +618,7 @@ def ubuntu_packages(snapshot, resolved=(), directed=()):
             causes.append(f"pkg-config resolves {', '.join(resolved)}, which no build package ships")
         if causes:
             raise InventoryFallback("; ".join(causes))
-        return "closure", keyed, len(keyed), installed, 0, None
+        return "direct", keyed, len(keyed), installed, 0, None
     except InventoryFallback as fallback:
         keyed = []
         for line in lines:
@@ -610,6 +823,13 @@ def ubuntu_identity(snapshot, tools, pc_path, pc_files, probes, local, pc_added=
     return native, lines
 
 
+def macos_product_major_minor(raw):
+    """Normalize `sw_vers -productVersion` output to major.minor (e.g. 15.7.1 -> 15.7)."""
+    text = raw.decode("utf-8", "surrogateescape").strip()
+    match = MACOS_PRODUCT_MAJOR_MINOR.fullmatch(text)
+    return match.group(1).encode("ascii") if match else raw
+
+
 def native_identity(platform):
     """The platform's native digest and the lines that show what is in it; nothing is printed here."""
     if platform == "Linux":
@@ -625,8 +845,11 @@ def native_identity(platform):
     if platform == "macOS":
         commands = [["xcodebuild", "-version"], ["xcrun", "--sdk", "macosx", "--show-sdk-version"],
                     ["xcrun", "--sdk", "macosx", "--show-sdk-build-version"],
-                    ["xcrun", "clang", "--version"], ["sw_vers", "-buildVersion"]]
-    elif platform == "archlinux":
+                    ["xcrun", "clang", "--version"], ["sw_vers", "-productVersion"]]
+        outputs = [run(command) for command in commands]
+        outputs[-1] = macos_product_major_minor(outputs[-1])
+        return digest(b"\0".join(outputs)), []
+    if platform == "archlinux":
         # Named packages only: `pacman -Q` fails the step if one is missing,
         # rather than keying on whatever happened to be installed.
         commands = [["pacman", "-Q", *sorted(ARCH_NATIVE_PACKAGES)]]
@@ -634,7 +857,7 @@ def native_identity(platform):
         raise ValueError("Rust cache supports only the native Quality platforms")
     outputs = [run(command) for command in commands]
     # The day's rolling versions this key was built against, for comparing runs.
-    lines = ["Keyed Arch packages: " + " ".join(outputs[0].decode("utf-8", "replace").split())] if platform == "archlinux" else []
+    lines = ["Keyed Arch packages: " + " ".join(outputs[0].decode("utf-8", "replace").split())]
     return digest(b"\0".join(outputs)), lines
 
 
@@ -909,15 +1132,34 @@ def suffix(name):
     return name[index:] if 0 < index < len(name) - 1 else ""
 
 
+def _v2_build_dirs(target_entries, prefix, depth):
+    """Return {(relative_to_build, pkg_dir_name)} for Cargo V2 build/<pkg>/<hash>/{out,fingerprint,run} dirs."""
+    found = set()
+    for path, _ in target_entries:
+        parts = path.parts
+        if parts[:depth] != prefix:
+            continue
+        relative = parts[depth:]
+        for index, component in enumerate(relative[:-1]):
+            if component in ARTIFACT_DIRECTORIES:
+                if (component == "build" and len(relative) > index + 3
+                        and relative[index + 2] not in V2_UNIT_SUBDIRS
+                        and relative[index + 3] in V2_UNIT_SUBDIRS):
+                    found.add((relative[:index + 1], relative[index + 1]))
+                break
+    return found
+
+
 def package_artifact_bytes(packages, target_entries, root):
     """Attribute target bytes to dependency packages from structured locations only.
 
-    Relative to the target root, the first `deps` component names the artifact
-    file, and the first `build` or `.fingerprint` component names the package
-    directory whose whole subtree belongs to that package. Absolute components
-    above the root and unstructured target members never participate. Candidate
-    names are the package name and its library-kind target names; a dependency
-    test or example named `debug` or `build` must not claim a whole profile.
+    Supports both Cargo 1.100+ V2 layout (`build/<pkg>/<hash>/{out,fingerprint,run}`,
+    where `<pkg>` is the literal package name and may contain hyphens) and V1 layout
+    (`deps/<lib>-<hash>.<ext>`, `build/<pkg>-<hash>/...`, `.fingerprint/<pkg>-<hash>/...`).
+    Absolute components above the root and unstructured target members never
+    participate. Candidate names are the package name and its library-kind target
+    names; a dependency test or example named `debug` or `build` must not claim
+    a whole profile.
     """
     by_name = {}
     for package in packages:
@@ -931,6 +1173,7 @@ def package_artifact_bytes(packages, target_entries, root):
             by_name.setdefault(name, set()).add(package["id"])
     prefix = root.parts
     depth = len(prefix)
+    v2_dirs = _v2_build_dirs(target_entries, prefix, depth)
     sizes = {}
     for path, size in target_entries:
         parts = path.parts
@@ -939,9 +1182,14 @@ def package_artifact_bytes(packages, target_entries, root):
         relative = parts[depth:]
         for index, component in enumerate(relative[:-1]):
             if component in ARTIFACT_DIRECTORIES:
+                entry_name = relative[index + 1]
+                if component == "build" and (relative[:index + 1], entry_name) in v2_dirs:
+                    candidate = entry_name
+                else:
+                    candidate = entry_name.rsplit("-", 1)[0]
                 # Scores choose packages to pass to Cargo; Cargo owns actual
                 # artifact cleanup (including fingerprints and build-script outputs).
-                for package_id in by_name.get(relative[index + 1].rsplit("-", 1)[0], ()):
+                for package_id in by_name.get(candidate, ()):
                     sizes[package_id] = sizes.get(package_id, 0) + size
                 break
     return sizes
@@ -979,18 +1227,51 @@ def payload_snapshot(paths, measured, removable, stage):
                 for name in ("libraries", "native_generated", "fingerprints")}
     (target, target_depth), (registry, registry_depth), (git, git_depth) = ((root.parts, len(root.parts)) for root in paths)
     removable_keys = {path.parts for path in removable}
+    v2_run_units = set()
+    for path, _ in measured:
+        parts = path.parts
+        if parts[:target_depth] != target:
+            continue
+        relative = parts[target_depth:]
+        for index, component in enumerate(relative[:-1]):
+            if component in ARTIFACT_DIRECTORIES:
+                if (component == "build" and len(relative) > index + 3
+                        and relative[index + 2] not in V2_UNIT_SUBDIRS
+                        and relative[index + 3] in V2_UNIT_SUBDIRS):
+                    subdir = relative[index + 3]
+                    if subdir == "run" or (
+                            subdir == "fingerprint" and len(relative) > index + 4
+                            and relative[index + 4].startswith("run-build-script")):
+                        v2_run_units.add(relative[:index + 3])
+                break
     for path, size in measured:
         parts = path.parts
         kind = None
         if parts[:target_depth] == target:
             name = "target"
             relative = parts[target_depth:]
-            if "deps" in relative and suffix(parts[-1]) in LIBRARY_SUFFIXES:
-                kind = "libraries"
-            elif "build" in relative and "out" in relative:
-                kind = "native_generated"
-            elif ".fingerprint" in relative:
-                kind = "fingerprints"
+            for index, component in enumerate(relative[:-1]):
+                if component in ARTIFACT_DIRECTORIES:
+                    if component == "deps":
+                        if suffix(parts[-1]) in LIBRARY_SUFFIXES:
+                            kind = "libraries"
+                    elif component == ".fingerprint":
+                        kind = "fingerprints"
+                    else:
+                        if (len(relative) > index + 3
+                                and relative[index + 2] not in V2_UNIT_SUBDIRS
+                                and relative[index + 3] in V2_UNIT_SUBDIRS):
+                            subdir = relative[index + 3]
+                            if subdir == "fingerprint":
+                                kind = "fingerprints"
+                            elif subdir == "out":
+                                if relative[:index + 3] in v2_run_units:
+                                    kind = "native_generated"
+                                elif suffix(parts[-1]) in LIBRARY_SUFFIXES:
+                                    kind = "libraries"
+                        elif "out" in relative[index + 2:]:
+                            kind = "native_generated"
+                    break
         elif parts[:registry_depth] == registry:
             relative = parts[registry_depth:]
             if relative[0] == "src":
@@ -1267,6 +1548,8 @@ def restored():
         raise ValueError("cache metadata unexpectedly changed the locked dependencies")
     if os.environ.get("GITHUB_ENV"):
         output_file("GITHUB_ENV", {"CI_RUST_CACHE_HIT": "true" if hit else "false"})
+    if os.environ.get("GITHUB_OUTPUT"):
+        output_file("GITHUB_OUTPUT", {"cache-hit": "true" if hit else "false"})
     elapsed = time.monotonic() - started
     record("rust-cache-restore", elapsed, cache={"hit": hit, "restore_seconds": elapsed},
            details={"key_prefix": os.environ["CI_RUST_CACHE_KEY"],

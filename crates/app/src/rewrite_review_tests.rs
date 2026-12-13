@@ -1396,6 +1396,10 @@ async fn rebase_dropping_the_second(
         let output = std::process::Command::new("git")
             .args(["rev-parse", "main"])
             .current_dir(repo.path())
+            .env(
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+            )
             .output()
             .unwrap();
         String::from_utf8_lossy(&output.stdout).trim().to_owned()

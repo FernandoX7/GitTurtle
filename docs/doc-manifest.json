@@ -175,9 +175,9 @@
     },
     {
       "name": "ci_macos_test_shards",
-      "source": "scripts/ci/changes.py",
+      "source": ".github/workflows/quality.yml",
       "kind": "regex_int",
-      "pattern": "\"os\":\\s*\"macos-15\"[^\\n]*\"shards\":\\s*(\\d+)",
+      "pattern": "Rust tests · macos-15 · \\$\\{\\{ matrix\\.shard \\}\\}/(\\d+)",
       "docs": [
         { "path": "docs/ci.md", "pattern": "Rust tests · macos-15 · 1/{value}" },
         { "path": "docs/releases.md", "pattern": "Rust tests · macos-15 · 1/{value}" }
@@ -185,12 +185,21 @@
     },
     {
       "name": "ci_ubuntu_test_shards",
-      "source": "scripts/ci/changes.py",
+      "source": ".github/workflows/quality.yml",
       "kind": "regex_int",
-      "pattern": "\"os\":\\s*\"ubuntu-24\\.04\"[^\\n]*\"shards\":\\s*(\\d+)",
+      "pattern": "Rust tests · ubuntu-24\\.04 · \\$\\{\\{ matrix\\.shard \\}\\}/(\\d+)",
       "docs": [
         { "path": "docs/ci.md", "pattern": "Rust tests · ubuntu-24\\.04 · 1/{value}" },
         { "path": "docs/releases.md", "pattern": "Rust tests · ubuntu-24\\.04 · 1/{value}" }
+      ]
+    },
+    {
+      "name": "ci_arch_test_shards",
+      "source": ".github/workflows/quality.yml",
+      "kind": "regex_int",
+      "pattern": "Rust tests · archlinux · \\$\\{\\{ matrix\\.shard \\}\\}/(\\d+)",
+      "docs": [
+        { "path": "docs/ci.md", "pattern": "Rust tests · archlinux · 1/{value}" }
       ]
     },
     {
@@ -314,6 +323,8 @@
       "docs": [
         "README.md",
         "CONTRIBUTING.md",
+        "docs/architecture.md",
+        "docs/ci.md",
         "docs/linux.md",
         "docs/user-guide.md",
         "docs/authentication.md",
@@ -321,12 +332,30 @@
       ]
     },
     {
-      "code_prefixes": ["crates/theme/", "crates/app/src/appearance.rs", "crates/app/src/appearance/"],
+      "code_prefixes": ["crates/theme/", "crates/ui/src/appearance.rs", "crates/ui/src/appearance/", "crates/app/src/appearance.rs", "crates/app/src/appearance/"],
       "docs": [
         "DESIGN.md",
         "docs/design/tokens-and-palettes.md",
         "docs/user-guide.md",
         "website/guides/docs/omarchy-and-themes.html"
+      ]
+    },
+    {
+      "code_prefixes": ["crates/ui/", "crates/diff-ui/", "crates/app/src/views_tests/", "crates/app/src/motion_tests/"],
+      "docs": [
+        "docs/architecture.md",
+        "crates/app/AGENTS.md",
+        "crates/app/docs/content-and-layout.md"
+      ]
+    },
+    {
+      "code_prefixes": ["crates/helper/"],
+      "docs": [
+        "docs/architecture.md",
+        "docs/document-previews.md",
+        "docs/file-previews.md",
+        "crates/preview/AGENTS.md",
+        "crates/app/AGENTS.md"
       ]
     },
     {
@@ -338,7 +367,7 @@
       ]
     },
     {
-      "code_prefixes": ["crates/github/", "crates/app/src/github_view.rs", "crates/app/src/github_view/"],
+      "code_prefixes": ["crates/github/", "crates/app/src/github_view.rs", "crates/app/src/github_view/", "crates/app/src/github_view_tests/"],
       "docs": [
         "docs/github-collaboration.md",
         "docs/architecture.md",
@@ -393,7 +422,7 @@
       ]
     },
     {
-      "code_prefixes": [".github/workflows/", "scripts/ci/", "scripts/release/"],
+      "code_prefixes": [".github/workflows/", ".github/actions/", "scripts/ci/", "scripts/release/"],
       "docs": [
         "docs/ci.md",
         "docs/ci-artifacts.md",

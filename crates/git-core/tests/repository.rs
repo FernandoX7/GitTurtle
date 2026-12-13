@@ -41,6 +41,7 @@ impl Fixture {
             .args(args)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_PARAMETERS", "'core.fsync=none'")
             .output()
             .unwrap();
         assert!(
@@ -73,6 +74,7 @@ impl Fixture {
             .stderr(Stdio::piped())
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_PARAMETERS", "'core.fsync=none'")
             .spawn()
             .unwrap();
         child.stdin.take().unwrap().write_all(bytes).unwrap();
@@ -686,6 +688,7 @@ fn bare_repository_can_be_inspected() {
     let result = Command::new("git")
         .args(["init", "--bare"])
         .arg(&path)
+        .env("GIT_CONFIG_PARAMETERS", "'core.fsync=none'")
         .output()
         .unwrap();
     assert!(result.status.success());
@@ -716,6 +719,7 @@ fn partial_clone_reads_do_not_fetch_missing_promisor_blobs() {
         .arg(&clone_path)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_PARAMETERS", "'core.fsync=none'")
         .output()
         .unwrap();
     assert!(

@@ -42,6 +42,10 @@ fn git(path: &Path, args: &[&str]) {
     ] {
         command.env_remove(name);
     }
+    command.env(
+        crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+        crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+    );
     let output = command.output().unwrap();
     assert!(
         output.status.success(),

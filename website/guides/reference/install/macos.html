@@ -26,10 +26,10 @@ xcodebuild -version
 xcrun metal --version</code></pre>
 <p>The first command should print <code>arm64</code>. The packager builds for Apple Silicon only.</p>
 <h2 id="clone">Clone the project</h2>
-<pre data-label="Clone repository &amp; check Rust 1.100.0 toolchain"><code>git clone https://github.com/FernandoX7/GitTurtle.git
+<pre data-label="Clone repository &amp; check Rust 1.100.1 toolchain"><code>git clone https://github.com/FernandoX7/GitTurtle.git
 cd GitTurtle
 rustup show active-toolchain</code></pre>
-<p>Run these commands from your development folder. Inside the clone, rustup selects the project’s Rust 1.100.0 toolchain. Keep the checkout and its lockfile together.</p>
+<p>Run these commands from your development folder. Inside the clone, rustup selects the project’s Rust 1.100.1 toolchain. Keep the checkout and its lockfile together.</p>
 <h2 id="build">Build and open a local development app</h2>
 <pre data-label="Package &amp; launch local macOS bundle"><code>./scripts/package-macos.sh
 open dist/GitTurtle.app</code></pre>

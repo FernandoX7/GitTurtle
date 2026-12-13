@@ -1,6 +1,16 @@
 use crate::native_accessibility::LiveRegion as _;
 use crate::*;
 use columns::ColumnId;
+#[cfg(test)]
+pub(crate) use gitturtle_ui::{
+    COMPACT_LABELS, COMPACT_NAMES, CONTROL_ICONS, CONTROL_TOOLTIPS, LINE_LAYOUTS, line_key_reads,
+};
+pub(crate) use gitturtle_ui::{
+    ELLIPSIS_SLACK, LineKey, Measured, TextWidth, cached_text_width, cached_text_width_for,
+    cached_width, compact_control_label, compact_control_name, ellipsis_end, ellipsis_middle,
+    laid_out_text_width, line_widths, location_tail, name_middle, note_compact_label,
+    note_control_icon, note_control_tooltip, noted_tooltip, path_tail, shaped_width,
+};
 use gpui_kit::base::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder;
@@ -8508,139 +8518,6 @@ impl PathRow {
     };
 }
 
-/// `path`, a path's displayed form, in `room`, as `width` measures a line,
-/// elided in its middle as macOS elides a path, so its top directory and its
-/// file name stay: whole where it fits; otherwise the top directory and the
-/// name around "…" with as many of the nearest directories between them as
-/// fit whole ("crates/…/src/views.rs", "crates/…/views.rs"); where not even
-/// the top directory fits whole beside the name, as much of its start as fits
-/// before "…" ("ass…/turtle.png"), down to "…/" and the name. Where not even
-/// that fits, the name alone, elided in its middle where it does not fit
-/// either ([`name_middle`]). It cuts only at a separator or between
-/// graphemes, so an accent stays on its letter, a flag stays whole and a
-/// name that is not UTF-8 keeps the replacement characters its display
-/// shows. An absolute path's root belongs to its top directory, so the
-/// header's repository path keeps "/tmp" ("/tmp/…/compact").
-pub(crate) fn path_tail(path: &str, room: Pixels, width: impl Fn(&str) -> Pixels) -> String {
-    use unicode_segmentation::UnicodeSegmentation as _;
-    if width(path) <= room {
-        return path.to_owned();
-    }
-    let Some(slash) = path.rfind('/') else {
-        return name_middle(path, room, &width);
-    };
-    let (directory, name) = path.split_at(slash);
-    let root = usize::from(directory.starts_with('/'));
-    let (top, between) = directory.split_at(
-        directory[root..]
-            .find('/')
-            .map_or(directory.len(), |at| at + root),
-    );
-    // The nearest whole directories after the top one, the most first, then
-    // none of them.
-    let nearest = between
-        .match_indices('/')
-        .skip(1)
-        .map(|(separator, _)| separator);
-    for from in nearest.chain((!between.is_empty()).then_some(between.len())) {
-        let shown = format!("{top}/…{}{name}", &between[from..]);
-        if width(&shown) <= room {
-            return shown;
-        }
-    }
-    // The top directory's first `keep` characters before "…", whole
-    // graphemes, so an accent or a flag is never split.
-    let starts: Vec<usize> = top.grapheme_indices(true).map(|(at, _)| at).collect();
-    let shown = |keep: usize| format!("{}…{name}", &top[..starts[keep]]);
-    match most_that_fit(starts.len(), |keep| width(&shown(keep)) <= room) {
-        Some(keep) => shown(keep),
-        None => name_middle(&name[1..], room, &width),
-    }
-}
-
-/// The header's repository path in `room`, as `width` measures a line:
-/// elided as [`path_tail`] elides a path, but never down to its last
-/// component alone, since the name line above already shows the name.
-/// Where "…/" and the last component no longer fit, the top directory, an
-/// absolute path's root with it, stays whole and the component is elided in
-/// its middle in the room it leaves ([`name_middle`]), "/tmp/gitt…qa87", or
-/// "/home/…/GitT…urtle" past directories between; where the top directory
-/// leaves the component less than its first character and "…", "…/" stands
-/// for the directories ("…/gitt…qa87"); and only where not even that fits,
-/// what `path_tail` gives. Kept to the component alone, the line read as a
-/// second elided name beneath the name and lost "/tmp" (decided 2026-11-02,
-/// QA-87 #14).
-pub(crate) fn location_tail(path: &str, room: Pixels, width: impl Fn(&str) -> Pixels) -> String {
-    let shown = path_tail(path, room, &width);
-    // `path_tail` keeps a separator wherever it keeps a directory.
-    let Some(slash) = path.rfind('/').filter(|_| !shown.contains('/')) else {
-        return shown;
-    };
-    let (directory, name) = (&path[..slash], &path[slash + 1..]);
-    let root = usize::from(directory.starts_with('/'));
-    let top = directory[root..]
-        .find('/')
-        .map_or(directory.len(), |at| at + root);
-    let between = if top < directory.len() { "…/" } else { "" };
-    let kept = format!("{}/{between}", &directory[..top]);
-    for prefix in [kept.as_str(), "…/"] {
-        let elided = name_middle(name, room - width(prefix), &width);
-        let line = format!("{prefix}{elided}");
-        if elided != name && width(&line) <= room {
-            return line;
-        }
-    }
-    shown
-}
-
-/// A file name in `room`, as `width` measures a line: whole where it fits,
-/// else elided in its middle as macOS elides a name, its start and its
-/// extension kept around "…" with as much of the rest of the name as fits,
-/// the start taking the odd character ("Reposito…Sidebar.tsx"). The
-/// extension runs from the last dot, unless that dot starts the name. Where
-/// not even the name's first character, "…" and the extension fit, the name
-/// whole, which the line's own middle elision cuts ([`ellipsis_middle`]).
-pub(crate) fn name_middle(name: &str, room: Pixels, width: &impl Fn(&str) -> Pixels) -> String {
-    use unicode_segmentation::UnicodeSegmentation as _;
-    if width(name) <= room {
-        return name.to_owned();
-    }
-    let dot = name.rfind('.').filter(|dot| *dot > 0).unwrap_or(name.len());
-    let (stem, extension) = name.split_at(dot);
-    let starts: Vec<usize> = stem.grapheme_indices(true).map(|(at, _)| at).collect();
-    let count = starts.len();
-    // `keep` of the stem's characters, whole graphemes, the larger half from
-    // its start.
-    let shown = |keep: usize| {
-        let front = starts.get(keep.div_ceil(2)).copied().unwrap_or(stem.len());
-        let back = starts.get(count - keep / 2).copied().unwrap_or(stem.len());
-        format!("{}…{}{extension}", &stem[..front], &stem[back..])
-    };
-    // At least the name's first character.
-    most_that_fit(count.saturating_sub(1), |more| {
-        width(&shown(more + 1)) <= room
-    })
-    .map_or_else(|| name.to_owned(), |more| shown(more + 1))
-}
-
-/// The most of `0..count` for which `fits`, which holds for every number
-/// below one it holds for; `None` where it holds for none.
-fn most_that_fit(count: usize, fits: impl Fn(usize) -> bool) -> Option<usize> {
-    if count == 0 || !fits(0) {
-        return None;
-    }
-    let (mut low, mut high) = (0, count - 1);
-    while low < high {
-        let middle = (low + high).div_ceil(2);
-        if fits(middle) {
-            low = middle;
-        } else {
-            high = middle - 1;
-        }
-    }
-    Some(low)
-}
-
 /// Compare's path as it shows in `room` (`path_tail`), in its font, laid
 /// out again only when the path, the room, the font or the sizes change.
 fn shown_compare_path(path: &SharedString, room: Pixels, window: &Window) -> SharedString {
@@ -8676,31 +8553,6 @@ enum PathActions {
 
 /// An action File actions offers for the file at an index.
 type FileAction = fn(&mut GitTurtle, usize, &mut Window, &mut Context<GitTurtle>);
-
-/// The room GPUI's truncation needs past a line's width. It ends a line in an
-/// ellipsis only once the line's width, rounded down, exceeds the room, so a
-/// line up to a pixel wider than its box is drawn whole and cut by the box's
-/// side: at 18 pt in a 515 × 980 window a Working row drew its 99.7 px
-/// "turtle.png" whole in a 99 px box and lost half a pixel of it. A pixel of
-/// trailing padding, inside the box's clip, holds what the rounding leaves
-/// out, so the line fits its box whole or ends in an ellipsis inside it.
-const ELLIPSIS_SLACK: f32 = 1.;
-
-/// One line that fits its box whole or ends in an ellipsis inside it at a
-/// character boundary, never cut by the box's side ([`ELLIPSIS_SLACK`]).
-pub(crate) fn ellipsis_end<E: Styled>(element: E) -> E {
-    element.truncate().pr(px(ELLIPSIS_SLACK))
-}
-
-/// [`ellipsis_end`] eliding the line's middle, as macOS elides a file name,
-/// so a name keeps its start and its extension.
-pub(crate) fn ellipsis_middle<E: Styled>(element: E) -> E {
-    element
-        .overflow_hidden()
-        .whitespace_nowrap()
-        .text_ellipsis_middle()
-        .pr(px(ELLIPSIS_SLACK))
-}
 
 /// The selected commit's author as one line of the inspector's metadata:
 /// whole, or ending in an ellipsis inside its box ([`ellipsis_end`]) where
@@ -9207,244 +9059,6 @@ fn graph_title_fits(width: f32, metrics: HistoryMetrics) -> bool {
     width >= metrics.graph_title
 }
 
-/// What a line of interface text is laid out with besides its text: the
-/// inherited font, and the interface and rem sizes its text size comes from.
-///
-/// Within the window's root render every key is the one the render read as
-/// it began ([`LineKey::frame`]), which holds only while nothing laid out
-/// inside the render's body sets another font: GPUI keeps its text-style
-/// stack private, so the shared key cannot be checked against the stack's
-/// depth. An element the render lays out as a root of its own to measure
-/// it (`in_frame::measured_height`, as the inspector's message extent
-/// does) pushes its own text style as it is laid out, and a component it
-/// builds then, whose render runs inside that layout, would read the
-/// render's key: none of those components reads one, and one that lays out
-/// text by its key there must take the font it is given instead.
-#[derive(Clone, PartialEq)]
-pub(crate) struct LineKey {
-    font: Font,
-    scale: u32,
-    rem: u32,
-}
-
-thread_local! {
-    /// The key and line height the window's root render read as it began,
-    /// which every [`LineKey::current`] and [`LineKey::line_height`] for that
-    /// window shares until the render ends ([`LineKey::frame`]).
-    static FRAME_LINE: RefCell<Option<(gpui::WindowId, LineKey, DefiniteLength)>> =
-        const { RefCell::new(None) };
-}
-
-impl LineKey {
-    /// The key a line laid out now takes. Within the window's root render
-    /// it is the one that render read as it began ([`Self::frame`]):
-    /// nothing a render does nests the text style it reads, which only its
-    /// elements' layout does (the limit is the type's), and reading that
-    /// style builds GPUI's default font features, an allocation, at every
-    /// read, which the tab strip once made on every frame however little
-    /// changed. Anywhere else, as in a view drawn inside the window or an
-    /// element's prepaint, whose ancestors may set another font, it reads
-    /// the window's text style.
-    #[cfg_attr(test, track_caller)]
-    pub(crate) fn current(window: &Window) -> Self {
-        let window_id = window.window_handle().window_id();
-        let shared = FRAME_LINE.with_borrow(|frame| {
-            frame
-                .as_ref()
-                .filter(|(drawn, ..)| *drawn == window_id)
-                .map(|(_, key, _)| key.clone())
-        });
-        #[cfg(test)]
-        line_key_reads::current(shared.is_some(), std::panic::Location::caller());
-        shared.unwrap_or_else(|| Self::read(window))
-    }
-
-    /// The line height interface text takes, as a length its text size
-    /// resolves, shared as [`Self::current`] shares the key: within the
-    /// window's root render the one that render read with its key as it
-    /// began ([`Self::frame`]), anywhere else the window's text style's.
-    /// The header's and the action bar's layout predictions read it many
-    /// times a frame (`GitTurtle::chrome`, `GitTurtle::header_plan`), each
-    /// read of the window's text style an allocation: 13 a frame in History
-    /// at 1,480 × 800.
-    #[cfg_attr(test, track_caller)]
-    pub(crate) fn line_height(window: &Window) -> DefiniteLength {
-        let window_id = window.window_handle().window_id();
-        let shared = FRAME_LINE.with_borrow(|frame| {
-            frame
-                .as_ref()
-                .filter(|(drawn, ..)| *drawn == window_id)
-                .map(|(.., line_height)| *line_height)
-        });
-        #[cfg(test)]
-        line_key_reads::line_height(shared.is_some(), std::panic::Location::caller());
-        shared.unwrap_or_else(|| window.text_style().line_height)
-    }
-
-    /// The key the window's text style gives now.
-    fn read(window: &Window) -> Self {
-        Self::of(&window.text_style(), window)
-    }
-
-    /// The key `style`, the window's text style, gives.
-    fn of(style: &gpui::TextStyle, window: &Window) -> Self {
-        Self {
-            font: style.font(),
-            scale: appearance::ui_scale().to_bits(),
-            rem: f32::from(window.rem_size()).to_bits(),
-        }
-    }
-
-    /// Reads the key and the line height once for the window's root render,
-    /// in one read of the window's text style; the render holds the returned
-    /// guard for its whole body: every [`Self::current`] and
-    /// [`Self::line_height`] for the window shares them until the guard
-    /// drops, and what was shared before comes back as it drops.
-    pub(crate) fn frame(window: &Window) -> FrameLine {
-        let style = window.text_style();
-        let key = Self::of(&style, window);
-        #[cfg(test)]
-        line_key_reads::frame();
-        FrameLine(FRAME_LINE.replace(Some((
-            window.window_handle().window_id(),
-            key,
-            style.line_height,
-        ))))
-    }
-}
-
-/// Test-only: how the line keys a stretch of frames took were read, for the
-/// [`LineKey::current`] calls in one source file a test watches: the root
-/// renders' reads ([`LineKey::frame`]), and the watched calls that shared
-/// a root render's key or read the window's text style for their own, an
-/// allocation each. It counts without allocating, so a test that counts
-/// allocations can count reads too.
-#[cfg(test)]
-pub(crate) mod line_key_reads {
-    use std::cell::Cell;
-
-    /// What [`take`] returns.
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-    pub(crate) struct Reads {
-        /// The root renders' reads.
-        pub(crate) frames: usize,
-        /// The watched calls that shared a root render's key.
-        pub(crate) shared: usize,
-        /// The watched calls that read their own.
-        pub(crate) read: usize,
-    }
-
-    thread_local! {
-        static WATCHED: Cell<Option<&'static str>> = const { Cell::new(None) };
-        static READS: Cell<Reads> = const {
-            Cell::new(Reads { frames: 0, shared: 0, read: 0 })
-        };
-    }
-
-    /// Counts from now the reads of the calls in the source file whose path
-    /// ends with `file`, and the root renders'.
-    pub(crate) fn watch(file: &'static str) {
-        WATCHED.set(Some(file));
-        READS.set(Reads::default());
-    }
-
-    /// The reads counted since [`watch`] or the last take, which stops
-    /// nothing.
-    pub(crate) fn take() -> Reads {
-        READS.replace(Reads::default())
-    }
-
-    /// Stops counting.
-    pub(crate) fn stop() {
-        WATCHED.set(None);
-        READS.set(Reads::default());
-    }
-
-    pub(super) fn frame() {
-        if WATCHED.get().is_some() {
-            READS.set(Reads {
-                frames: READS.get().frames + 1,
-                ..READS.get()
-            });
-        }
-    }
-
-    pub(super) fn current(shared: bool, caller: &std::panic::Location<'_>) {
-        if WATCHED
-            .get()
-            .is_some_and(|file| caller.file().ends_with(file))
-        {
-            let mut reads = READS.get();
-            if shared {
-                reads.shared += 1;
-            } else {
-                reads.read += 1;
-            }
-            READS.set(reads);
-        }
-    }
-
-    thread_local! {
-        /// The line heights read ([`super::LineKey::line_height`]): those
-        /// that shared a root render's, and those that read the window's
-        /// text style for their own.
-        static LINE_HEIGHTS: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
-    }
-
-    /// The line heights read since the last take, wherever they were read:
-    /// how many shared a root render's and how many read their own.
-    pub(crate) fn take_line_heights() -> (usize, usize) {
-        LINE_HEIGHTS.replace((0, 0))
-    }
-
-    thread_local! {
-        /// The lines in `views.rs` of the calls that shared a root render's
-        /// line height, each with how often, kept without allocating.
-        static SHARED_CALLERS: Cell<[(u32, u32); 8]> = const { Cell::new([(0, 0); 8]) };
-    }
-
-    /// The lines in `views.rs` of the calls that shared a root render's line
-    /// height since the last take.
-    pub(crate) fn take_shared_callers() -> Vec<u32> {
-        (SHARED_CALLERS.replace([(0, 0); 8]).into_iter())
-            .filter(|(_, count)| *count > 0)
-            .map(|(line, _)| line)
-            .collect()
-    }
-
-    pub(super) fn line_height(shared: bool, caller: &std::panic::Location<'_>) {
-        let (kept, read) = LINE_HEIGHTS.get();
-        LINE_HEIGHTS.set(if shared {
-            (kept + 1, read)
-        } else {
-            (kept, read + 1)
-        });
-        if shared && caller.file().ends_with("views.rs") {
-            let mut callers = SHARED_CALLERS.get();
-            if let Some(slot) = callers
-                .iter_mut()
-                .find(|(line, count)| *line == caller.line() || *count == 0)
-            {
-                *slot = (caller.line(), slot.1 + 1);
-            }
-            SHARED_CALLERS.set(callers);
-        }
-    }
-}
-
-/// The line key and line height a window's root render shares while it runs
-/// ([`LineKey::frame`]).
-pub(crate) struct FrameLine(Option<(gpui::WindowId, LineKey, DefiniteLength)>);
-
-impl Drop for FrameLine {
-    fn drop(&mut self) {
-        FRAME_LINE.set(self.0.take());
-    }
-}
-
-/// One text's laid-out width, with the text and what it was laid out with.
-pub(crate) type TextWidth = RefCell<Option<(LineKey, String, Pixels)>>;
-
 thread_local! {
     static SCOPE_LABELS: RefCell<Option<(LineKey, Pixels)>> = const { RefCell::new(None) };
     /// History's scope toolbar count and scope name as drawn lately, by what
@@ -9806,8 +9420,6 @@ pub(crate) const CHANGED_FILTER_NAME: &str = "Filter changed paths";
 
 #[cfg(test)]
 thread_local! {
-    /// Lines [`line_widths`] has asked the text system to lay out.
-    pub(crate) static LINE_LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Widths History has taken from the bounds it is laid out in
     /// (`GitTurtle::take_history_width`).
     static HISTORY_WIDTHS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -9825,15 +9437,6 @@ thread_local! {
     /// (`the_header_and_status_bar_fit_the_body_they_are_drawn_in`).
     static TEST_FRAME: std::cell::Cell<Option<(Decorations, Edges<Pixels>)>> =
         const { std::cell::Cell::new(None) };
-    /// The accessible name each control of a compact layout was given since
-    /// the map was last cleared, by debug selector
-    /// (`compact_controls_carry_their_accessible_names`).
-    pub(crate) static COMPACT_NAMES: RefCell<std::collections::BTreeMap<&'static str, &'static str>> =
-        const { RefCell::new(std::collections::BTreeMap::new()) };
-    /// [`COMPACT_NAMES`] for the names a compact control is given from what
-    /// it shows, such as the Changes count (`compact_control_label`).
-    pub(crate) static COMPACT_LABELS: RefCell<std::collections::BTreeMap<&'static str, SharedString>> =
-        const { RefCell::new(std::collections::BTreeMap::new()) };
     /// What the header's repository name and path showed in the last frame
     /// drawn (`GitTurtle::shown_identity`); the compact row shows no path.
     pub(crate) static HEADER_SHOWN: RefCell<Option<(SharedString, SharedString)>> =
@@ -9847,16 +9450,6 @@ thread_local! {
     /// accessible name (`path_tail`).
     pub(crate) static COMPARE_PATH_SHOWN: RefCell<Option<(SharedString, SharedString)>> =
         const { RefCell::new(None) };
-    /// The icon asset each control drew since the map was last cleared, by
-    /// its element ID: the shared `button` helper's and the profile's
-    /// (`note_control_icon`).
-    pub(crate) static CONTROL_ICONS: RefCell<std::collections::BTreeMap<SharedString, SharedString>> =
-        const { RefCell::new(std::collections::BTreeMap::new()) };
-    /// The tooltip text each control was last drawn with, by its element ID,
-    /// where a confirmation's word is only in its tooltip, as the branch
-    /// picker's is (`note_control_tooltip`).
-    pub(crate) static CONTROL_TOOLTIPS: RefCell<std::collections::BTreeMap<SharedString, String>> =
-        const { RefCell::new(std::collections::BTreeMap::new()) };
     /// Each History row's reference chip as it last drew it, the References
     /// column's badge or narrow History's pill, by commit index.
     static HISTORY_PILLS: RefCell<std::collections::BTreeMap<usize, PillProbe>> =
@@ -9948,65 +9541,6 @@ fn changes_badge_text(count: usize) -> SharedString {
     }
 }
 
-/// [`compact_control_name`] for a `name` that changes with what the control
-/// stands for, such as the Changes count or a Git action's target.
-pub(crate) fn compact_control_label(
-    control: Button,
-    selector: &'static str,
-    name: impl Into<SharedString>,
-) -> Button {
-    let name = name.into();
-    note_compact_label(selector, &name);
-    control.accessibility_label(name)
-}
-
-/// Notes `path`, an `icons/` asset, as the icon the control with element ID
-/// `id` draws, for a test to read back ([`CONTROL_ICONS`]); outside tests it
-/// does nothing.
-pub(crate) fn note_control_icon(id: &ElementId, path: &str) {
-    #[cfg(test)]
-    if let ElementId::Name(id) = id {
-        CONTROL_ICONS.with(|icons| {
-            icons
-                .borrow_mut()
-                .insert(id.clone(), path.to_owned().into())
-        });
-    }
-    #[cfg(not(test))]
-    let _ = (id, path);
-}
-
-/// `control` drawn with `tooltip`, noted under its element ID `id` as the
-/// tooltip it is drawn with ([`note_control_tooltip`]): the value noted is
-/// the one the control takes.
-pub(crate) fn noted_tooltip(control: Button, id: &'static str, tooltip: SharedString) -> Button {
-    note_control_tooltip(&id.into(), &tooltip);
-    control.tooltip(tooltip)
-}
-
-/// Notes `tooltip` as the tooltip text the control with element ID `id` is
-/// drawn with, for a test to read back ([`CONTROL_TOOLTIPS`]); outside tests
-/// it does nothing.
-pub(crate) fn note_control_tooltip(id: &ElementId, tooltip: &str) {
-    #[cfg(test)]
-    if let ElementId::Name(id) = id {
-        CONTROL_TOOLTIPS
-            .with(|tooltips| tooltips.borrow_mut().insert(id.clone(), tooltip.to_owned()));
-    }
-    #[cfg(not(test))]
-    let _ = (id, tooltip);
-}
-
-/// Notes `name` as the accessible name the compact form of the element whose
-/// debug selector is `selector` was given, for a test to read back
-/// ([`COMPACT_LABELS`]); outside tests it does nothing.
-pub(crate) fn note_compact_label(selector: &'static str, name: &SharedString) {
-    #[cfg(test)]
-    COMPACT_LABELS.with(|names| names.borrow_mut().insert(selector, name.clone()));
-    #[cfg(not(test))]
-    let _ = (selector, name);
-}
-
 /// A History commit row's element ID: its commit's object ID, its first 160
 /// bits as bytes, so a frame formats nothing for it. The state GPUI keeps
 /// for the row, its open right-click menu and its references' tooltip among
@@ -10064,78 +9598,6 @@ fn mark_selected_mode(
                 .bg(rgb(accent)),
         )
     })
-}
-
-/// `control` named `name` for assistive technology: a control that a compact
-/// layout draws without its visible label. `selector` is its debug selector,
-/// by which a test reads the name back.
-pub(crate) fn compact_control_name(
-    control: Button,
-    selector: &'static str,
-    name: &'static str,
-) -> Button {
-    #[cfg(test)]
-    COMPACT_NAMES.with(|names| names.borrow_mut().insert(selector, name));
-    #[cfg(not(test))]
-    let _ = selector;
-    control.accessibility_label(name)
-}
-
-/// Values measured for a few keys, the most recently used first, so the
-/// windows, repository tabs, pages or text sizes drawn in turn each keep
-/// theirs. A cache of one slot, keyed by what it measured, made two windows
-/// measure their chrome again on each other's frames, every frame. It keeps
-/// [`MEASURED_KEYS`], the least recently used giving way to a new key.
-pub(crate) struct Measured<K, V>(Vec<(K, V)>);
-
-/// How many keys a [`Measured`] keeps: more windows and text sizes than a
-/// session draws in turn, few enough that a lookup stays a short scan.
-const MEASURED_KEYS: usize = 8;
-
-impl<K: PartialEq, V> Measured<K, V> {
-    pub(crate) const fn new() -> Self {
-        Self(Vec::new())
-    }
-
-    /// What was measured for `key`, measured now with `measure` where it is
-    /// not kept.
-    pub(crate) fn get(&mut self, key: K, measure: impl FnOnce(&K) -> V) -> &V {
-        let at = self.0.iter().position(|(kept, _)| *kept == key);
-        self.kept(at, || {
-            let value = measure(&key);
-            (key, value)
-        })
-    }
-
-    /// [`Self::get`] for the key `kept` finds, built by `key` only where it
-    /// is not kept, so a lookup that finds an owned key allocates nothing.
-    pub(crate) fn get_where(
-        &mut self,
-        kept: impl Fn(&K) -> bool,
-        key: impl FnOnce() -> K,
-        measure: impl FnOnce(&K) -> V,
-    ) -> &V {
-        let at = self.0.iter().position(|(held, _)| kept(held));
-        self.kept(at, || {
-            let key = key();
-            let value = measure(&key);
-            (key, value)
-        })
-    }
-
-    /// The value kept `at`, moved to the front, or else the one `measured`
-    /// makes, in front of the rest.
-    fn kept(&mut self, at: Option<usize>, measured: impl FnOnce() -> (K, V)) -> &V {
-        match at {
-            Some(at) => self.0[..=at].rotate_right(1),
-            None => {
-                let entry = measured();
-                self.0.truncate(MEASURED_KEYS - 1);
-                self.0.insert(0, entry);
-            }
-        }
-        &self.0[0].1
-    }
 }
 
 #[cfg(test)]
@@ -10494,81 +9956,6 @@ fn status_part_widths(text: &str, window: &Window) -> Vec<(usize, Pixels)> {
         .chain([text.len()])
         .map(|end| (end, laid_out_text_width(layout.x_for_index(end), window)))
         .collect()
-}
-
-/// `width` for `key`, computed again only when `key` changes, so a steady
-/// render asks the text system nothing. `T` is one width or several taken
-/// together.
-pub(crate) fn cached_width<T: Copy>(
-    cache: &'static std::thread::LocalKey<RefCell<Option<(LineKey, T)>>>,
-    key: &LineKey,
-    width: impl FnOnce() -> T,
-) -> T {
-    cache.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        match &*cache {
-            Some((cached, width)) if cached == key => *width,
-            _ => {
-                let width = width();
-                *cache = Some((key.clone(), width));
-                width
-            }
-        }
-    })
-}
-
-/// `width` of `text` for the current font and sizes, computed again only when
-/// either changes.
-pub(crate) fn cached_text_width(
-    cache: &'static std::thread::LocalKey<TextWidth>,
-    text: &str,
-    window: &Window,
-    width: impl FnOnce() -> Pixels,
-) -> Pixels {
-    cached_text_width_for(cache, text, &LineKey::current(window), width)
-}
-
-/// `width` of `text` for the font and sizes `key` was read with, computed
-/// again only when either changes.
-fn cached_text_width_for(
-    cache: &'static std::thread::LocalKey<TextWidth>,
-    text: &str,
-    key: &LineKey,
-    width: impl FnOnce() -> Pixels,
-) -> Pixels {
-    cache.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        match &*cache {
-            Some((cached, cached_text, width)) if cached == key && cached_text == text => *width,
-            _ => {
-                let width = width();
-                *cache = Some((key.clone(), text.to_owned(), width));
-                width
-            }
-        }
-    })
-}
-
-/// The widths `texts` take as single lines in the inherited interface font,
-/// summed: each shaped by the text system, kerning and fallback fonts
-/// included, and rounded up to a whole pixel as a text element sizes it.
-pub(crate) fn line_widths(texts: &[(&str, Pixels)], window: &Window) -> Pixels {
-    let weight = window.text_style().font_weight;
-    texts
-        .iter()
-        .map(|(text, size)| shaped_width(text, *size, weight, window).ceil())
-        .sum()
-}
-
-/// The width layout gives a line of text whose shaped width is `width`: its
-/// text element rounds it up to a whole pixel, and layout rounds that up to
-/// a whole device pixel (GPUI's `ceil_to_device_pixel`). At a whole scale
-/// factor the two agree; at a fractional one, as at 1.5, the whole pixel
-/// alone falls up to a device pixel short of what is drawn, so a form chosen
-/// for a room it measured would not fit it.
-pub(crate) fn laid_out_text_width(width: Pixels, window: &Window) -> Pixels {
-    let scale = window.scale_factor();
-    px((f32::from(width.ceil()) * scale).ceil() / scale)
 }
 
 /// A failure the operation error banner shows: the whole report, which
@@ -10997,23 +10384,6 @@ impl GitTurtle {
                 .focus(window, cx);
         }
     }
-}
-
-/// One line of `text` as [`line_widths`] lays it out, at `weight`, unrounded.
-pub(crate) fn shaped_width(
-    text: &str,
-    size: Pixels,
-    weight: FontWeight,
-    window: &Window,
-) -> Pixels {
-    let mut style = window.text_style();
-    style.font_weight = weight;
-    #[cfg(test)]
-    LINE_LAYOUTS.with(|count| count.set(count.get() + 1));
-    window
-        .text_system()
-        .layout_line(text, size, &[style.to_run(text.len())], None)
-        .width
 }
 
 /// The project pane's least and greatest widths, which a drag of its edge
@@ -12910,5 +12280,5 @@ impl Render for GitTurtle {
 }
 
 #[cfg(test)]
-#[path = "views_tests.rs"]
+#[path = "views_tests/mod.rs"]
 pub(crate) mod tests;

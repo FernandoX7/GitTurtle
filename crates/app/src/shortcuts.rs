@@ -3,7 +3,6 @@
 use crate::native_accessibility::LiveRegion as _;
 use crate::*;
 use gpui_kit::base::ElementExt as _;
-use gpui_kit::component::kbd::Kbd;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum ShortcutId {
@@ -512,17 +511,9 @@ pub(super) const SHORTCUTS: &[Shortcut] = &[
     ),
 ];
 
-pub(super) fn resolve_key(key: &str, macos: bool) -> String {
-    key.replace("primary", if macos { "cmd" } else { "ctrl" })
-}
-
-pub(crate) const fn host_os() -> gpui::OperatingSystem {
-    if cfg!(target_os = "macos") {
-        gpui::OperatingSystem::Mac
-    } else {
-        gpui::OperatingSystem::Linux
-    }
-}
+pub(crate) use gitturtle_ui::shortcuts::{ENTER, SHIFT_CLICK, key_label, resolve_key};
+#[cfg(test)]
+pub(crate) use gitturtle_ui::shortcuts::{host_os, shifted};
 
 pub(super) fn bind_keys(cx: &mut App) {
     // The first registry entry for an action is its advertised shortcut.
@@ -579,40 +570,6 @@ pub(super) fn action(id: ShortcutId) -> Option<Box<dyn Action>> {
         .iter()
         .find(|spec| spec.id == id)
         .map(|spec| (spec.action)())
-}
-
-/// The Enter key as prose names it: Mac keyboards label it Return.
-pub(crate) const ENTER: &str = if cfg!(target_os = "macos") {
-    "Return"
-} else {
-    "Enter"
-};
-
-/// A Shift-modified click as prose names it, in the platform's modifier style.
-pub(super) const SHIFT_CLICK: &str = if cfg!(target_os = "macos") {
-    "Shift-click"
-} else {
-    "Shift+click"
-};
-
-/// `key` held with Shift, as prose and accessible names name it in the
-/// platform's modifier style, as [`SHIFT_CLICK`] names a click:
-/// "Shift-Return" on a Mac and "Shift+Enter" elsewhere for [`ENTER`].
-pub(super) fn shifted(key: &str) -> String {
-    let shift = if cfg!(target_os = "macos") {
-        "Shift-"
-    } else {
-        "Shift+"
-    };
-    format!("{shift}{key}")
-}
-
-pub(super) fn key_label(key: &str) -> String {
-    // Use the same platform renderer as native GPUI popup-menu accelerators.
-    Kbd::format(
-        &Keystroke::parse_with_os(&resolve_key(key, cfg!(target_os = "macos")), host_os())
-            .expect("static shortcut must be valid"),
-    )
 }
 
 pub(super) fn label(id: ShortcutId) -> String {

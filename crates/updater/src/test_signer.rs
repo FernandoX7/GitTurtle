@@ -1,6 +1,6 @@
 //! Minimal pure-Rust RFC 8032 Ed25519 + RFC 7693 BLAKE2b-512 test-only minisign
 //! signer for generating ephemeral unit-test keypairs and signatures verified
-//! against `minisign-verify = "=0.3.0"`. Never compiled into production builds.
+//! against `minisign-verify = "=0.3.2"`. Never compiled into production builds.
 
 use sha2::{Digest, Sha512};
 

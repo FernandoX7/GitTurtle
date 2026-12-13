@@ -96,21 +96,22 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
-      - name: Check locked dependency advisories and licenses with cargo-deny 0.21.0
+          filter: blob:none
+      - name: Check locked dependency advisories and licenses with cargo-deny 0.22.3
         run: |
-          deny_dir="$RUNNER_TEMP/cargo-deny-0.21.0"
+          deny_dir="$RUNNER_TEMP/cargo-deny-0.22.3"
           mkdir -p "$deny_dir"
           curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' \
             --connect-timeout 15 --max-time 60 \
             --write-out '%{onerror}%{stderr}::error::cargo-deny download failed at %{urle.host}: %{errormsg} (curl exit %{exitcode})\n' \
-            https://github.com/EmbarkStudios/cargo-deny/releases/download/0.21.0/cargo-deny-0.21.0-x86_64-unknown-linux-musl.tar.gz \
+            https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz \
             --output "$deny_dir/cargo-deny.tar.gz"
-          printf '%s  %s\n' 'a2170b854ff697e79e39c4c538981c9c1bdd803addbae6719a4cb66b4585a903' \
+          printf '%s  %s\n' 'f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c' \
             "$deny_dir/cargo-deny.tar.gz" | sha256sum --check --status || {
             echo "::error::cargo-deny archive's SHA-256 is not the pinned one"
             exit 1
           }
-          tar -xzf "$deny_dir/cargo-deny.tar.gz" -C "$deny_dir" --strip-components=1 cargo-deny-0.21.0-x86_64-unknown-linux-musl/cargo-deny
+          tar -xzf "$deny_dir/cargo-deny.tar.gz" -C "$deny_dir" --strip-components=1 cargo-deny-0.22.3-x86_64-unknown-linux-musl/cargo-deny
           "$deny_dir/cargo-deny" --version
           "$deny_dir/cargo-deny" --locked check
       - name: Validate exact tag, source, workflow trust and full Quality results
@@ -130,43 +131,38 @@ jobs:
           RELEASE_SUMMARY: ${{ inputs.release_summary }}
         run: python3 scripts/release/workflow.py preflight
 
-  build:
+  build-linux:
     name: Fresh release package · ${{ matrix.target }}
     needs: context
+    if: needs.context.outputs.linux == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      max-parallel: 3
-      matrix: ${{ fromJSON(needs.context.outputs.matrix) }}
+      max-parallel: 2
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-24.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
     env:
       RELEASE_CONTEXT: ${{ needs.context.outputs.context }}
       CARGO_TERM_COLOR: always
       GIT_CONFIG_NOSYSTEM: 1
-      GIT_CONFIG_GLOBAL: /dev/null
     steps:
+      - name: Isolate CI Git configuration
+        run: printf 'GIT_CONFIG_GLOBAL=%s/gitturtle-ci-gitconfig\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
-      - name: Select installed Xcode 26 or later before cache identity
-        if: runner.os == 'macOS'
-        run: python3 scripts/release/workflow.py select-xcode
+          filter: blob:none
       - name: Prepare pinned compiler and dependency cache
         uses: ./.github/actions/setup-rust
         with:
           profile: release
-      - name: Require full Xcode 26 and package tools
-        if: runner.os == 'macOS'
-        run: |
-          python3 - <<'PY'
-          import importlib.util
-          spec = importlib.util.spec_from_file_location('macos', 'scripts/package-macos.py')
-          module = importlib.util.module_from_spec(spec)
-          spec.loader.exec_module(module)
-          module.prerequisite_versions()
-          PY
       - name: Build exact target from trusted source
         env:
           RELEASE_TARGET: ${{ matrix.target }}
@@ -175,23 +171,6 @@ jobs:
           rustup target add "$RELEASE_TARGET"
           python3 scripts/ci/metrics.py measure --name release --directory "$RUNNER_TEMP/release-metrics" -- \
             cargo build --locked --release -p gitturtle --target "$RELEASE_TARGET" --timings
-      - name: Download and SHA-256-verify pinned Sparkle 2.10.1 archive
-        if: runner.os == 'macOS'
-        run: |
-          umask 077
-          sparkle_dir="$RUNNER_TEMP/sparkle-2.10.1"
-          mkdir -p "$sparkle_dir"
-          curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' \
-            --connect-timeout 15 --max-time 300 \
-            --write-out '%{onerror}%{stderr}::error::Sparkle download failed at %{urle.host}: %{errormsg} (curl exit %{exitcode})\n' \
-            https://github.com/sparkle-project/Sparkle/releases/download/2.10.1/Sparkle-2.10.1.tar.xz \
-            --output "$sparkle_dir/Sparkle-2.10.1.tar.xz"
-          printf '%s  %s\n' '1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27' \
-            "$sparkle_dir/Sparkle-2.10.1.tar.xz" | shasum -a 256 --check --status || {
-            echo "::error::Sparkle-2.10.1.tar.xz SHA-256 is not the pinned one"
-            exit 1
-          }
-          printf 'GITTURTLE_SPARKLE_ARCHIVE=%s\n' "$sparkle_dir/Sparkle-2.10.1.tar.xz" >> "$GITHUB_ENV"
       - name: Package tarballs/.deb, verify full notices and exercise extracted package
         env:
           RELEASE_TARGET: ${{ matrix.target }}
@@ -218,9 +197,93 @@ jobs:
         if: always()
         run: python3 scripts/ci/metrics.py summary --directory "$RUNNER_TEMP/release-metrics" >> "$GITHUB_STEP_SUMMARY"
 
+  build-macos:
+    name: Fresh release package · aarch64-apple-darwin
+    needs: context
+    if: needs.context.outputs.macos == 'true'
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      RELEASE_CONTEXT: ${{ needs.context.outputs.context }}
+      CARGO_TERM_COLOR: always
+      GIT_CONFIG_NOSYSTEM: 1
+    steps:
+      - name: Isolate CI Git configuration
+        run: printf 'GIT_CONFIG_GLOBAL=%s/gitturtle-ci-gitconfig\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+      - name: Select installed Xcode 26 or later before cache identity
+        run: python3 scripts/release/workflow.py select-xcode
+      - name: Prepare pinned compiler and dependency cache
+        uses: ./.github/actions/setup-rust
+        with:
+          profile: release
+      - name: Require full Xcode 26 and package tools
+        run: |
+          python3 - <<'PY'
+          import importlib.util
+          spec = importlib.util.spec_from_file_location('macos', 'scripts/package-macos.py')
+          module = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(module)
+          module.prerequisite_versions()
+          PY
+      - name: Build exact target from trusted source
+        env:
+          RELEASE_TARGET: aarch64-apple-darwin
+        run: |
+          umask 077
+          rustup target add "$RELEASE_TARGET"
+          python3 scripts/ci/metrics.py measure --name release --directory "$RUNNER_TEMP/release-metrics" -- \
+            cargo build --locked --release -p gitturtle --target "$RELEASE_TARGET" --timings
+      - name: Download and SHA-256-verify pinned Sparkle 2.10.1 archive
+        run: |
+          umask 077
+          sparkle_dir="$RUNNER_TEMP/sparkle-2.10.1"
+          mkdir -p "$sparkle_dir"
+          curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' \
+            --connect-timeout 15 --max-time 300 \
+            --write-out '%{onerror}%{stderr}::error::Sparkle download failed at %{urle.host}: %{errormsg} (curl exit %{exitcode})\n' \
+            https://github.com/sparkle-project/Sparkle/releases/download/2.10.1/Sparkle-2.10.1.tar.xz \
+            --output "$sparkle_dir/Sparkle-2.10.1.tar.xz"
+          printf '%s  %s\n' '1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27' \
+            "$sparkle_dir/Sparkle-2.10.1.tar.xz" | shasum -a 256 --check --status || {
+            echo "::error::Sparkle-2.10.1.tar.xz SHA-256 is not the pinned one"
+            exit 1
+          }
+          printf 'GITTURTLE_SPARKLE_ARCHIVE=%s\n' "$sparkle_dir/Sparkle-2.10.1.tar.xz" >> "$GITHUB_ENV"
+      - name: Package macOS bundle, verify full notices and exercise extracted package
+        env:
+          RELEASE_TARGET: aarch64-apple-darwin
+        run: |
+          umask 077
+          python3 scripts/release/workflow.py prepare --target "$RELEASE_TARGET" --directory "$RUNNER_TEMP/release-package"
+      - name: Preserve only verified complete-notice package bytes (macOS archive)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-package-aarch64-apple-darwin-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-package/upload/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+          include-hidden-files: false
+          overwrite: false
+      - name: Finish cache after all binary consumers
+        uses: ./.github/actions/setup-rust
+        with:
+          phase: finish
+          profile: release
+          target: aarch64-apple-darwin
+      - name: Summarize build measurements
+        if: always()
+        run: python3 scripts/ci/metrics.py summary --directory "$RUNNER_TEMP/release-metrics" >> "$GITHUB_STEP_SUMMARY"
+
   sign:
     name: Sign and notarize the verified macOS package
-    needs: [context, build]
+    needs: [context, build-macos]
     if: needs.context.outputs.macos == 'true' && inputs.macos_signing == 'notarized'
     runs-on: macos-26
     timeout-minutes: 105
@@ -233,6 +296,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
+          filter: blob:none
       - name: Select installed Xcode 26 or later
         run: python3 scripts/release/workflow.py select-xcode
       - name: Require this exact signing context to be activated
@@ -339,6 +403,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
+          filter: blob:none
       - name: Require this exact Sparkle signing context to be activated
         env:
           GITTURTLE_SPARKLE_SIGNING_CONTEXT: ${{ vars.GITTURTLE_SPARKLE_SIGNING_CONTEXT }}
@@ -478,7 +543,7 @@ jobs:
 
   sign-linux-updates:
     name: Sign Linux minisign manifest and tarballs
-    needs: [context, build]
+    needs: [context, build-linux]
     if: inputs.sign_updates && needs.context.outputs.linux == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -492,6 +557,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
+          filter: blob:none
       - name: Require this exact Linux update signing context to be activated
         env:
           GITTURTLE_LINUX_SIGNING_CONTEXT: ${{ vars.GITTURTLE_LINUX_SIGNING_CONTEXT }}
@@ -515,19 +581,19 @@ jobs:
         run: |
           umask 077
           python3 scripts/release/workflow.py sign-linux-input --directory "$RUNNER_TEMP/release-linux-inputs"
-      - name: Download and SHA-256-verify pinned minisign 2.0.0 binary
+      - name: Download and SHA-256-verify pinned minisign 2.0.1 binary
         run: |
           umask 077
-          ms_dir="$RUNNER_TEMP/minisign-2.0.0"
+          ms_dir="$RUNNER_TEMP/minisign-2.0.1"
           mkdir -p "$ms_dir"
           curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' \
             --connect-timeout 15 --max-time 60 \
             --write-out '%{onerror}%{stderr}::error::minisign download failed at %{urle.host}: %{errormsg} (curl exit %{exitcode})\n' \
-            https://github.com/jedisct1/minisign/releases/download/2.0.0/minisign-2.0.0-linux.tar.gz \
+            https://github.com/jedisct1/minisign/releases/download/2.0.1/minisign-2.0.1-linux.tar.gz \
             --output "$ms_dir/minisign.tar.gz"
-          printf '%s  %s\n' '4bd0249e44dd9859f90da0b01eff8b837b34f3986bc77db35310ad370790e14f' \
+          printf '%s  %s\n' 'a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d' \
             "$ms_dir/minisign.tar.gz" | sha256sum --check --status || {
-            echo "::error::minisign-2.0.0-linux.tar.gz SHA-256 is not the pinned one"
+            echo "::error::minisign-2.0.1-linux.tar.gz SHA-256 is not the pinned one"
             exit 1
           }
           tar -xzf "$ms_dir/minisign.tar.gz" -C "$ms_dir" --strip-components=2 minisign-linux/x86_64/minisign
@@ -565,7 +631,7 @@ jobs:
             --expected-x86-64-sha256 "$X86_SHA256" \
             --aarch64 "$ARM_ARCHIVE" \
             --expected-aarch64-sha256 "$ARM_SHA256" \
-            --minisign "$RUNNER_TEMP/minisign-2.0.0/minisign" \
+            --minisign "$RUNNER_TEMP/minisign-2.0.1/minisign" \
             --output-dir "$RUNNER_TEMP/linux-feed-out" \
             ${extra_args[@]+"${extra_args[@]}"}
       - name: Independently self-verify signed Linux manifest without secret access
@@ -587,7 +653,7 @@ jobs:
       - name: Clean temporary Linux signing workspaces
         if: always()
         run: |
-          rm -rf "$RUNNER_TEMP/minisign-2.0.0" "$RUNNER_TEMP/linux-feed-out"
+          rm -rf "$RUNNER_TEMP/minisign-2.0.1" "$RUNNER_TEMP/linux-feed-out"
           find /tmp -maxdepth 1 -name 'gitturtle-linux-sign-*' -user "$(id -u)" -exec rm -rf {} + 2>/dev/null || true
           if [ -n "${TMPDIR:-}" ] && [ -d "${TMPDIR}" ] && [ "${TMPDIR%/}" != "/tmp" ]; then
             find "${TMPDIR}" -maxdepth 1 -name 'gitturtle-linux-sign-*' -user "$(id -u)" -exec rm -rf {} + 2>/dev/null || true
@@ -595,7 +661,7 @@ jobs:
 
   sign-apt:
     name: Sign static Debian/Ubuntu APT repository
-    needs: [context, build]
+    needs: [context, build-linux]
     if: inputs.sign_updates && needs.context.outputs.linux == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -609,6 +675,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
+          filter: blob:none
       - name: Require this exact APT signing context to be activated
         env:
           GITTURTLE_APT_SIGNING_CONTEXT: ${{ vars.GITTURTLE_APT_SIGNING_CONTEXT }}
@@ -688,11 +755,13 @@ jobs:
 
   assemble:
     name: Assemble and verify the complete promised release
-    needs: [context, build, sign, sign-sparkle, sign-linux-updates, sign-apt]
+    needs: [context, build-linux, build-macos, sign, sign-sparkle, sign-linux-updates, sign-apt]
     if: >-
-      always() && needs.context.result == 'success' && needs.build.result == 'success' &&
-      (needs.sign.result == 'success' || (needs.sign.result == 'skipped' && inputs.macos_signing == 'ad-hoc')) &&
-      (needs.sign-sparkle.result == 'success' || (needs.sign-sparkle.result == 'skipped' && (!inputs.sign_updates || needs.context.outputs.macos != 'true'))) &&
+      always() && !cancelled() && needs.context.result == 'success' &&
+      (needs.build-linux.result == 'success' || (needs.build-linux.result == 'skipped' && needs.context.outputs.linux != 'true')) &&
+      (needs.build-macos.result == 'success' || (needs.build-macos.result == 'skipped' && needs.context.outputs.macos != 'true')) &&
+      (needs.sign.result == 'success' || (needs.sign.result == 'skipped' && (inputs.macos_signing == 'ad-hoc' || needs.context.outputs.macos != 'true'))) &&
+      (needs.sign-sparkle.result == 'success' || (needs.sign-sparkle.result == 'skipped' && (!inputs.sign_updates || needs.context.outputs.macos != 'true' || inputs.macos_signing != 'notarized'))) &&
       (needs.sign-linux-updates.result == 'success' || (needs.sign-linux-updates.result == 'skipped' && (!inputs.sign_updates || needs.context.outputs.linux != 'true'))) &&
       (needs.sign-apt.result == 'success' || (needs.sign-apt.result == 'skipped' && (!inputs.sign_updates || needs.context.outputs.linux != 'true')))
     runs-on: ubuntu-24.04
@@ -707,6 +776,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
+          filter: blob:none
       # Pin explicit artifact names & subdirectory paths: actions/download-artifact v8
       # extracts directly into `path` (dropping the artifact subdirectory) whenever a
       # `pattern:` matches a single artifact (always true for `release-signed-*` and
@@ -797,6 +867,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
+          filter: blob:none
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-assembly-${{ github.run_id }}-${{ github.run_attempt }}
@@ -851,6 +922,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
+          filter: blob:none
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-assembly-${{ github.run_id }}-${{ github.run_attempt }}

@@ -8,7 +8,7 @@
 //! to an in-process native decode on helper failure. Plain GLB, STL, 3MF, and
 //! STEP stay pure-Rust in-process.
 //!
-//! Exposed `#[doc(hidden)]` on Linux x86-64/AArch64 so `tests/mesh_helper.rs`
+//! Exposed from `gitturtle-helper` so `crates/app/tests/mesh_helper.rs`
 //! exercises the real `gitturtle` helper binary under seccomp.
 
 #[cfg(all(
@@ -60,7 +60,7 @@ pub fn decode_geometry(
     #[cfg(all(
         target_os = "linux",
         any(target_arch = "x86_64", target_arch = "aarch64"),
-        not(test)
+        not(any(test, feature = "test-support"))
     ))]
     {
         static CLIENT: std::sync::OnceLock<Client<'static>> = std::sync::OnceLock::new();
@@ -70,7 +70,7 @@ pub fn decode_geometry(
     #[cfg(all(
         target_os = "linux",
         any(target_arch = "x86_64", target_arch = "aarch64"),
-        test
+        any(test, feature = "test-support")
     ))]
     {
         // Unit tests inside `cargo test --lib` run under the test harness binary
@@ -90,7 +90,7 @@ pub fn decode_geometry(
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64"),
-    test
+    any(test, feature = "test-support")
 ))]
 fn decode_geometry_framed_in_process(
     bytes: &[u8],
@@ -318,65 +318,4 @@ fn classify_ufbx(outcome: Outcome) -> Result<Vec<ModelTriangle>, Failure> {
 ))]
 fn classify_meshopt(outcome: Outcome) -> Result<HashMap<usize, Vec<u8>>, Failure> {
     classify_outcome(outcome, |bytes| read_meshopt_reply(bytes))
-}
-
-#[cfg(test)]
-mod boundary_tests {
-    use std::path::Path;
-
-    fn non_test_prefix(source: &str) -> &str {
-        source.split("\n#[cfg(test)]").next().unwrap_or(source)
-    }
-
-    fn visit_rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                visit_rs_files(&path, out);
-            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
-                out.push(path);
-            }
-        }
-    }
-
-    /// Defense-in-depth: production code in `crates/app/src` must route 3D model
-    /// geometry decoding through `crate::mesh_helper::decode_geometry` so native
-    /// `ufbx` and `meshopt` decoders never bypass Linux seccomp confinement.
-    #[test]
-    fn app_production_code_never_calls_unconfined_model3d_decoders_directly() {
-        let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = Vec::new();
-        visit_rs_files(&src_dir, &mut files);
-        let mut violations = Vec::new();
-        for file in files {
-            let rel = file
-                .strip_prefix(&src_dir)
-                .unwrap()
-                .to_string_lossy()
-                .replace('\\', "/");
-            if rel == "mesh_helper.rs" || rel.ends_with("_tests.rs") || rel.contains("/tests") {
-                continue;
-            }
-            let content = std::fs::read_to_string(&file).unwrap();
-            let prod = non_test_prefix(&content);
-            for forbidden in [
-                "model3d::decode_geometry(",
-                "decode_ufbx_triangles(",
-                "decode_meshopt_job(",
-                "decode_glb_geometry_with_meshopt(",
-            ] {
-                if prod.contains(forbidden) {
-                    violations.push(format!("{rel}: calls `{forbidden}` outside mesh_helper.rs"));
-                }
-            }
-        }
-        assert!(
-            violations.is_empty(),
-            "unconfined 3D decoder call(s) in production app code:\n{}",
-            violations.join("\n")
-        );
-    }
 }

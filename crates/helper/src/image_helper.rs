@@ -5,23 +5,22 @@
 //! other targets. A confined format never falls back to an in-process decode,
 //! whatever the helper's failure: `decode_image` refuses it there too.
 //!
-//! [`Client`] runs one helper per image through [`crate::pdf_helper::Runner`],
+//! `Client` runs one helper per image through `crate::pdf_helper::Runner`,
 //! so images share the PDF pages' helper, deadline and two slots, with a reply
-//! cap computed from the requested edge. Its [`Failure`] wording is fixed:
+//! cap computed from the requested edge. Its `Failure` wording is fixed:
 //! nothing the helper sends reaches it but a validated error kind. The contract
 //! is requirement 14 of the
-//! [architecture review](../../../docs/development/2026-11-02-linux-avif-jpeg2000-architecture.md#7-security-review-of-the-design-2026-11-02).
+//! [architecture review](../../docs/development/2026-11-02-linux-avif-jpeg2000-architecture.md#7-security-review-of-the-design-2026-11-02).
 //!
 //! The worker's image sides call [`decode`]; a Markdown document's local
 //! images go through [`DocumentImages`], which stops sending a document's
 //! confined images to a helper once one of them timed out or stopped, or
 //! once their helpers have run for one deadline in total (requirement 17).
 //!
-//! The module depends only on std, `anyhow`, `gitturtle-preview` and
-//! `crate::pdf_helper`, and is exposed `#[doc(hidden)]` from `gitturtle` on
-//! Linux x86-64/AArch64 so `tests/image_helper.rs` and
-//! `tests/image_decode_bench.rs` use it directly without recompiling the source
-//! file.
+//! The module depends only on std, `anyhow`, `gitturtle-preview`, and
+//! `crate::pdf_helper`, and is exposed from `gitturtle-helper` so
+//! `crates/app/tests/image_helper.rs` and
+//! `crates/app/tests/image_decode_bench.rs` use it directly without recompiling it.
 
 #[cfg(all(
     target_os = "linux",
@@ -103,7 +102,7 @@ pub fn decode_with(
         .map_err(worded)
 }
 
-/// What a document's later confined images say once [`DocumentImages`]
+/// What a document's later confined images say once `DocumentImages`
 /// sends no more of them to a helper, for either of its two reasons.
 #[cfg(all(
     target_os = "linux",

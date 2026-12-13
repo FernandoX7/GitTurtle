@@ -73,7 +73,7 @@ python3 "GitTurtle-0.1.5-3e5c0be49198-linux-${ARCH}-release/install.py"
 cd GitTurtle
 rustup show active-toolchain
 ./scripts/package-linux.sh</code></pre>
-<p>The checkout selects Rust 1.100.0. The packager builds the optimized app for the architecture of this machine. AV1 image decoding loads <code>libdav1d.so.7</code> dynamically inside a confined helper when <code>dav1d</code> is installed, so it is not required to launch GitTurtle.</p>
+<p>The checkout selects Rust 1.100.1. The packager builds the optimized app for the architecture of this machine. AV1 image decoding loads <code>libdav1d.so.7</code> dynamically inside a confined helper when <code>dav1d</code> is installed, so it is not required to launch GitTurtle.</p>
 <h2 id="install">Install and launch a local build</h2>
 <pre data-label="Install &amp; verify local build"><code>python3 dist/gitturtle-linux-$(uname -m)/install.py
 "$HOME/.local/bin/gitturtle" --build-info</code></pre>

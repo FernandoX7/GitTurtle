@@ -23,13 +23,13 @@
 //! whether the source tree it was built from was clean, never by an absolute
 //! path, and no helper's reply is read past the largest the client accepts.
 //!
-//! Uses `gitturtle::pdf_helper` from the app's library target directly.
+//! Uses `gitturtle_helper::pdf_helper` directly.
 #![cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 
-use gitturtle::pdf_helper;
+use gitturtle_helper::pdf_helper;
 
 use std::fs;
 use std::io::{Read, Write};
@@ -46,7 +46,10 @@ use pdf_helper::{Client, DEADLINE, HELPER_FLAG, HelperCommand, Slots};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-const BINARY: &str = env!("CARGO_BIN_EXE_gitturtle");
+fn binary() -> std::ffi::OsString {
+    std::env::var_os("CARGO_BIN_EXE_gitturtle")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_gitturtle").into())
+}
 /// The commit the build script embeds in this package's targets, the
 /// executable's among them.
 const REVISION: &str = env!("GITTURTLE_BUILD_REVISION");
@@ -95,7 +98,7 @@ fn arguments() -> [String; 3] {
 
 /// A helper started as the client starts one.
 fn spawn() -> Child {
-    Command::new(BINARY)
+    Command::new(binary())
         .args(arguments())
         .env_clear()
         .current_dir("/")
@@ -210,7 +213,7 @@ fn instrumented(pdf: &[u8], page: usize) -> Value {
 
 /// One whole request through the app's client, as the page lane makes it.
 fn through_client(pdf: &[u8], page: usize, slots: &Slots) -> Value {
-    let client = Client::with(HelperCommand::new(BINARY, arguments()), DEADLINE, slots);
+    let client = Client::with(HelperCommand::new(binary(), arguments()), DEADLINE, slots);
     let started = Instant::now();
     let result = client.render(pdf, page, &|| Ok(()));
     json!({
@@ -695,7 +698,8 @@ fn measure_pdf_pages_through_the_helper() {
 /// embeds, with whether its bytes hold that commit, and whether the source
 /// tree it was built from was clean, never its path.
 fn executable() -> Value {
-    executable_at(Path::new(BINARY), MAX_EXECUTABLE_BYTES)
+    let path = binary();
+    executable_at(Path::new(&path), MAX_EXECUTABLE_BYTES)
 }
 
 /// The record of the executable at `path`, of which the first `limit` bytes
@@ -721,7 +725,7 @@ fn executable_at(path: &Path, limit: usize) -> Value {
 /// The document's page count from a request for its first page.
 fn read_count(pdf: &[u8]) -> Option<usize> {
     let slots = Slots::new(1);
-    let client = Client::with(HelperCommand::new(BINARY, arguments()), DEADLINE, &slots);
+    let client = Client::with(HelperCommand::new(binary(), arguments()), DEADLINE, &slots);
     client
         .render(pdf, 0, &|| Ok(()))
         .ok()

@@ -1,7 +1,7 @@
-use crate::pdf_helper::HelperCommand;
 use crate::views::tests::{draw, history_window_from, settle};
 use crate::*;
 use core::prelude::v1::test;
+use gitturtle_helper::pdf_helper::HelperCommand;
 use gitturtle_preview::pdf_helper::PROTOCOL_VERSION;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -37,7 +37,7 @@ fn name_helper(bytes: &[u8], pid: &Path, script: &str, deadline: Duration) {
         "PATH=/usr/bin:/bin; printf %s $$ > '{}'; {script}",
         pid.display()
     );
-    crate::image_helper::named::name(
+    gitturtle_helper::image_helper::named::name(
         bytes,
         HelperCommand::new("/bin/sh", ["-c", script.as_str()]),
         deadline,

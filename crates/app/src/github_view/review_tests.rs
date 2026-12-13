@@ -526,6 +526,10 @@ async fn native_review_keys_warm_context_and_destination_flush(cx: &mut TestAppC
             .arg(fixture.path())
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env(
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+            )
             .output()
             .unwrap()
             .status
@@ -807,6 +811,10 @@ async fn source_patch_takes_the_decorations_its_file_preparation_made(cx: &mut T
             .arg(fixture.path())
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env(
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+            )
             .output()
             .unwrap()
             .status
@@ -1016,6 +1024,10 @@ async fn source_patch_draws_compares_gutter(cx: &mut TestAppContext) {
             .arg(fixture.path())
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env(
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+            )
             .output()
             .unwrap()
             .status
@@ -1190,6 +1202,10 @@ async fn warm_reopen_retries_interrupted_local_read_and_template_payload_evicts(
         std::process::Command::new("git")
             .args(["-c", "init.templateDir=", "init", "--initial-branch=main"])
             .arg(fixture.path())
+            .env(
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+            )
             .output()
             .unwrap()
             .status
@@ -1205,6 +1221,10 @@ async fn warm_reopen_retries_interrupted_local_read_and_template_payload_evicts(
                 "origin",
                 "https://github.com/gitturtle-fixture/held-read.git"
             ])
+            .env(
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+            )
             .output()
             .unwrap()
             .status
@@ -2019,6 +2039,10 @@ fn review_panel_styled(
             .arg(fixture.path())
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env(
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+            )
             .output()
             .unwrap()
             .status

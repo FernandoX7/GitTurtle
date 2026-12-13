@@ -19,37 +19,36 @@ import tempfile
 MAX_INPUT_BYTES = 4 * 1024 * 1024
 MAX_PATHS = 10000
 LANES = ("product", "tooling", "website")
-# Keep each independent required phase explicit. A successful debug (test)
-# matrix cannot compensate for a missing/cancelled Clippy matrix, release
-# matrix, formatter or the Arch Linux container job, and a successful release
-# matrix cannot compensate for the later job that downloads and verifies what
-# its Linux legs uploaded.
-JOBS = {"rust-format": "product", "rust-debug": "product", "rust-clippy": "product",
-        "rust-release": "product", "package-transfer": "product", "rust-arch": "product",
-        "agent-tooling": "tooling", "website": "website"}
-# Weekly schedule refreshes only the 6 cache-owning Rust legs (2 macOS slots
-# instead of 6: macos-15 debug shard 1 + macos-26 release, plus Ubuntu/Arch
-# shard 1 and Linux release legs) without re-running formatting, Clippy,
-# shards 2/3, website, tooling, or package-transfer on an already-green main.
-CACHE_SEED_JOBS = frozenset({"rust-debug", "rust-arch", "rust-release"})
-DEBUG_MATRIX_FULL = {"include": [
-    {"os": "macos-15", "shard": 1, "shards": 3},
-    {"os": "macos-15", "shard": 2, "shards": 3},
-    {"os": "macos-15", "shard": 3, "shards": 3},
-    {"os": "ubuntu-24.04", "shard": 1, "shards": 2},
-    {"os": "ubuntu-24.04", "shard": 2, "shards": 2},
-]}
-DEBUG_MATRIX_SEED = {"include": [
-    {"os": "macos-15", "shard": 1, "shards": 3},
-    {"os": "ubuntu-24.04", "shard": 1, "shards": 2},
-]}
-ARCH_MATRIX_FULL = {"include": [
-    {"shard": 1, "shards": 2},
-    {"shard": 2, "shards": 2},
-]}
-ARCH_MATRIX_SEED = {"include": [
-    {"shard": 1, "shards": 2},
-]}
+# Keep each independent required phase explicit. Build-once jobs compile and run
+# doctests once per OS; sharded test jobs execute the archived binaries without
+# recompiling; a successful build cannot compensate for a failed/skipped test
+# matrix or sibling phase, and a successful release matrix cannot compensate for
+# the later job that downloads and verifies what its Linux legs uploaded.
+JOBS = {
+    "rust-format": "product",
+    "rust-build-macos": "product",
+    "rust-test-macos": "product",
+    "rust-build-ubuntu": "product",
+    "rust-test-ubuntu": "product",
+    "rust-build-arch": "product",
+    "rust-test-arch": "product",
+    "rust-clippy": "product",
+    "rust-release-linux": "product",
+    "rust-release-macos": "product",
+    "package-transfer": "product",
+    "agent-tooling": "tooling",
+    "website": "website",
+}
+# Weekly schedule refreshes only the 6 cache-owning Rust build/release legs
+# (2 macOS slots: rust-build-macos + rust-release-macos, plus Ubuntu/Arch builds
+# and Linux x64/ARM64 release legs) with zero test shards and zero archive uploads.
+CACHE_SEED_JOBS = frozenset({
+    "rust-build-macos",
+    "rust-build-ubuntu",
+    "rust-build-arch",
+    "rust-release-linux",
+    "rust-release-macos",
+})
 # Runs unconditionally in parallel with other lanes once `changes` finishes,
 # taking the full CI unit test suite off the serial `changes` critical path.
 CI_TESTS_JOB = "ci-tests"
@@ -57,7 +56,7 @@ CI_TESTS_JOB = "ci-tests"
 # `<label>-transfer` (scripts/ci/packages.py writes both). A package counts only
 # as one of these pairs, each with the line the gate prints for it. The labels
 # are those of the platforms packages.py uploads; a test holds them equal.
-RELEASE_JOB, TRANSFER_JOB = "rust-release", "package-transfer"
+RELEASE_JOB, TRANSFER_JOB = "rust-release-linux", "package-transfer"
 TRANSFER_LABELS = ("linux-x86_64", "linux-aarch64")
 TRANSFER_PAIRS = {
     ("true", "verified"): "uploaded by its release leg; downloaded and verified by the later job",
@@ -67,6 +66,8 @@ TRANSFER_PAIRS = {
 # when comparison fails closed). Only "scanned" is a scan; the other results
 # succeed without claiming one, and the gate says so.
 PRIVACY_JOB = "image-privacy"
+MAX_IMAGE_SHARDS = 8
+IMAGES_PER_SHARD = 8
 PRIVACY_RESULTS = {
     "scanned": f"{PRIVACY_JOB}: added or changed images template-scanned; no match",
     "no-images": f"{PRIVACY_JOB}: no added or changed images",
@@ -94,19 +95,55 @@ class PolicyError(ValueError):
     """Input cannot establish the requested policy result."""
 
 
+def paths_image_count(paths: list[bytes]) -> int:
+    return sum(1 for path in paths if path.lower().endswith(IMAGE_SUFFIXES))
+
+
 def paths_have_images(paths: list[bytes]) -> bool:
-    return any(path.lower().endswith(IMAGE_SUFFIXES) for path in paths)
+    return paths_image_count(paths) > 0
 
 
-def full_plan(reason: str, *, has_images: bool = True) -> dict:
+def image_privacy_shards(image_count: int | None) -> int:
+    if image_count is None:
+        return MAX_IMAGE_SHARDS
+    if type(image_count) is not int or image_count < 0:
+        raise PolicyError("invalid image count")
+    if image_count <= IMAGES_PER_SHARD:
+        return 1
+    return min(MAX_IMAGE_SHARDS, (image_count + IMAGES_PER_SHARD - 1) // IMAGES_PER_SHARD)
+
+
+def image_privacy_matrix(plan: dict) -> dict:
+    shards = image_privacy_shards(plan["image_count"])
+    return {"include": [{"shard": shard, "shards": shards} for shard in range(1, shards + 1)]}
+
+
+def full_plan(reason: str, *, has_images: bool = True, image_count: int | None = None) -> dict:
     return {"version": 1, "product": True, "tooling": True, "website": True,
-            "has_images": has_images, "reason": reason, "path_count": None}
+            "has_images": has_images, "image_count": image_count, "reason": reason, "path_count": None}
 
 
-def classify_paths(paths: list[bytes], *, has_images: bool | None = None) -> dict:
-    images = paths_have_images(paths) if has_images is None else has_images
+def classify_paths(paths: list[bytes], *, has_images: bool | None = None,
+                   image_count: int | None = None) -> dict:
     if not paths or len(paths) > MAX_PATHS:
         return full_plan("empty-or-oversized-comparison", has_images=True)
+    if image_count is not None:
+        if type(image_count) is not int or not 0 <= image_count <= MAX_PATHS:
+            return full_plan("empty-or-oversized-comparison", has_images=True)
+        if has_images is not None and has_images != (image_count > 0):
+            return full_plan("comparison-unavailable-or-inconsistent", has_images=True)
+        count: int | None = image_count
+        images = image_count > 0
+    elif has_images is None:
+        count = paths_image_count(paths)
+        images = count > 0
+    elif has_images is False:
+        count = 0
+        images = False
+    else:
+        detected = paths_image_count(paths)
+        count = detected if detected > 0 else None
+        images = True
     decoded: list[tuple[str, list[str]]] = []
     for raw in paths:
         try:
@@ -121,38 +158,48 @@ def classify_paths(paths: list[bytes], *, has_images: bool | None = None) -> dic
     selected = set()
     for path, parts in decoded:
         if path == "scripts/ci/packages.py":
-            return full_plan("package-delivery", has_images=images)
+            return full_plan("package-delivery", has_images=images, image_count=count)
         # The pinned tool installer only runs in the Rust jobs, so a pin change
         # must exercise them before it reaches main.
         if path == "scripts/ci/tools.py":
-            return full_plan("pinned-ci-tool", has_images=images)
+            return full_plan("pinned-ci-tool", has_images=images, image_count=count)
         # The package installation helper runs only inside the Rust jobs' setup,
         # the Image privacy job and the package transfer job, so a change of it
         # must exercise them before it reaches main.
         if path == "scripts/ci/apt_install.py":
-            return full_plan("package-installation-helper", has_images=images)
+            return full_plan("package-installation-helper", has_images=images, image_count=count)
         # Every Rust job runs its commands under the collector, and the Rust
         # cache action records with it, so a change of it must run them before
         # it reaches main.
         if path == "scripts/ci/metrics.py":
-            return full_plan("ci-collector", has_images=images)
+            return full_plan("ci-collector", has_images=images, image_count=count)
         # Linux Rust test shards run this ELF inspector directly.
         if path == "scripts/ci/libdav1d_elf.py":
-            return full_plan("elf-link-check", has_images=images)
-        if path == ".github/copilot-instructions.md":
+            return full_plan("elf-link-check", has_images=images, image_count=count)
+        if path in (".github/copilot-instructions.md", ".github/workflows/release.yml"):
             selected.add("tooling")
             continue
         if path.startswith(".github/"):
-            return full_plan("workflow-or-repository-policy", has_images=images)
-        # Development guidance, hooks, tooling scripts and dev helpers are
-        # validated by the guidance check and the tooling suite.
+            return full_plan("workflow-or-repository-policy", has_images=images, image_count=count)
+        if path in ("scripts/release/sync-release-docs.py", "scripts/release/prepare-post-release.py"):
+            selected.update(("tooling", "website"))
+            continue
+        # Development guidance, hooks, tooling scripts, post-release packaging
+        # metadata, and non-markdown development controller files are validated
+        # by the guidance check and the tooling suite. Keep packaging/flatpak/**,
+        # scripts/release/updater-config.json, and scripts/package-*.sh in
+        # full_plan() below.
         if (path.startswith(("scripts/ci/", "scripts/dev/", "scripts/native_qa/",
-                             ".agents/", ".codex/", ".claude/", ".githooks/",
-                             "docs/development/"))
+                             ".agents/", ".codex/", ".claude/", ".githooks/"))
+                or (path.startswith("docs/development/")
+                    and PurePosixPath(path).suffix not in DOC_SUFFIXES)
                 or path in ("scripts/check-agent-guidance.py", "scripts/check-docs-sync.py",
                             "docs/doc-manifest.json",
                             "scripts/gate.py", "scripts/test_gate.py",
-                            "scripts/test_claude_rm_hook.py")
+                            "scripts/test_claude_rm_hook.py",
+                            "packaging/homebrew/gitturtle.rb",
+                            "packaging/aur/gitturtle-bin/PKGBUILD",
+                            "packaging/aur/gitturtle-bin/.SRCINFO")
                 or parts[-1] in ("AGENTS.md", "CLAUDE.md", "GEMINI.md")):
             selected.add("tooling")
         elif path.startswith("website/"):
@@ -174,9 +221,9 @@ def classify_paths(paths: list[bytes], *, has_images: bool | None = None) -> dic
         else:
             # Includes packaging/release scripts, root configuration, and
             # unknown future inputs: fail closed to full validation.
-            return full_plan("product-or-unrecognized-input", has_images=images)
+            return full_plan("product-or-unrecognized-input", has_images=images, image_count=count)
     return {"version": 1, **{lane: lane in selected for lane in LANES},
-            "has_images": images, "reason": "classified-paths", "path_count": len(paths)}
+            "has_images": images, "image_count": count, "reason": "classified-paths", "path_count": len(paths)}
 
 
 def parse_paths(raw: bytes) -> list[bytes]:
@@ -252,6 +299,7 @@ def cache_seed_plan() -> dict:
         "tooling": False,
         "website": False,
         "has_images": False,
+        "image_count": None,
         "reason": "scheduled-cache-seed",
         "path_count": None,
     }
@@ -278,7 +326,7 @@ def classify_checkout(repository: Path, event_name: str, event: dict, checkout_s
             comparisons = pull_request_comparisons(repository, event, expected)
             paths = compared_paths(repository, comparisons)
             non_deleted = compared_paths(repository, comparisons, "d")
-            return classify_paths(paths, has_images=paths_have_images(non_deleted))
+            return classify_paths(paths, image_count=paths_image_count(non_deleted))
         elif event_name == "push":
             head = valid_oid(event["after"])
             if (head != expected or event.get("deleted") is not False
@@ -291,13 +339,12 @@ def classify_checkout(repository: Path, event_name: str, event: dict, checkout_s
             comparisons = [(before_oid, expected)]
             paths = compared_paths(repository, comparisons)
             non_deleted = compared_paths(repository, comparisons, "d")
-            classified = classify_paths(paths, has_images=paths_have_images(non_deleted))
-            if classified["product"]:
-                # Any code, manifest, workflow, or unrecognized change on main
-                # runs full validation and refreshes trusted main caches.
-                return full_plan("main-full-validation", has_images=classified["has_images"])
-            # Pure docs/records/website/tooling merges on main leave the built
-            # product and Rust cache keys unchanged; run only affected lanes.
+            classified = classify_paths(paths, image_count=paths_image_count(non_deleted))
+            # Preserve classified lanes on main pushes so pure product merges
+            # stay within GitHub's 5-macOS concurrency cap (3 debug shards +
+            # Clippy + release-macos) instead of adding an unrelated macOS
+            # agent-tooling job. Workflows, packaging scripts, and unknown
+            # inputs already fail closed to full_plan() in classify_paths().
             return classified
         else:
             raise PolicyError("unsupported-event")
@@ -306,22 +353,36 @@ def classify_checkout(repository: Path, event_name: str, event: dict, checkout_s
 
 
 def validate_plan(plan: object) -> dict:
-    if not isinstance(plan, dict) or set(plan) != {"version", *LANES, "has_images", "reason", "path_count"}:
+    if (not isinstance(plan, dict)
+            or set(plan) != {"version", *LANES, "has_images", "image_count", "reason", "path_count"}):
         raise PolicyError("missing or malformed classification")
     if type(plan["version"]) is not int or plan["version"] != 1:
         raise PolicyError("unknown classification version")
     if any(type(plan[lane]) is not bool for lane in LANES) or type(plan["has_images"]) is not bool:
         raise PolicyError("classification flags must be booleans")
+    image_count = plan["image_count"]
+    if image_count is not None:
+        if type(image_count) is not int or not 0 <= image_count <= MAX_PATHS:
+            raise PolicyError("invalid image count")
+        if plan["has_images"] != (image_count > 0):
+            raise PolicyError("has_images disagrees with image_count")
     count = plan["path_count"]
     if plan["reason"] == "classified-paths":
         if type(count) is not int or not 1 <= count <= MAX_PATHS:
             raise PolicyError("classified paths lack a complete comparison")
+        if image_count is None:
+            raise PolicyError("classified paths lack an image count")
     elif plan["reason"] == "scheduled-cache-seed":
-        if (count is not None or not plan["product"] or plan["tooling"]
+        if (count is not None or image_count is not None or not plan["product"] or plan["tooling"]
                 or plan["website"] or plan["has_images"]):
             raise PolicyError("scheduled cache seed must select product cache lanes only")
     elif count is not None or not all(plan[lane] for lane in LANES):
         raise PolicyError("fallback must require all validation lanes")
+    if (plan["reason"] in ("comparison-unavailable-or-inconsistent", "empty-or-oversized-comparison",
+                           "unrecognized-path", "event-unavailable", "manual-full-validation",
+                           "main-no-comparison")
+            and image_count is not None):
+        raise PolicyError("fallback or no-comparison plan must not claim an image count")
     if not isinstance(plan["reason"], str) or not re.fullmatch(r"[a-z-]{1,64}", plan["reason"]):
         raise PolicyError("invalid classification reason")
     return plan
@@ -367,20 +428,22 @@ def gate(needs: object) -> list[str]:
         outputs = changes["outputs"]
         plan = validate_plan(json.loads(outputs["plan"]))
         seed = is_cache_seed(plan)
-        expected_debug = json.dumps(DEBUG_MATRIX_SEED if seed else DEBUG_MATRIX_FULL, separators=(",", ":"))
-        expected_arch = json.dumps(ARCH_MATRIX_SEED if seed else ARCH_MATRIX_FULL, separators=(",", ":"))
+        expected_image_privacy = json.dumps(image_privacy_matrix(plan), separators=(",", ":"))
         if (any(outputs.get(lane) != str(plan[lane]).lower() for lane in LANES)
                 or outputs.get("has-images") != str(plan["has_images"]).lower()
                 or outputs.get("seed-only") != str(seed).lower()
-                or outputs.get("debug-matrix") != expected_debug
-                or outputs.get("arch-matrix") != expected_arch):
+                or outputs.get("image-privacy-matrix") != expected_image_privacy):
             raise PolicyError("classification outputs disagree")
     except (KeyError, TypeError, json.JSONDecodeError) as error:
         raise PolicyError("missing or malformed classification outputs") from error
     ci_tests = needs[CI_TESTS_JOB]
-    if not isinstance(ci_tests, dict) or ci_tests.get("result") != "success":
-        raise PolicyError(f"{CI_TESTS_JOB}: required result was not successful ({ci_tests.get('result') if isinstance(ci_tests, dict) else None!r})")
-    results = [f"{CI_TESTS_JOB}: success"]
+    ci_tests_result = ci_tests.get("result") if isinstance(ci_tests, dict) else None
+    if ci_tests_result == "success":
+        results = [f"{CI_TESTS_JOB}: success"]
+    elif ci_tests_result == "skipped" and seed:
+        results = [f"{CI_TESTS_JOB}: not needed by classification"]
+    else:
+        raise PolicyError(f"{CI_TESTS_JOB}: required result was not successful ({ci_tests_result!r})")
     for job, lane in JOBS.items():
         entry = needs[job]
         result = entry.get("result") if isinstance(entry, dict) else None
@@ -438,15 +501,13 @@ def main() -> int:
             print(serialized)
             if args.output:
                 seed = is_cache_seed(plan)
-                debug_matrix = json.dumps(DEBUG_MATRIX_SEED if seed else DEBUG_MATRIX_FULL, separators=(",", ":"))
-                arch_matrix = json.dumps(ARCH_MATRIX_SEED if seed else ARCH_MATRIX_FULL, separators=(",", ":"))
+                image_privacy_mat = json.dumps(image_privacy_matrix(plan), separators=(",", ":"))
                 with args.output.open("a", encoding="utf-8") as output:
                     for lane in LANES:
                         output.write(f"{lane}={str(plan[lane]).lower()}\n")
                     output.write(f"has-images={str(plan['has_images']).lower()}\n")
                     output.write(f"seed-only={str(seed).lower()}\n")
-                    output.write(f"debug-matrix={debug_matrix}\n")
-                    output.write(f"arch-matrix={arch_matrix}\n")
+                    output.write(f"image-privacy-matrix={image_privacy_mat}\n")
                     output.write(f"plan={serialized}\n")
         else:
             raw = os.environ.get("NEEDS_JSON", "")

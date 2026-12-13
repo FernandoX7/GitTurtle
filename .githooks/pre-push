@@ -3,24 +3,59 @@ set -euo pipefail
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 
-env -u RUSTUP_TOOLCHAIN cargo fmt --all -- --check
+tmp_base="${TMPDIR:-/tmp}"
+TMP_DIR="$(mktemp -d "${tmp_base%/}/gitturtle-pre-push.XXXXXX")"
+pids=()
+names=()
+logs=()
+
+cleanup() {
+  if [ "${#pids[@]}" -gt 0 ]; then
+    local pid
+    for pid in "${pids[@]}"; do
+      if [ -n "$pid" ]; then
+        kill "$pid" 2>/dev/null || true
+      fi
+    done
+  fi
+  if [ -n "${TMP_DIR:-}" ] && [ -d "$TMP_DIR" ]; then
+    rm -rf -- "$TMP_DIR"
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+run_check() {
+  local name="$1"
+  shift
+  local log_file="${TMP_DIR}/${#pids[@]}-${name}.log"
+  (
+    "$@"
+  ) </dev/null >"$log_file" 2>&1 &
+  pids+=("$!")
+  names+=("$name")
+  logs+=("$log_file")
+}
+
+run_check "cargo-fmt" env -u RUSTUP_TOOLCHAIN cargo fmt --all -- --check
 
 if command -v typos >/dev/null 2>&1; then
-  typos --format brief
+  run_check "typos" typos --format brief
 fi
 
-python3 scripts/check-agent-guidance.py
+run_check "agent-guidance" python3 -B scripts/check-agent-guidance.py
 
 if [ -f scripts/check-docs-sync.py ]; then
-  python3 scripts/check-docs-sync.py
+  run_check "docs-sync" python3 -B scripts/check-docs-sync.py
 fi
 
 if [ -f scripts/dev/check_invariants.py ]; then
-  python3 scripts/dev/check_invariants.py
+  run_check "invariants" python3 -B scripts/dev/check_invariants.py
 fi
 
 if [ -f scripts/dev/vendor_patch_audit.py ]; then
-  python3 scripts/dev/vendor_patch_audit.py
+  run_check "vendor-audit" python3 -B scripts/dev/vendor_patch_audit.py
 fi
 
 if command -v actionlint >/dev/null 2>&1 || command -v zizmor >/dev/null 2>&1; then
@@ -43,11 +78,41 @@ if command -v actionlint >/dev/null 2>&1 || command -v zizmor >/dev/null 2>&1; t
         esac
       done
       if [ "${#workflows[@]}" -gt 0 ]; then
-        actionlint -shellcheck='' -pyflakes='' "${workflows[@]}"
+        run_check "actionlint" actionlint -shellcheck='' -pyflakes='' "${workflows[@]}"
       fi
     fi
     if command -v zizmor >/dev/null 2>&1; then
-      zizmor --offline --min-severity medium .github/workflows .github/actions
+      run_check "zizmor" zizmor --offline --min-severity medium .github/workflows .github/actions
     fi
   fi
 fi
+
+failed=0
+passed=0
+count="${#pids[@]}"
+i=0
+while [ "$i" -lt "$count" ]; do
+  pid="${pids[$i]}"
+  name="${names[$i]}"
+  log_file="${logs[$i]}"
+  rc=0
+  wait "$pid" || rc=$?
+  pids[i]=""
+  if [ "$rc" -ne 0 ]; then
+    failed=$((failed + 1))
+    printf 'pre-push: FAIL %s (exit %s)\n' "$name" "$rc" >&2
+    if [ -s "$log_file" ]; then
+      cat "$log_file" >&2
+    fi
+  else
+    passed=$((passed + 1))
+  fi
+  i=$((i + 1))
+done
+pids=()
+
+if [ "$failed" -ne 0 ]; then
+  printf 'pre-push: %s/%s checks failed\n' "$failed" "$count" >&2
+  exit 1
+fi
+printf 'pre-push: ok (%s checks passed)\n' "$passed"

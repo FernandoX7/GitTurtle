@@ -35,20 +35,22 @@ trusted-ref policy. It never creates or moves a tag.
    bytes. It also checks the remote tag and current main revision. The declared
    Quality run must be a successful `push` or `workflow_dispatch` run from this
    repository at that source. Actual successful jobs must include formatting,
-   all three macOS test shards (`Rust tests · macos-15 · 1/3`,
-   `Rust tests · macos-15 · 2/3` and `Rust tests · macos-15 · 3/3`), both
-   Ubuntu test shards (`Rust tests · ubuntu-24.04 · 1/2` and
-   `Rust tests · ubuntu-24.04 · 2/2`), both platform Clippy jobs, the three release jobs
-   (`Rust release · macos-26`, `Rust release · ubuntu-24.04` and
+   both platform build/doctest jobs (`Rust build · macos-15` and
+   `Rust build · ubuntu-24.04`), all four macOS test shards
+   (`Rust tests · macos-15 · 1/4` through `Rust tests · macos-15 · 4/4`), all
+   four Ubuntu test shards (`Rust tests · ubuntu-24.04 · 1/4` through
+   `Rust tests · ubuntu-24.04 · 4/4`), both platform Clippy jobs, the three
+   release jobs (`Rust release · macos-26`, `Rust release · ubuntu-24.04` and
    `Rust release · ubuntu-24.04-arm`) and the Quality gate, whichever platforms
-   the release selects. Each name is required exactly once, so a run that lacks
-   a test shard, or in which one failed, was cancelled or was skipped, is
-   refused. So is every run from before the tests were split into
-   [two shards](ci.md#test-shards), whose test jobs carry the unsharded names.
-   The Arch Linux shards are not named here; the required Quality gate covers
-   them. Neither are the two `Package transfer` jobs, which download and verify
-   what the Linux release jobs uploaded: the gate requires them too, and with
-   them each Linux package's upload and verification as a pair
+   the release selects (17 required jobs total). Each name is required exactly
+   once, so a run that lacks a build job or test shard, or in which one failed,
+   was cancelled or was skipped, is refused. So is every run from before the
+   [build-once test-many shard split](ci.md#test-shards), whose test jobs carry
+   unsharded or older shard names.
+   The Arch Linux build and test shards are not named here; the required Quality
+   gate covers them. Neither are the two `Package transfer` jobs, which download
+   and verify what the Linux release jobs uploaded: the gate requires them too,
+   and with them each Linux package's upload and verification as a pair
    ([CI package downloads](ci-artifacts.md#find-and-verify-a-download)). A Quality run without the AArch64 Linux release job,
    which is every run from before Quality built that target, is refused.
    Skipped product validation is insufficient. A changed Quality attempt
@@ -100,10 +102,11 @@ trusted-ref policy. It never creates or moves a tag.
      never pre-append `final_archive`, preceded by a secret-free
      [`scripts/release/macos_deltas.py`](../scripts/release/macos_deltas.py) step
      generating and `BinaryDelta apply` round-trip verifying up to 3 `.delta`
-     patches with fail-closed fallback to full `.zip`), `gitturtle-linux-signing`
+     patches in parallel (up to 3 workers, deterministic output order, with
+     fail-closed fallback to full `.zip`), `gitturtle-linux-signing`
      (`GITTURTLE_LINUX_SIGNING_CONTEXT`, `LINUX_MINISIGN_PRIVATE_KEY`,
      `LINUX_MINISIGN_KEY_PASSWORD`, on `ubuntu-24.04`, using pinned
-     `minisign 2.0.0` `-S -H` prehashed `ED` signatures; `sign-linux-updates`
+     `minisign 2.0.1` `-S -H` prehashed `ED` signatures; `sign-linux-updates`
      validates each full Linux receipt including `.deb*`, but signs strictly
      the two `.tar.gz` archives and `linux.json` — never `.deb` packages), and
      `gitturtle-apt-signing` (`GITTURTLE_APT_SIGNING_CONTEXT`,
@@ -350,8 +353,13 @@ No already signed app file or stapled `.dmg` is edited to insert provenance.
 ### Publication retries and uncertain outcomes
 
 [`github.py`](../scripts/release/github.py) creates one draft, uploads each
-asset once, downloads and hashes the uploaded bytes, rechecks the complete asset
-set and tag, then publishes once. It leaves `make_latest` false; promoting a
+asset once, downloads and hashes the uploaded bytes immediately after upload,
+rechecks the complete draft asset listing (ID, name, size, `uploaded` state,
+`updated_at`, and GitHub digest metadata against the verified upload pass without
+a redundant second full-asset download) and tag, then publishes once. Every
+`fetch-depth: 0` checkout in `release.yml` uses `filter: blob:none` so full
+commit/tag history is present without fetching historical blobs. It leaves
+`make_latest` false; promoting a
 release to latest is a separate owner decision. The implementation follows the
 [GitHub releases API](https://docs.github.com/en/rest/releases/releases) and
 [release assets API](https://docs.github.com/en/rest/releases/assets). It does
@@ -564,8 +572,8 @@ post-`build-info.json` signing order, and prehashed `ED` signatures on
 `sign-linux`), with pure-stdlib RFC 8032 prime-order public-key verification in
 [`scripts/release/_ed25519.py`](../scripts/release/_ed25519.py) and committed
 public keys in [`scripts/release/updater-config.json`](../scripts/release/updater-config.json).
-When generating a new Linux minisign keypair with `minisign 2.0.0`, always pass
-`-E` (`minisign -G -E`) because `2.0.0` defaults to SLH-DSA otherwise.
+When generating a new Linux minisign keypair with `minisign 2.0.1`, always pass
+`-E` (`minisign -G -E`) because `2.0.x` defaults to SLH-DSA otherwise.
 
 The signing helper performs these sequential state transitions (two distinct
 `notarytool` submissions with zero blind retries so **both** the outer `.dmg`

@@ -1,7 +1,7 @@
 //! On-demand captured-byte PDF navigation. [`prepare_page`] prepares one
 //! page and its text off the UI thread: on macOS with CoreGraphics and PDFKit,
 //! whose references stay on the preparing thread, and on Linux (x86-64 and
-//! AArch64) in GitTurtle's confined helper process (`crate::pdf_helper`).
+//! AArch64) in GitTurtle's confined helper process (`gitturtle_helper::pdf_helper`).
 //! The first page is prepared on the repository worker and every later one
 //! on one serialized render lane; each side retains at most four pages /
 //! 16 MiB.
@@ -162,7 +162,7 @@ pub(crate) fn prepare_page(
         let render = worker::render_image(reply.image)?;
         check()?;
         let text = reply.text.map_err(|kind| {
-            helper::worded(crate::pdf_helper::Failure::Document {
+            helper::worded(gitturtle_helper::pdf_helper::Failure::Document {
                 kind,
                 page: reply.page,
             })
@@ -248,7 +248,7 @@ pub(crate) fn search_document(
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 mod helper {
-    use crate::pdf_helper::{Client, Failure};
+    use gitturtle_helper::pdf_helper::{Client, Failure};
     use gitturtle_preview::pdf_helper::ErrorKind;
     use std::sync::Arc;
 
@@ -2607,7 +2607,7 @@ pub(crate) mod tests {
     ))]
     pub(crate) mod linux {
         use super::*;
-        use crate::pdf_helper::{Client, DEADLINE, HelperCommand, Slots};
+        use gitturtle_helper::pdf_helper::{Client, DEADLINE, HelperCommand, Slots};
         use gitturtle_preview::pdf_helper::PROTOCOL_VERSION;
         use std::{
             path::Path,
@@ -3277,7 +3277,7 @@ pub(crate) mod tests {
         fn a_renderer_that_could_not_start_says_so(cx: &mut gpui_kit::TestAppContext) {
             let fakes = tempfile::tempdir().unwrap();
             let bytes = pdf("a helper without seccomp");
-            let script = format!("exit {}", crate::pdf_helper::exit::CONFINEMENT);
+            let script = format!("exit {}", gitturtle_helper::pdf_helper::exit::CONFINEMENT);
             name_helper(&bytes, &fakes.path().join("pid"), &script, LONG);
             let first =
                 rich_preview::Side::prepare(bytes.clone(), Path::new("document.pdf"), || Ok(()))
@@ -5323,14 +5323,14 @@ pub(crate) mod tests {
                 command.argv(),
                 [
                     "/proc/self/exe",
-                    crate::pdf_helper::HELPER_FLAG,
+                    gitturtle_helper::pdf_helper::HELPER_FLAG,
                     &version,
                     &parent
                 ]
                 .map(std::ffi::OsStr::new)
             );
             assert_eq!(deadline, Duration::from_secs(10));
-            assert!(std::ptr::eq(slots, &crate::pdf_helper::HELPERS));
+            assert!(std::ptr::eq(slots, &gitturtle_helper::pdf_helper::HELPERS));
             let stopped = "The PDF renderer stopped on this page.";
             let timed_out = "The PDF page took longer than 10 seconds and was stopped.";
             for (signal, sentence) in [
@@ -5341,7 +5341,8 @@ pub(crate) mod tests {
                 (libc::SIGALRM, timed_out),
             ] {
                 let status = std::process::ExitStatus::from_raw(signal);
-                let Err(failure) = crate::pdf_helper::classify_exit(status, &[], 0) else {
+                let Err(failure) = gitturtle_helper::pdf_helper::classify_exit(status, &[], 0)
+                else {
                     panic!("signal {signal} gave a page");
                 };
                 assert_eq!(

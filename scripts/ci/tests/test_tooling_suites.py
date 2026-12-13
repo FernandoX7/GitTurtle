@@ -477,8 +477,10 @@ class PlanTests(unittest.TestCase):
         self.assertEqual([job.command for job in jobs], [
             (sys.executable, "-B", "-m", "unittest", "discover", "-s", "scripts/dev", "-t", "scripts", "-p", "test_*.py"),
             (sys.executable, "-B", "-m", "unittest", "scripts/test_gate.py", "scripts/test_claude_rm_hook.py"),
-            (sys.executable, "-B", "-m", "unittest", "discover", "-s", "scripts/native_qa", "-t", "scripts", "-p", "test_*.py"),
-            (sys.executable, "-B", "-m", "unittest", "discover", "-s", "scripts/ci/tests", "-p", "test_*.py")])
+            (sys.executable, "-B", "scripts/ci/tooling_suites.py", "unittest-parallel",
+             "--start", "scripts/native_qa", "--top", "scripts", "--pattern", "test_*.py", "--workers", "3"),
+            (sys.executable, "-B", "scripts/ci/tooling_suites.py", "unittest-parallel",
+             "--start", "scripts/ci/tests", "--pattern", "test_*.py", "--workers", "3")])
         metrics = suites.collector()
         for job in jobs:
             self.assertTrue(metrics.NAME.fullmatch(job.name), job.name)
@@ -486,6 +488,225 @@ class PlanTests(unittest.TestCase):
             self.assertTrue(any((ROOT / folder).glob("test_*.py")), folder)
         for path in ("scripts/test_gate.py", "scripts/test_claude_rm_hook.py"):
             self.assertTrue((ROOT / path).is_file(), path)
+
+
+class UnittestParallelTests(unittest.TestCase):
+    """Parallel file-level unittest runner: concurrency, ordering, tracebacks, zero-test checks and `--top` imports."""
+
+    def make_tree(self, files):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        for rel, content in files.items():
+            path = base / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(textwrap.dedent(content).lstrip("\n"), encoding="utf-8")
+        return base
+
+    def run_parallel(self, *args, **kwargs):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            status = suites.unittest_parallel(*args, **kwargs)
+        return status, output.getvalue()
+
+    def test_files_execute_concurrently_and_print_in_deterministic_sorted_order(self):
+        # Two files coordinate through a rendezvous directory: neither can pass unless both run at once.
+        # `test_a_slow.py` finishes second after a short delay while `test_b_fast.py` finishes first,
+        # yet output must still appear in deterministic sorted order (`test_a_slow.py` before `test_b_fast.py`).
+        rendezvous = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        base = self.make_tree({
+            "test_a_slow.py": f"""
+                from pathlib import Path
+                import time
+                import unittest
+
+                SYNC = Path({str(rendezvous)!r})
+
+                class SlowFirst(unittest.TestCase):
+                    def test_rendezvous_a(self):
+                        (SYNC / "a.ready").write_text("a", encoding="utf-8")
+                        deadline = time.monotonic() + 10.0
+                        while not (SYNC / "b.ready").exists():
+                            self.assertLess(time.monotonic(), deadline, "did not run concurrently with test_b_fast")
+                            time.sleep(0.01)
+                        time.sleep(0.15)
+                        print("marker-from-a")
+
+                    def test_extra_a(self):
+                        pass
+            """,
+            "test_b_fast.py": f"""
+                from pathlib import Path
+                import time
+                import unittest
+
+                SYNC = Path({str(rendezvous)!r})
+
+                class FastSecond(unittest.TestCase):
+                    def test_rendezvous_b(self):
+                        (SYNC / "b.ready").write_text("b", encoding="utf-8")
+                        deadline = time.monotonic() + 10.0
+                        while not (SYNC / "a.ready").exists():
+                            self.assertLess(time.monotonic(), deadline, "did not run concurrently with test_a_slow")
+                            time.sleep(0.01)
+                        print("marker-from-b")
+            """,
+        })
+        status, text = self.run_parallel(base, pattern="test_*.py", workers=2)
+        self.assertEqual(status, 0, text)
+        pos_a = text.index("=== test_a_slow.py (OK, 2 tests,")
+        pos_b = text.index("=== test_b_fast.py (OK, 1 tests,")
+        self.assertLess(pos_a, pos_b)
+        self.assertLess(text.index("marker-from-a"), text.index("marker-from-b"))
+        lines = text.splitlines()
+        self.assertEqual(lines[-1], "OK")
+        self.assertRegex(lines[-3], r"^Ran 3 tests in \d+\.\d{3}s$")
+        self.assertIsNotNone(suites.RAN.fullmatch("[ci] " + lines[-3]))
+
+    def test_failing_file_preserves_full_traceback_waits_for_all_files_and_exits_nonzero(self):
+        mark = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "b-finished"
+        base = self.make_tree({
+            "test_a_fail.py": """
+                import unittest
+
+                def helper_boom():
+                    raise AssertionError("unique-failure-marker")
+
+                class FailCase(unittest.TestCase):
+                    def test_boom(self):
+                        helper_boom()
+            """,
+            "test_b_pass.py": f"""
+                from pathlib import Path
+                import time
+                import unittest
+
+                class PassCase(unittest.TestCase):
+                    def test_finishes_even_after_sibling_failure(self):
+                        time.sleep(0.15)
+                        Path({str(mark)!r}).write_text("completed", encoding="utf-8")
+            """,
+        })
+        status, text = self.run_parallel(base, pattern="test_*.py", workers=2)
+        self.assertEqual(status, 1, text)
+        self.assertEqual(mark.read_text(encoding="utf-8"), "completed")
+        self.assertIn("Traceback (most recent call last):", text)
+        self.assertIn("helper_boom", text)
+        self.assertIn("AssertionError: unique-failure-marker", text)
+        self.assertLess(text.index("=== test_a_fail.py (FAILED exit=1, 1 tests,"),
+                        text.index("=== test_b_pass.py (OK, 1 tests,"))
+        self.assertRegex(text, r"(?m)^Ran 2 tests in \d+\.\d{3}s$")
+        self.assertIn("FAILED (files=1)", text)
+        self.assertIn("unittest-parallel: FAILED: test_a_fail.py (exit 1)", text)
+
+    def test_zero_test_file_and_empty_directory_and_bad_args_fail_nonzero(self):
+        with_empty = self.make_tree({
+            "test_a_ok.py": """
+                import unittest
+
+                class Ok(unittest.TestCase):
+                    def test_one(self):
+                        pass
+            """,
+            "test_b_empty.py": "import unittest\n",
+        })
+        status, text = self.run_parallel(with_empty, pattern="test_*.py", workers=2)
+        self.assertEqual(status, 1, text)
+        self.assertIn("=== test_b_empty.py (EMPTY, 0 tests,", text)
+        self.assertIn("FAILED (empty=1)", text)
+        self.assertIn("unittest-parallel: FAILED: test_b_empty.py ran 0 tests", text)
+
+        no_matches = self.make_tree({"helper.py": "VALUE = 1\n"})
+        status, text = self.run_parallel(no_matches, pattern="test_*.py", workers=2)
+        self.assertEqual(status, 1, text)
+        self.assertIn("no test files matching 'test_*.py' found", text)
+
+        status, text = self.run_parallel(no_matches / "missing", pattern="test_*.py", workers=1)
+        self.assertEqual(status, 1, text)
+        self.assertIn("start directory does not exist", text)
+
+        with self.assertRaises(SystemExit) as bad_workers:
+            with contextlib.redirect_stderr(io.StringIO()):
+                suites.main(["unittest-parallel", "--start", str(with_empty), "--workers", "0"])
+        self.assertNotEqual(bad_workers.exception.code, 0)
+
+    def test_top_package_imports_nested_subpackages_and_tooling_suites_run_count(self):
+        base = self.make_tree({
+            "pkg/__init__.py": "",
+            "pkg/helper.py": "VALUE = 42\n",
+            "pkg/test_root.py": """
+                import unittest
+                from pkg import helper
+                from .helper import VALUE
+
+                class RootImportTest(unittest.TestCase):
+                    def test_imports_as_package_member(self):
+                        self.assertEqual(__name__, "pkg.test_root")
+                        self.assertEqual(__package__, "pkg")
+                        self.assertEqual((helper.VALUE, VALUE), (42, 42))
+            """,
+            "pkg/sub/__init__.py": "",
+            "pkg/sub/test_nested.py": """
+                import unittest
+                from pkg.helper import VALUE
+
+                class NestedImportTest(unittest.TestCase):
+                    def test_nested_one(self):
+                        self.assertEqual(__name__, "pkg.sub.test_nested")
+                        self.assertEqual(VALUE, 42)
+
+                    def test_nested_two(self):
+                        pass
+            """,
+            "pkg/nonpkg/test_ignored.py": "raise RuntimeError('must not be discovered without __init__.py')\n",
+        })
+        status, text = self.run_parallel(base / "pkg", top=base, pattern="test_*.py", workers=2)
+        self.assertEqual(status, 0, text)
+        self.assertLess(text.index("=== sub/test_nested.py (OK, 2 tests,"),
+                        text.index("=== test_root.py (OK, 1 tests,"))
+        self.assertRegex(text, r"(?m)^Ran 3 tests in \d+\.\d{3}s$")
+        self.assertEqual(text.splitlines()[-1], "OK")
+        # Under `tooling_suites.py run`, the aggregate summary line supplies the exact summed test count.
+        job = suites.Job("pkg-parallel", (sys.executable, "-B", str(DRIVER), "unittest-parallel",
+                                          "--start", str(base / "pkg"), "--top", str(base),
+                                          "--pattern", "test_*.py", "--workers", "2"))
+        run_status, lines, records, _ = drive([job], cwd=base)
+        self.assertEqual(run_status, 0, lines)
+        self.assertEqual(records["pkg-parallel"]["exit_code"], 0)
+        self.assertRegex("\n".join(lines), r"\ntooling-suites: pkg-parallel: exit 0, \d+\.\d s, 3 tests\n")
+
+    def test_sigterm_stops_running_workers_cleanly_and_exits_nonzero(self):
+        started = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "child.pid"
+        base = self.make_tree({
+            "test_wait.py": f"""
+                import os
+                from pathlib import Path
+                import time
+                import unittest
+
+                class Wait(unittest.TestCase):
+                    def test_hang(self):
+                        Path({str(started)!r}).write_text(str(os.getpid()), encoding="utf-8")
+                        time.sleep(60)
+            """,
+        })
+        proc = subprocess.Popen(
+            [sys.executable, "-B", str(DRIVER), "unittest-parallel", "--start", str(base), "--workers", "1"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        )
+        try:
+            deadline = time.monotonic() + 10.0
+            while not started.exists():
+                self.assertLess(time.monotonic(), deadline, "worker subprocess never started")
+                time.sleep(0.02)
+            proc.send_signal(signal.SIGTERM)
+            out, _ = proc.communicate(timeout=10)
+            self.assertEqual(proc.returncode, 1, out)
+            self.assertIn("interrupted by SIGTERM", out)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            with contextlib.suppress(OSError, ValueError):
+                os.kill(int(started.read_text(encoding="utf-8")), signal.SIGKILL)
 
 
 class WorkflowTests(unittest.TestCase):
@@ -525,6 +746,16 @@ class WorkflowTests(unittest.TestCase):
             self.assertNotIn(word, job, word)
         self.assertEqual(re.findall(r"^        if: (.*)$", job, re.M), ["always()", "always()"])
         self.assertEqual(job.count("scripts/ci/tooling_suites.py"), 2)
+
+    def test_ci_tests_job_uses_unittest_parallel(self):
+        job, steps = quality_job("ci-tests")
+        self.assertTrue(steps[0].startswith("uses: actions/checkout@"), steps[0])
+        self.assertEqual(
+            steps[1],
+            "name: Test CI helpers and required results\n"
+            "        run: python3 scripts/ci/tooling_suites.py unittest-parallel --start scripts/ci/tests --pattern 'test_*.py'",
+        )
+        self.assertNotIn("unittest discover", job)
 
 
 if __name__ == "__main__":

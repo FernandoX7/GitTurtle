@@ -34,8 +34,12 @@ SHA = "a" * 40
 TAG = "b" * 40
 LOCK = "c" * 64
 REQUIRED = ["Quality gate", "Rust formatting",
-            "Rust tests · macos-15 · 1/3", "Rust tests · macos-15 · 2/3", "Rust tests · macos-15 · 3/3",
-            "Rust tests · ubuntu-24.04 · 1/2", "Rust tests · ubuntu-24.04 · 2/2",
+            "Rust build · macos-15",
+            "Rust tests · macos-15 · 1/4", "Rust tests · macos-15 · 2/4",
+            "Rust tests · macos-15 · 3/4", "Rust tests · macos-15 · 4/4",
+            "Rust build · ubuntu-24.04",
+            "Rust tests · ubuntu-24.04 · 1/4", "Rust tests · ubuntu-24.04 · 2/4",
+            "Rust tests · ubuntu-24.04 · 3/4", "Rust tests · ubuntu-24.04 · 4/4",
             "Rust Clippy · macos-15", "Rust Clippy · ubuntu-24.04",
             "Rust release · macos-26", "Rust release · ubuntu-24.04", "Rust release · ubuntu-24.04-arm"]
 ARM_RELEASE_JOB = "Rust release · ubuntu-24.04-arm"
@@ -72,6 +76,7 @@ class FakeGitHub:
         self.assets = []
         self.contents = {}
         self.calls = []
+        self.downloads = []
         self.main = SHA
         self.tag = TAG
         self.peeled = SHA
@@ -125,6 +130,7 @@ class FakeGitHub:
         return copy.deepcopy(item)
 
     def download_digest(self, item):
+        self.downloads.append((item["id"], item["name"]))
         return hashlib.sha256(self.contents[item["id"]]).hexdigest()
 
 
@@ -1357,6 +1363,75 @@ class XcodeSelection(unittest.TestCase):
             selected = str(applications / "Xcode_26.6.app/Contents/Developer")
             self.assertEqual(output.read_text(), "DEVELOPER_DIR=" + selected + "\n")
 
+    def test_plist_prefilter_skips_old_xcode_and_runs_xcodebuild_only_on_selected_candidate(self):
+        import plistlib
+
+        with tempfile.TemporaryDirectory() as directory:
+            applications = Path(directory)
+            installs = [
+                ("Xcode_15.4.app", "15.4"),
+                ("Xcode_16.4.app", "16.4"),
+                ("Xcode_26.1.app", "26.1"),
+                ("Xcode_26.3.app", "26.3"),
+                ("Xcode_26.6.app", "26.6"),
+                ("Xcode_26.7_beta.app", "26.7"),
+            ]
+            for name, ver in installs:
+                app = applications / name
+                (app / "Contents/Developer").mkdir(parents=True)
+                (app / "Contents/version.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": ver}))
+            output = applications / "job-environment"
+            probed = []
+
+            def fake_run(_argv, *, env, **_kwargs):
+                probed.append(Path(env["DEVELOPER_DIR"]).parent.parent.name)
+                return (0, "Xcode 26.6\nBuild version 17F113\n")
+
+            with patch.object(release.packages, "run", side_effect=fake_run):
+                release.select_xcode(applications=applications, environ={"GITHUB_ENV": str(output)})
+            self.assertEqual(probed, ["Xcode_26.6.app"])
+            self.assertEqual(
+                output.read_text(),
+                f"DEVELOPER_DIR={applications / 'Xcode_26.6.app/Contents/Developer'}\n",
+            )
+
+    def test_plist_prefilter_falls_back_on_broken_top_candidate_and_malformed_plist(self):
+        import plistlib
+
+        with tempfile.TemporaryDirectory() as directory:
+            applications = Path(directory)
+            for name, raw in (
+                ("Xcode_16.4.app", plistlib.dumps({"CFBundleShortVersionString": "16.4"})),
+                ("Xcode_26.6.app", plistlib.dumps({"CFBundleShortVersionString": "26.6"})),
+                ("Xcode_26.3.app", plistlib.dumps({"CFBundleShortVersionString": "26.3"})),
+                ("Xcode_broken_plist.app", b"not a plist"),
+            ):
+                app = applications / name
+                (app / "Contents/Developer").mkdir(parents=True)
+                (app / "Contents/version.plist").write_bytes(raw)
+            output = applications / "job-environment"
+            probed = []
+            answers = {
+                "Xcode_26.6.app": (1, "broken install\n"),
+                "Xcode_26.3.app": (0, "Xcode 26.3\nBuild version 17C529\n"),
+                "Xcode_broken_plist.app": (0, "Xcode 16.2\nBuild version 16C5032a\n"),
+            }
+
+            def fake_run(_argv, *, env, **_kwargs):
+                app_name = Path(env["DEVELOPER_DIR"]).parent.parent.name
+                probed.append(app_name)
+                return answers[app_name]
+
+            with patch.object(release.packages, "run", side_effect=fake_run):
+                release.select_xcode(applications=applications, environ={"GITHUB_ENV": str(output)})
+            # Xcode_16.4.app was skipped via plistlib; Xcode_26.6 failed so 26.3 was verified;
+            # Xcode_broken_plist had an unparseable plist so it was safely probed via fallback.
+            self.assertEqual(probed, ["Xcode_26.6.app", "Xcode_26.3.app", "Xcode_broken_plist.app"])
+            self.assertEqual(
+                output.read_text(),
+                f"DEVELOPER_DIR={applications / 'Xcode_26.3.app/Contents/Developer'}\n",
+            )
+
     def test_missing_or_older_xcode_never_exports_the_path(self):
         with tempfile.TemporaryDirectory() as directory:
             applications = Path(directory)
@@ -1557,24 +1632,13 @@ class Trust(unittest.TestCase):
             if not name:
                 continue
             # Every matrix axis in the name, expanded from `include:`, `fromJSON(...)` in changes.py, or inline lists.
-            if "matrix: ${{ fromJSON(needs.changes.outputs.debug-matrix) }}" in block:
+            if "matrix: ${{ fromJSON(needs.changes.outputs.image-privacy-matrix) }}" in block:
                 import importlib.util as _iu
                 _spec = _iu.spec_from_file_location("ci_changes_check", ROOT / "scripts/ci/changes.py")
                 _mod = _iu.module_from_spec(_spec)
                 _spec.loader.exec_module(_mod)
                 names = []
-                for entry in _mod.DEBUG_MATRIX_FULL["include"]:
-                    rendered = name.group(1)
-                    for key, value in entry.items():
-                        rendered = rendered.replace(f"${{{{ matrix.{key} }}}}", str(value))
-                    names.append(rendered)
-            elif "matrix: ${{ fromJSON(needs.changes.outputs.arch-matrix) }}" in block:
-                import importlib.util as _iu
-                _spec = _iu.spec_from_file_location("ci_changes_check", ROOT / "scripts/ci/changes.py")
-                _mod = _iu.module_from_spec(_spec)
-                _spec.loader.exec_module(_mod)
-                names = []
-                for entry in _mod.ARCH_MATRIX_FULL["include"]:
+                for entry in _mod.image_privacy_matrix(_mod.full_plan("release-check"))["include"]:
                     rendered = name.group(1)
                     for key, value in entry.items():
                         rendered = rendered.replace(f"${{{{ matrix.{key} }}}}", str(value))
@@ -1607,23 +1671,28 @@ class Trust(unittest.TestCase):
             produced.update(names)
         required = set(github.quality_evidence(FakeGitHub(), SHA, 45)["required_jobs"])
         self.assertLessEqual(required, produced)
-        # All shards of each required platform (3 macOS + 2 Ubuntu), so no release counts partial suites.
+        # All build jobs and all shards of each required platform (4 macOS + 4 Ubuntu), so no release counts partial suites.
+        builds = sorted(name for name in produced if name.startswith("Rust build · ") and "archlinux" not in name)
+        self.assertEqual(builds, sorted(name for name in required if name.startswith("Rust build · ")))
+        self.assertEqual(len(builds), 2)
         tests = sorted(name for name in produced if name.startswith("Rust tests · ") and "archlinux" not in name)
         self.assertEqual(tests, sorted(name for name in required if name.startswith("Rust tests · ")))
-        self.assertEqual(len(tests), 5)
+        self.assertEqual(len(tests), 8)
         # The later job that downloads and verifies the Linux packages has names of its own, one a leg.
-        # The preflight's twelve names include all five test shards; Arch and package-transfer remain required via Quality gate.
+        # The preflight's seventeen names include both build jobs and all eight test shards; Arch and package-transfer remain required via Quality gate.
         transfer = sorted(name for name in produced if name.startswith("Package transfer"))
         self.assertEqual(transfer, ["Package transfer · ubuntu-24.04", "Package transfer · ubuntu-24.04-arm"])
         self.assertEqual(sorted(required), sorted(REQUIRED))
-        self.assertEqual(len(required), 12)
+        self.assertEqual(len(required), 17)
         self.assertFalse(required & set(transfer))
         self.assertIn("Quality gate", required)
 
     def test_every_test_shard_is_required_and_no_unsharded_job_stands_in_for_one(self):
         shards = [name for name in REQUIRED if name.startswith("Rust tests · ")]
-        self.assertEqual(shards, ["Rust tests · macos-15 · 1/3", "Rust tests · macos-15 · 2/3", "Rust tests · macos-15 · 3/3",
-                                  "Rust tests · ubuntu-24.04 · 1/2", "Rust tests · ubuntu-24.04 · 2/2"])
+        self.assertEqual(shards, ["Rust tests · macos-15 · 1/4", "Rust tests · macos-15 · 2/4",
+                                  "Rust tests · macos-15 · 3/4", "Rust tests · macos-15 · 4/4",
+                                  "Rust tests · ubuntu-24.04 · 1/4", "Rust tests · ubuntu-24.04 · 2/4",
+                                  "Rust tests · ubuntu-24.04 · 3/4", "Rust tests · ubuntu-24.04 · 4/4"])
         for shard in shards:
             for variant in ("missing", "duplicate", "unsharded", "skipped", "failure", "cancelled"):
                 with self.subTest(shard=shard, variant=variant):
@@ -1682,6 +1751,81 @@ class Publication(Fixture):
         self.assertEqual(sum(call[0] == "POST" for call in api.calls), 1)
         self.assertEqual(sum(call[0] == "PATCH" for call in api.calls), 1)
         self.assertTrue(all(op["state"] == "verified" for op in result["operations"]))
+        # Each uploaded asset is downloaded and SHA-256-verified exactly once
+        # immediately after upload (no redundant second full-asset download pass).
+        self.assertEqual(len(api.downloads), len(api.assets))
+        self.assertEqual(sorted(name for _, name in api.downloads), sorted(item["name"] for item in api.assets))
+
+    def test_publish_refuses_draft_asset_drift_before_publishing_without_redownload(self):
+        output = self.assembled()
+        for label, mutate in (
+            ("replaced-id", lambda assets: assets[0].update(id=999)),
+            ("missing-id", lambda assets: assets[0].pop("id")),
+            ("non-int-id", lambda assets: assets[0].update(id="1")),
+            ("changed-size", lambda assets: assets[0].update(size=assets[0]["size"] + 1)),
+            ("non-uploaded-state", lambda assets: assets[0].update(state="starter")),
+            ("mismatched-digest", lambda assets: assets[0].update(digest="sha256:" + "0" * 64)),
+            ("non-sha256-digest", lambda assets: assets[0].update(digest="sha512:" + "a" * 128)),
+            ("empty-digest", lambda assets: assets[0].update(digest="")),
+            ("non-string-digest", lambda assets: assets[0].update(digest=123)),
+            ("changed-updated-at", lambda assets: assets[0].update(updated_at="2026-12-12T12:00:00Z")),
+            ("changed-url", lambda assets: assets[0].update(browser_download_url="https://example.invalid/asset")),
+            ("missing-asset", lambda assets: assets.pop()),
+            ("extra-asset", lambda assets: assets.append({"name": "unexpected.bin", "id": 999, "size": 1, "state": "uploaded"})),
+        ):
+            with self.subTest(drift=label):
+                api = FakeGitHub()
+                orig_pages = api.pages
+
+                def drifted_pages(route, key=None, _orig=orig_pages, _mutate=mutate):
+                    items = _orig(route, key)
+                    if route.endswith("/assets"):
+                        _mutate(items)
+                    return items
+
+                api.pages = drifted_pages
+                with self.assertRaisesRegex(github.Error, "Final remote asset set"):
+                    self.publish(api, output, f"drift-{label}.json")
+                self.assertTrue(api.releases[0]["draft"])
+                self.assertEqual(sum(call[0] == "PATCH" for call in api.calls), 0)
+
+        # If upload returned a digest or updated_at, dropping it from the listing also fails closed.
+        for label, field in (("dropped-digest", "digest"), ("dropped-updated-at", "updated_at")):
+            with self.subTest(drift=label):
+                api = FakeGitHub()
+                orig_upload = api.upload
+                orig_pages = api.pages
+
+                def upload_with_meta(release_id, path, _orig=orig_upload):
+                    item = _orig(release_id, path)
+                    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                    item["digest"] = f"sha256:{digest}"
+                    item["updated_at"] = "2026-12-12T10:00:00Z"
+                    api.assets[-1].update(digest=item["digest"], updated_at=item["updated_at"])
+                    return item
+
+                def drop_field(route, key=None, _orig=orig_pages, _field=field):
+                    items = _orig(route, key)
+                    if route.endswith("/assets"):
+                        items[0].pop(_field, None)
+                    return items
+
+                api.upload = upload_with_meta
+                api.pages = drop_field
+                with self.assertRaisesRegex(github.Error, "Final remote asset set"):
+                    self.publish(api, output, f"drift-{label}.json")
+                self.assertTrue(api.releases[0]["draft"])
+                self.assertEqual(sum(call[0] == "PATCH" for call in api.calls), 0)
+
+    def test_release_workflow_checkouts_use_blobless_full_history(self):
+        text = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        checkouts = re.findall(r"uses: actions/checkout@[0-9a-f]{40}[^\n]*\n(?:        with:\n(?:          [^\n]+\n)+)", text)
+        self.assertEqual(len(checkouts), 10)
+        for idx, block in enumerate(checkouts, 1):
+            with self.subTest(checkout=idx):
+                self.assertIn("          fetch-depth: 0\n", block)
+                self.assertIn("          filter: blob:none\n", block)
+                self.assertIn("          persist-credentials: false\n", block)
 
     def test_linux_publication_uploads_both_archives_and_debs_with_checksums_and_manifests(self):
         output = self.assembled()
@@ -2421,6 +2565,28 @@ class UpdateFeedWorkflowTests(Fixture):
         self.assertTrue(context_assignments)
         for expr in context_assignments:
             self.assertRegex(expr.strip(), r"^\$\{\{\s*vars\.GITTURTLE_[A-Z_]*CONTEXT\s*\}\}$")
+
+    def test_release_workflow_decouples_linux_and_macos_builds_and_avoids_devnull_gitconfig(self):
+        text = (release.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        self.assertNotIn("GIT_CONFIG_GLOBAL: /dev/null", text)
+        build_linux = text.split("\n  build-linux:\n", 1)[1].split("\n  build-macos:\n", 1)[0]
+        build_macos = text.split("\n  build-macos:\n", 1)[1].split("\n  sign:\n", 1)[0]
+        sign_job = text.split("\n  sign:\n", 1)[1].split("\n  sign-sparkle:\n", 1)[0]
+        linux_sign = text.split("\n  sign-linux-updates:\n", 1)[1].split("\n  sign-apt:\n", 1)[0]
+        apt_sign = text.split("\n  sign-apt:\n", 1)[1].split("\n  assemble:\n", 1)[0]
+        assemble_job = text.split("\n  assemble:\n", 1)[1].split("\n  publish:\n", 1)[0]
+
+        for name, block in (("build-linux", build_linux), ("build-macos", build_macos)):
+            self.assertIn('GIT_CONFIG_GLOBAL=%s/gitturtle-ci-gitconfig', block, name)
+            self.assertNotIn("vendor-reuse", block, name)
+        self.assertIn("if: needs.context.outputs.linux == 'true'", build_linux)
+        self.assertIn("if: needs.context.outputs.macos == 'true'", build_macos)
+        self.assertIn("needs: [context, build-macos]", sign_job)
+        self.assertIn("needs: [context, build-linux]", linux_sign)
+        self.assertIn("needs: [context, build-linux]", apt_sign)
+        self.assertIn("needs: [context, build-linux, build-macos, sign, sign-sparkle, sign-linux-updates, sign-apt]", assemble_job)
+        self.assertIn("needs.build-linux.result == 'success' || (needs.build-linux.result == 'skipped' && needs.context.outputs.linux != 'true')", assemble_job)
+        self.assertIn("needs.build-macos.result == 'success' || (needs.build-macos.result == 'skipped' && needs.context.outputs.macos != 'true')", assemble_job)
 
 
 if __name__ == "__main__":

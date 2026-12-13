@@ -17,11 +17,11 @@ use std::{
 
 /// A rewrite settles when this passes without another write, as the Omarchy
 /// theme watch waits for a theme switch.
-const QUIET_PERIOD: Duration = Duration::from_millis(250);
+pub const QUIET_PERIOD: Duration = Duration::from_millis(250);
 
 /// Where fontconfig reads the user's `fontconfig/`: `$XDG_CONFIG_HOME`, or
 /// `~/.config` when that is unset or not absolute.
-pub(super) fn config_home() -> Option<PathBuf> {
+pub fn config_home() -> Option<PathBuf> {
     let absolute = |value: std::ffi::OsString| {
         let path = PathBuf::from(value);
         path.is_absolute().then_some(path)
@@ -39,7 +39,7 @@ pub(super) fn config_home() -> Option<PathBuf> {
 /// configuration under `config_home` settles after a change. Never returns:
 /// when no watch can start, or `refresh` closes, it waits to be dropped with
 /// the observer it serves, and focus return still refreshes.
-pub(super) async fn follow(
+pub async fn follow(
     config_home: PathBuf,
     mut refresh: mpsc::Sender<()>,
     executor: BackgroundExecutor,
@@ -67,14 +67,14 @@ pub(super) async fn follow(
     futures::future::pending::<()>().await
 }
 
-struct Watch {
+pub struct Watch {
     watcher: notify::RecommendedWatcher,
     directory: PathBuf,
-    watching: bool,
+    pub watching: bool,
 }
 
 impl Watch {
-    fn start(config_home: &Path, events: mpsc::UnboundedSender<()>) -> notify::Result<Self> {
+    pub fn start(config_home: &Path, events: mpsc::UnboundedSender<()>) -> notify::Result<Self> {
         use notify::Watcher as _;
         let directory = config_home.join("fontconfig");
         let followed = directory.clone();
@@ -100,7 +100,7 @@ impl Watch {
 
     /// Watches `fontconfig/` afresh when it exists, so a directory created or
     /// replaced since the last change is the one followed.
-    fn arm(&mut self) {
+    pub fn arm(&mut self) {
         use notify::Watcher as _;
         if self.watching {
             let _ = self.watcher.unwatch(&self.directory);
@@ -165,50 +165,5 @@ mod tests {
         ] {
             assert!(!changes(directory, &event(write, sibling)));
         }
-    }
-
-    /// A real watch on a configuration home without `fontconfig/`: creating
-    /// it with `fonts.conf`, as `omarchy font set` does, asks for a refresh,
-    /// and so does each later rewrite, once armed again, but a read does not.
-    #[test]
-    fn a_created_directory_is_followed_through_later_rewrites() {
-        crate::local_refresh::require_native_watch();
-        let home = tempfile::tempdir().unwrap();
-        let (events, mut changes) = mpsc::unbounded();
-        let mut watch = Watch::start(home.path(), events).unwrap();
-        assert!(!watch.watching);
-        let next = |changes: &mut mpsc::UnboundedReceiver<()>| {
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            loop {
-                if changes.try_recv().is_ok() {
-                    return true;
-                }
-                if std::time::Instant::now() >= deadline {
-                    return false;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        };
-        let settle = |changes: &mut mpsc::UnboundedReceiver<()>| {
-            std::thread::sleep(QUIET_PERIOD);
-            while changes.try_recv().is_ok() {}
-        };
-
-        let fonts = home.path().join("fontconfig/fonts.conf");
-        std::fs::create_dir(home.path().join("fontconfig")).unwrap();
-        std::fs::write(&fonts, "<fontconfig/>").unwrap();
-        assert!(next(&mut changes), "creating fontconfig/ is a change");
-        settle(&mut changes);
-        watch.arm();
-        assert!(watch.watching);
-
-        std::fs::write(&fonts, "<fontconfig></fontconfig>").unwrap();
-        assert!(next(&mut changes), "rewriting fonts.conf is a change");
-        settle(&mut changes);
-        watch.arm();
-
-        std::fs::read(&fonts).unwrap();
-        std::thread::sleep(QUIET_PERIOD);
-        assert!(changes.try_recv().is_err(), "a read is not");
     }
 }

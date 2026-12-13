@@ -164,15 +164,18 @@ def store_archive(directory, name, data):
         os.close(parent)
 
 
-def pinned_archive(url, name, expected_sha256, directory):
+def pinned_archive(url, name, expected_sha256, directory, *, offline=False):
     """The pinned archive's bytes and where they came from: `cache`, with no request, or one `fetch`.
 
     A fetched archive enters the cache directory only after its digest matched.
+    When `offline` is True, a cache miss fails closed without making a network request.
     """
     if directory is not None:
         data = cached_archive(directory, name, expected_sha256)
         if data is not None:
             return data, "cache"
+    if offline:
+        raise ToolError(f"cached archive {name} is missing and --offline refuses network fetch")
     data = download(url)
     check_digest(data, expected_sha256, f"fetched archive {name}")
     if directory is not None:
@@ -200,10 +203,14 @@ def install_nextest(args):
     name, sha256 = NEXTEST_ARCHIVES[platform]
     if args.archive_cache == "":
         raise ToolError("the archive cache directory is empty: the setup action exports it for the debug profile")
+    if args.offline and args.archive_cache is None:
+        raise ToolError("--offline requires --archive-cache")
     # The cache holds the archive alone. The executable is unpacked into
     # --directory, outside every cached path, from bytes whose digest matched.
-    data, source = pinned_archive(NEXTEST_RELEASE + name, name, sha256, args.archive_cache)
+    data, source = pinned_archive(NEXTEST_RELEASE + name, name, sha256, args.archive_cache, offline=args.offline)
     executable = verified_member(data, sha256, NEXTEST_MEMBER)
+    if args.copy_archive:
+        store_archive(args.copy_archive, name, data)
     directory = Path(args.directory)
     directory.mkdir(parents=True, exist_ok=True)
     staged = directory / f".{NEXTEST_MEMBER}.partial"
@@ -211,14 +218,16 @@ def install_nextest(args):
     staged.chmod(0o755)
     target = directory / NEXTEST_MEMBER
     os.replace(staged, target)
-    # Resolve through Cargo's subcommand lookup with the directory first on PATH,
-    # as later steps will, so a different cargo-nextest cannot shadow the pin.
+    # Build jobs resolve through Cargo's subcommand lookup (`cargo nextest --version`);
+    # archive-only test shards pass `--direct` so they never invoke `cargo` or `rustup`.
     env = {**os.environ, "PATH": f"{directory.resolve()}{os.pathsep}{os.environ.get('PATH', '')}"}
+    check_cmd = [str(target.resolve()), "nextest", "--version"] if args.direct else ["cargo", "nextest", "--version"]
     try:
-        version = subprocess.run(["cargo", "nextest", "--version"], env=env, capture_output=True,
+        version = subprocess.run(check_cmd, env=env, capture_output=True,
                                  text=True, timeout=60, check=False)
     except (OSError, subprocess.TimeoutExpired):
-        raise ToolError("cargo nextest --version could not run") from None
+        label = "cargo-nextest nextest --version" if args.direct else "cargo nextest --version"
+        raise ToolError(f"{label} could not run") from None
     first = version.stdout.splitlines()[0] if version.stdout else ""
     if version.returncode != 0 or not first.startswith(f"cargo-nextest {NEXTEST_VERSION} "):
         raise ToolError(f"cargo nextest resolves to {first or 'nothing'}, not {NEXTEST_VERSION}")
@@ -237,6 +246,9 @@ def main(argv=None):
     nextest.add_argument("--path-file", help="append the directory to this file (GITHUB_PATH)")
     nextest.add_argument("--archive-cache", help="directory the Rust dependency cache restores and saves; it keeps "
                                                  "the verified archive, so a restored one needs no request")
+    nextest.add_argument("--copy-archive", help="optional directory to receive a copy of the SHA-256-verified release archive")
+    nextest.add_argument("--offline", action="store_true", help="require the pinned archive from --archive-cache with zero network requests")
+    nextest.add_argument("--direct", action="store_true", help="verify cargo-nextest directly without invoking cargo or rustup")
     nextest.add_argument("--os", help="runner OS (default: RUNNER_OS)")
     nextest.add_argument("--arch", help="runner architecture (default: RUNNER_ARCH)")
     args = parser.parse_args(argv)

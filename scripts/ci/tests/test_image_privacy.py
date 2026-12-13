@@ -22,6 +22,7 @@ SPEC = importlib.util.spec_from_file_location("ci_image_privacy", SCRIPT)
 image_privacy = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(image_privacy)
 sys.path.insert(0, str(SCRIPT.parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from native_qa import privacy  # noqa: E402
 import test_changes  # noqa: E402  (the gate's complete needs, as its own tests build them)
@@ -222,15 +223,31 @@ class PlanTests(unittest.TestCase):
 
 
 class SliceTests(unittest.TestCase):
-    def test_the_slices_are_disjoint_in_order_and_together_the_list(self):
-        for count in (0, 1, 7, 8, 9, 735):
+    def test_expected_shards_for_scales_and_matches_changes(self):
+        self.assertEqual((image_privacy.SHARDS, image_privacy.IMAGES_PER_SHARD),
+                         (image_privacy.changes.MAX_IMAGE_SHARDS, image_privacy.changes.IMAGES_PER_SHARD))
+        expected = [(0, 1), (1, 1), (8, 1), (9, 2), (16, 2), (17, 3), (24, 3), (56, 7), (57, 8), (64, 8), (735, 8)]
+        for count, shards in expected:
             with self.subTest(images=count):
+                self.assertEqual(image_privacy.expected_shards_for(count), shards)
+                self.assertEqual(image_privacy.changes.image_privacy_shards(count), shards)
+        for invalid in (-1, True, False, "8", None):
+            with self.subTest(invalid=invalid), self.assertRaises(image_privacy.changes.PolicyError):
+                image_privacy.expected_shards_for(invalid)
+
+    def test_the_slices_are_disjoint_in_order_and_together_the_list(self):
+        cases = [(count, image_privacy.expected_shards_for(count)) for count in (0, 1, 7, 8, 9, 16, 17, 57, 735)]
+        cases += [(count, image_privacy.SHARDS) for count in (0, 1, 7, 8, 9, 735)]
+        # Symlink filtered out after matrix planned 2 shards for 9 paths -> 8 real images across 2 shards.
+        cases.append((8, 2))
+        for count, shards in cases:
+            with self.subTest(images=count, shards=shards):
                 images = names(count)
-                slices = [image_privacy.slice_of(images, shard, image_privacy.SHARDS) for shard in SHARDS]
-                # Every eighth image by index: image i is shard (i mod 8) + 1's, and nobody else's.
-                for shard, mine in zip(SHARDS, slices):
+                slices = [image_privacy.slice_of(images, shard, shards, expected_shards=shards)
+                          for shard in range(1, shards + 1)]
+                for shard, mine in zip(range(1, shards + 1), slices):
                     self.assertEqual(mine, [image for index, image in enumerate(images)
-                                            if index % image_privacy.SHARDS == shard - 1])
+                                            if index % shards == shard - 1])
                     self.assertEqual(mine, sorted(mine))
                 together = [image for mine in slices for image in mine]
                 self.assertEqual(len(together), len(set(together)))
@@ -238,43 +255,64 @@ class SliceTests(unittest.TestCase):
                 self.assertLessEqual(len(slices[0]) - len(slices[-1]), 1)
 
     def test_a_shard_or_a_count_the_workflow_does_not_have_is_refused(self):
-        images = names(20)
-        for shard, shards in [(0, 8), (9, 8), (-1, 8), (True, 8), ("3", 8), (3.0, 8), (None, 8),
-                              (1, 4), (4, 4), (1, 7), (1, 9), (1, 16), (1, 0), (1, "8"), (1, None)]:
-            with self.subTest(shard=shard, shards=shards), self.assertRaises(image_privacy.changes.PolicyError):
-                image_privacy.slice_of(images, shard, shards)
+        images = names(20)  # requires at least 3 shards
+        for shard, shards, expected in [
+            (0, 8, 8), (9, 8, 8), (-1, 8, 8), (True, 8, 8), ("3", 8, 8), (3.0, 8, 8), (None, 8, 8),
+            (2, 1, 1), (3, 2, 2),
+            (1, 0, None), (1, -1, None), (1, 9, None), (1, 16, None), (1, True, None), (1, "8", None), (1, None, None),
+            (1, 1, 1), (1, 2, 2), (2, 2, 2),  # fewer than expected_shards_for(20) == 3
+            (1, 3, 4), (1, 8, 4), (1, 4, 8), (1, 3, True), (1, 3, "3"),  # expected_shards mismatch/type
+        ]:
+            with self.subTest(shard=shard, shards=shards, expected=expected), \
+                    self.assertRaises(image_privacy.changes.PolicyError):
+                image_privacy.slice_of(images, shard, shards, expected_shards=expected)
+        # Boundary under-sharding checks: 9 images needs >=2, 57 images needs 8.
+        with self.assertRaises(image_privacy.changes.PolicyError):
+            image_privacy.slice_of(names(9), 1, 1, expected_shards=1)
+        with self.assertRaises(image_privacy.changes.PolicyError):
+            image_privacy.slice_of(names(57), 1, 7, expected_shards=7)
 
     def test_a_list_that_is_not_the_sorted_plan_is_refused(self):
         # Shards agree on a partition only because each sorts the same set the same way.
         for images in ([b"b.png", b"a.png"], [b"a.png", b"a.png"], names(9)[::-1]):
             with self.subTest(images=images[:2]), self.assertRaises(image_privacy.changes.PolicyError):
-                image_privacy.slice_of(images, 1, image_privacy.SHARDS)
+                image_privacy.slice_of(images, 1, image_privacy.SHARDS, expected_shards=image_privacy.SHARDS)
 
-    def slice_cli(self, images: list[bytes], shard, shards=image_privacy.SHARDS):
+    def slice_cli(self, images: list[bytes], shard, shards=image_privacy.SHARDS, expected_shards=None):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         listing, sliced, output, summary = (Path(temporary.name) / name
                                             for name in ("images", "work/slice", "output", "summary"))
         listing.write_bytes(nul_list(images))
-        status, printed = run_main("slice", "--list", listing, "--slice", sliced, "--shard", shard, "--shards", shards,
-                                   "--output", output, "--summary", summary)
+        args = ["slice", "--list", listing, "--slice", sliced, "--shard", shard, "--shards", shards,
+                "--output", output, "--summary", summary]
+        if expected_shards is not None:
+            args += ["--expected-shards", expected_shards]
+        status, printed = run_main(*args)
         return status, printed, sliced, output, summary
 
     def test_slice_cli_writes_the_shards_images_and_fixed_outputs_only(self):
         images = names(19)
-        status, printed, sliced, output, summary = self.slice_cli(images, 3)
+        status, printed, sliced, output, summary = self.slice_cli(images, 3, shards=3, expected_shards=3)
         self.assertEqual(status, 0, printed)
-        self.assertEqual(sliced.read_bytes(), nul_list([images[2], images[10], images[18]]))
+        self.assertEqual(sliced.read_bytes(), nul_list(images[2::3]))
         self.assertEqual(output.read_text(), "slice=scan\n")
-        self.assertEqual(json.loads(printed), {"shard": 3, "shards": 8, "images": 19, "slice": 3})
-        self.assertEqual(summary.read_text(), "**Image privacy:** shard 3 of 8 scans 3 of 19 added or changed image(s).\n")
+        self.assertEqual(json.loads(printed), {"shard": 3, "shards": 3, "images": 19, "slice": 6})
+        self.assertEqual(summary.read_text(), "**Image privacy:** shard 3 of 3 scans 6 of 19 added or changed image(s).\n")
         self.assertNotIn("docs/", printed + summary.read_text())
+
+        # Single-shard fast path for <= 8 images.
+        small = names(5)
+        status, printed, sliced, output, summary = self.slice_cli(small, 1, shards=1, expected_shards=1)
+        self.assertEqual(status, 0, printed)
+        self.assertEqual(sliced.read_bytes(), nul_list(small))
+        self.assertEqual(json.loads(printed), {"shard": 1, "shards": 1, "images": 5, "slice": 5})
 
     def test_an_empty_slice_of_a_list_is_scanned_without_the_scanner_or_the_secret(self):
         started = AssertionError("the slice step started a process")
         with mock.patch.object(subprocess, "run", side_effect=started), \
                 mock.patch.object(subprocess, "Popen", side_effect=started):
-            status, printed, sliced, output, summary = self.slice_cli(names(3), 4)  # run_main withholds the secret
+            status, printed, sliced, output, summary = self.slice_cli(names(3), 4, shards=8, expected_shards=8)
         self.assertEqual(status, 0, printed)
         self.assertEqual(sliced.read_bytes(), b"")
         # The workflow runs the install and scan steps only for slice=scan, so nothing maps the secret here.
@@ -282,10 +320,13 @@ class SliceTests(unittest.TestCase):
         self.assertIn("shard 4 of 8 has none of the 3 added or changed image(s) to scan", summary.read_text())
 
     def test_slice_cli_refuses_an_empty_list_and_shards_the_workflow_does_not_have(self):
-        for images, shard, shards in [([], 1, 8), (names(3), 9, 8), (names(3), 0, 8), (names(3), 1, 4),
-                                      ([b"b.png", b"a.png"], 1, 8)]:
-            with self.subTest(images=len(images), shard=shard, shards=shards):
-                status, printed, sliced, output, summary = self.slice_cli(images, shard, shards)
+        for images, shard, shards, expected in [
+            ([], 1, 8, 8), (names(3), 9, 8, 8), (names(3), 0, 8, 8), (names(3), 1, 0, 0),
+            (names(3), 1, 9, 9), (names(3), 1, 2, 1), (names(9), 1, 1, 1), (names(20), 1, 2, 2),
+            ([b"b.png", b"a.png"], 1, 8, 8),
+        ]:
+            with self.subTest(images=len(images), shard=shard, shards=shards, expected=expected):
+                status, printed, sliced, output, summary = self.slice_cli(images, shard, shards, expected)
                 self.assertEqual(status, 2)
                 self.assertTrue(printed.startswith("::error title=Image privacy::"), printed)
                 self.assertFalse(sliced.exists() or output.exists() or summary.exists())
@@ -293,7 +334,8 @@ class SliceTests(unittest.TestCase):
     def test_slice_cli_refuses_a_missing_list(self):
         with tempfile.TemporaryDirectory() as scratch:
             status, printed = run_main("slice", "--list", Path(scratch) / "absent", "--slice", Path(scratch) / "slice",
-                                       "--shard", 1, "--shards", 8, "--output", Path(scratch) / "output")
+                                       "--shard", 1, "--shards", 8, "--expected-shards", 8,
+                                       "--output", Path(scratch) / "output")
             self.assertEqual((status, (Path(scratch) / "output").exists()), (2, False), printed)
 
 
@@ -310,12 +352,12 @@ class ShardedRunTests(unittest.TestCase):
         replaced.start()
         self.addCleanup(replaced.stop)
 
-    def shard(self, number: int, listing: Path) -> tuple[int, str, list[str]]:
+    def shard(self, number: int, listing: Path, shards: int) -> tuple[int, str, list[str]]:
         """(the job's exit status, its `status` output, the verdict lines it printed)."""
         work = listing.parent / f"shard-{number}"
         sliced, slice_output, scan_output = work / "slice", work / "slice-output", work / "scan-output"
         status, printed = run_main("slice", "--list", listing, "--slice", sliced, "--shard", number,
-                                   "--shards", len(SHARDS), "--output", slice_output)
+                                   "--shards", shards, "--expected-shards", shards, "--output", slice_output)
         self.assertEqual(status, 0, printed)
         sliced_outputs, printed = step_outputs(slice_output), ""
         if sliced_outputs.get("slice") == "scan":  # the workflow's condition on its install and scan steps
@@ -325,17 +367,18 @@ class ShardedRunTests(unittest.TestCase):
         job_status = step_outputs(scan_output).get("status") or sliced_outputs.get("status") or "scan"
         return status, job_status, [line for line in printed.splitlines() if line.endswith((": clean", ": MATCH"))]
 
-    def run_shards(self, images: list[bytes]):
+    def run_shards(self, images: list[bytes], shards: int | None = None):
+        count = image_privacy.expected_shards_for(len(images)) if shards is None else shards
         listing = Path(tempfile.mkdtemp(dir=self.root)) / "images"  # one run's runners share nothing but the plan
         listing.write_bytes(nul_list(images))
-        return [self.shard(number, listing) for number in SHARDS]
+        return [self.shard(number, listing, count) for number in range(1, count + 1)]
 
     def test_a_match_in_one_slice_fails_that_shard_and_it_never_writes_scanned(self):
         images = names(20)
-        images[10] = b"docs/evidence/frame-0010-leaky.png"  # index 10 is shard 3's
+        images[10] = b"docs/evidence/frame-0010-leaky.png"  # index 10 is shard 2 of 3 (10 % 3 == 1 -> shard 2)
         shards = self.run_shards(images)
-        self.assertEqual([status for status, _, _ in shards], [0, 0, 1, 0, 0, 0, 0, 0])
-        self.assertEqual([job_status for _, job_status, _ in shards], ["scanned"] * 2 + ["scan"] + ["scanned"] * 5)
+        self.assertEqual([status for status, _, _ in shards], [0, 1, 0])
+        self.assertEqual([job_status for _, job_status, _ in shards], ["scanned", "scan", "scanned"])
         # A shard that did not finish clean reports no status the gate accepts, whatever its result: needs
         # that pass with a clean shard's status are refused, for that status, with the failed shard's.
         gate = image_privacy.changes.gate
@@ -343,7 +386,7 @@ class ShardedRunTests(unittest.TestCase):
         self.assertEqual(gate({**needs, **test_changes.privacy(shards[0][1])})[-1],
                          "image-privacy: added or changed images template-scanned; no match")
         with self.assertRaises(image_privacy.changes.PolicyError) as refused:
-            gate({**needs, **test_changes.privacy(shards[2][1])})
+            gate({**needs, **test_changes.privacy(shards[1][1])})
         self.assertEqual(str(refused.exception),
                          "image-privacy: required result was not successful ('success', 'scan')")
         verdicts = sorted(line for _, _, lines in shards for line in lines)
@@ -351,14 +394,15 @@ class ShardedRunTests(unittest.TestCase):
                                           for image in images))
 
     def test_every_image_is_scanned_once_and_every_clean_shard_reports_the_same_status(self):
-        for count in (1, 3, 8, 9, 43):
-            with self.subTest(images=count):
+        for count, explicit in ((1, None), (3, None), (8, None), (9, None), (43, None), (60, None), (3, 8)):
+            with self.subTest(images=count, shards=explicit):
                 images = names(count)
-                shards = self.run_shards(images)
+                shard_count = image_privacy.expected_shards_for(count) if explicit is None else explicit
+                shards = self.run_shards(images, shards=shard_count)
                 # The gate reads the last shard to set the output, so all of them must say the same true thing.
                 self.assertEqual({(status, job_status) for status, job_status, _ in shards}, {(0, "scanned")})
                 self.assertEqual([len(lines) for _, _, lines in shards],
-                                 [len(images[shard - 1::len(SHARDS)]) for shard in SHARDS])
+                                 [len(images[shard - 1::shard_count]) for shard in range(1, shard_count + 1)])
                 self.assertEqual(sorted(line for _, _, lines in shards for line in lines),
                                  [f"{os.fsdecode(image)}: clean" for image in images])
 
@@ -514,14 +558,16 @@ class WorkflowTests(unittest.TestCase):
 
     def test_the_job_is_a_matrix_of_the_scripts_shards_under_the_id_the_gate_needs(self):
         self.assertEqual(image_privacy.changes.PRIVACY_JOB, "image-privacy")
+        self.assertIn("      image-privacy-matrix: ${{ steps.classify.outputs.image-privacy-matrix }}\n",
+                      self.jobs["changes"])
         needs = re.search(r"^    needs: \[(.*)\]$", self.jobs["quality"], re.M).group(1).split(", ")
         self.assertIn("image-privacy", needs)
         self.assertIn("    needs: changes\n", self.header)
         self.assertIn("    if: needs.changes.outputs.has-images == 'true'\n", self.header)
-        self.assertIn("    name: Image privacy · ${{ matrix.shard }}/8\n", self.header)
+        self.assertIn("    name: Image privacy · ${{ matrix.shard }}/${{ matrix.shards }}\n", self.header)
         self.assertIn("    timeout-minutes: 90\n", self.header)
-        self.assertIn("    strategy:\n      fail-fast: false\n      matrix:\n"
-                      f"        shard: {list(SHARDS)}\n", self.header)
+        self.assertIn("    strategy:\n      fail-fast: false\n"
+                      "      matrix: ${{ fromJSON(needs.changes.outputs.image-privacy-matrix) }}\n", self.header)
         self.assertEqual(len(SHARDS), 8)
         self.assertIn("    outputs:\n      status: ${{ steps.scan.outputs.status || steps.slice.outputs.status "
                       "|| steps.plan.outputs.status }}\n", self.header)
@@ -537,11 +583,13 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("        if:", plan)
         self.assertIn(' plan --list "$RUNNER_TEMP/image-privacy/images" --output "$GITHUB_OUTPUT" ', plan)
         self.assertIn("        if: steps.plan.outputs.status == 'scan'\n", sliced)
-        # The matrix's real job count, not a second literal: the script refuses any count but its own.
-        self.assertIn("        env:\n          SHARD: ${{ matrix.shard }}\n          SHARDS: ${{ strategy.job-total }}\n",
-                      sliced)
+        # Both the matrix's real job count and its declared shard count are checked fail-closed.
+        self.assertIn("        env:\n          SHARD: ${{ matrix.shard }}\n"
+                      "          SHARDS: ${{ strategy.job-total }}\n"
+                      "          EXPECTED_SHARDS: ${{ matrix.shards }}\n", sliced)
         self.assertIn(' slice --list "$RUNNER_TEMP/image-privacy/images" --slice "$RUNNER_TEMP/image-privacy/slice" '
-                      '--shard "$SHARD" --shards "$SHARDS" --output "$GITHUB_OUTPUT" ', sliced)
+                      '--shard "$SHARD" --shards "$SHARDS" --expected-shards "$EXPECTED_SHARDS" '
+                      '--output "$GITHUB_OUTPUT" ', sliced)
         for step in (install, scan):
             self.assertIn("        if: steps.slice.outputs.slice == 'scan'\n", step)
         self.assertIn(' scan --list "$RUNNER_TEMP/image-privacy/slice" ', scan)
@@ -561,6 +609,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(re.findall(r"uses: (\S+)", self.jobs["image-privacy"]),
                          ["actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"])
         self.assertIn("          persist-credentials: false\n", self.steps[0])
+        self.assertIn("          fetch-depth: 0\n", self.steps[0])
+        self.assertIn("          filter: blob:none\n", self.steps[0])
 
 
 @unittest.skipUnless(HAVE_PIL, "Pillow is not installed")

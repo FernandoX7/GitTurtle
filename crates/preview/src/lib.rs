@@ -5,11 +5,7 @@
 //! sandbox or a wall-clock deadline. No repository path is opened by this crate.
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
-use std::{
-    io::Cursor,
-    path::Path,
-    sync::{Arc, OnceLock},
-};
+use std::{io::Cursor, path::Path, sync::OnceLock};
 
 use anyhow::{Context, Result, bail, ensure};
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
@@ -710,24 +706,22 @@ fn decode_svg(bytes: &[u8], max_edge: u32) -> Result<ImagePreview> {
         }
     }
     svg_limits::check_expansion(&document)?;
-    let mut options = usvg::Options {
+    let options = usvg::Options::default();
+    static SYSTEM_FONTS: OnceLock<usvg::FontdbResolver> = OnceLock::new();
+    let mut resolvers = usvg::Resolvers {
         // Explicit resolvers: resources_dir=None alone still permits absolute
         // paths in the default usvg resolver. No resource bytes may enter here.
-        image_href_resolver: usvg::ImageHrefResolver {
-            resolve_data: Box::new(|_, _, _| None),
-            resolve_string: Box::new(|_, _| None),
+        image_href: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _, _| None),
+            resolve_string: Box::new(|_, _, _| None),
         },
         ..Default::default()
     };
     if has_text {
-        static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
-        options.fontdb = Arc::clone(FONTS.get_or_init(|| {
-            let mut fonts = usvg::fontdb::Database::new();
-            fonts.load_system_fonts();
-            Arc::new(fonts)
-        }));
+        resolvers.font = SYSTEM_FONTS.get_or_init(usvg::FontdbResolver::system);
     }
-    let tree = usvg::Tree::from_xmltree(&document, &options).context("Cannot render SVG")?;
+    let tree =
+        usvg::Tree::from_xmltree(&document, &options, &resolvers).context("Cannot render SVG")?;
     let size = tree.size();
     let original_width = size.width().ceil() as u32;
     let original_height = size.height().ceil() as u32;
@@ -1272,17 +1266,48 @@ mod tests {
         std::fs::write(&path, &secret).unwrap();
         for href in [
             path.to_string_lossy().into_owned(),
+            format!("file://{}", path.display()),
             "https://example.com/image.png".into(),
             "../secret.png".into(),
             "data:image/png;base64,iVBORw0KGgo=".into(),
         ] {
-            let svg = format!(
-                "<svg xmlns='http://www.w3.org/2000/svg' width='2' height='2'><image href='{href}' width='2' height='2'/></svg>"
-            );
-            let error = decode_image(svg.as_bytes(), "test.svg", 100).unwrap_err();
-            assert!(error.to_string().contains("resources are disabled"));
+            for tag in ["image", "feImage"] {
+                let svg = format!(
+                    "<svg xmlns='http://www.w3.org/2000/svg' width='2' height='2'><{tag} href='{href}' width='2' height='2'/></svg>"
+                );
+                let error = decode_image(svg.as_bytes(), "test.svg", 100).unwrap_err();
+                assert!(
+                    error.to_string().contains("resources are disabled"),
+                    "{tag} {href}: {error}"
+                );
+            }
         }
+        let external_link = b"<svg xmlns='http://www.w3.org/2000/svg' width='2' height='2'><a href='file:///etc/passwd'><text>x</text></a></svg>";
+        let link_error = decode_image(external_link, "test.svg", 100).unwrap_err();
+        assert!(
+            link_error
+                .to_string()
+                .contains("External SVG resources are disabled"),
+            "{link_error}"
+        );
         assert_eq!(std::fs::read(path).unwrap(), secret);
+    }
+
+    #[test]
+    fn svg_renders_text_with_system_font_resolver() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">
+            <text x="2" y="15" font-size="14" fill="black">Hi</text>
+        </svg>"##;
+        let first = decode_image(svg, "text.svg", 100).unwrap();
+        let second = decode_image(svg, "text.svg", 100).unwrap();
+        assert_eq!((first.width, first.height), (40, 20));
+        assert_eq!(first.format, "SVG");
+        assert_eq!(first.rgba, second.rgba);
+        #[cfg(target_os = "macos")]
+        assert!(
+            first.rgba.as_chunks::<4>().0.iter().any(|px| px[3] > 0),
+            "system font resolver should rasterize SVG text glyphs on macOS"
+        );
     }
 
     #[test]

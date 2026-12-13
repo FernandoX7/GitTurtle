@@ -591,7 +591,7 @@ pub fn capture_assets(
         let mut pixel_budget = PIXEL_BUDGET;
         // Once one of this document's AVIF or JPEG 2000 images times out or
         // stops its helper, the rest are not sent to one (requirement 17).
-        let mut images = crate::image_helper::DocumentImages::default();
+        let mut images = gitturtle_helper::image_helper::DocumentImages::default();
         match results {
             Ok(results) => {
                 for (index, result) in indices.into_iter().zip(results) {
@@ -2169,6 +2169,10 @@ mod tests {
             ])
             .args(args)
             .current_dir(path)
+            .env(
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+            )
             .output()
             .unwrap();
         assert!(
@@ -2459,9 +2463,12 @@ mod tests {
                 "PATH=/usr/bin:/bin; printf %s $$ > '{}'; exec sleep 30",
                 pids.path().join(name).display()
             );
-            crate::image_helper::named::name(
+            gitturtle_helper::image_helper::named::name(
                 &bytes,
-                crate::pdf_helper::HelperCommand::new("/bin/sh", ["-c", script.as_str()]),
+                gitturtle_helper::pdf_helper::HelperCommand::new(
+                    "/bin/sh",
+                    ["-c", script.as_str()],
+                ),
                 std::time::Duration::from_millis(200),
             );
         }
@@ -2493,7 +2500,7 @@ mod tests {
         )
         .unwrap();
         let images: Vec<_> = comparison.new.image_identities().collect();
-        let stopped = crate::image_helper::AFTER_EARLIER_IMAGES;
+        let stopped = gitturtle_helper::image_helper::AFTER_EARLIER_IMAGES;
         assert_eq!(
             images
                 .iter()
@@ -2545,9 +2552,9 @@ mod tests {
             "PATH=/usr/bin:/bin; printf %s $$ > '{}'; {BLOCKS}",
             started.display()
         );
-        crate::image_helper::named::name(
+        gitturtle_helper::image_helper::named::name(
             &bytes,
-            crate::pdf_helper::HelperCommand::new("/bin/sh", ["-c", script.as_str()]),
+            gitturtle_helper::pdf_helper::HelperCommand::new("/bin/sh", ["-c", script.as_str()]),
             PROMPTLY * 10,
         );
         git(path, &["add", "."]);

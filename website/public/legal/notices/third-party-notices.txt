@@ -65,7 +65,7 @@ decode both formats with ImageIO.
   package that ever bundles `libdav1d` must ship its notice too.
 - `hayro-jpeg2000` 0.5.0 (`Apache-2.0 OR MIT`) decodes JPEG 2000; it already
   reached Linux builds through hayro and now adds its `image` integration.
-- `moxcms` 0.8.1 (`BSD-3-Clause OR Apache-2.0`, with its own license files)
+- `moxcms` 0.8.2 (`BSD-3-Clause OR Apache-2.0`, with its own license files)
   converts an AVIF's or JPEG 2000's embedded RGB ICC profile to sRGB. It
   already reached every build through `image`, with the same features; on these
   Linux targets the confined image helper calls it directly.

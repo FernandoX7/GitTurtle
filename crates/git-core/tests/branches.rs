@@ -35,6 +35,7 @@ impl Fixture {
             .arg(&self.root)
             .args(arguments)
             .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_CONFIG_PARAMETERS", "'core.fsync=none'")
             .output()
             .unwrap();
         assert!(

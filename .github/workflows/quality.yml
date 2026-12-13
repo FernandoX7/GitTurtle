@@ -36,8 +36,7 @@ jobs:
       website: ${{ steps.classify.outputs.website }}
       has-images: ${{ steps.classify.outputs.has-images }}
       seed-only: ${{ steps.classify.outputs.seed-only }}
-      debug-matrix: ${{ steps.classify.outputs.debug-matrix }}
-      arch-matrix: ${{ steps.classify.outputs.arch-matrix }}
+      image-privacy-matrix: ${{ steps.classify.outputs.image-privacy-matrix }}
       plan: ${{ steps.classify.outputs.plan }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -80,16 +79,16 @@ jobs:
           tar -xzf "$actionlint_dir/actionlint.tar.gz" -C "$actionlint_dir" actionlint
           "$actionlint_dir/actionlint" -version
           "$actionlint_dir/actionlint" -shellcheck='' -pyflakes=''
-      - name: Audit Actions workflows with zizmor 1.32.0
+      - name: Audit Actions workflows with zizmor 1.33.1
         run: |
-          zizmor_dir="$RUNNER_TEMP/zizmor-1.32.0"
+          zizmor_dir="$RUNNER_TEMP/zizmor-1.33.1"
           mkdir -p "$zizmor_dir"
           curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' \
             --connect-timeout 15 --max-time 60 \
             --write-out '%{onerror}%{stderr}::error::zizmor download failed at %{urle.host}: %{errormsg} (curl exit %{exitcode})\n' \
-            https://github.com/zizmorcore/zizmor/releases/download/v1.32.0/zizmor-x86_64-unknown-linux-gnu.tar.gz \
+            https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/zizmor-x86_64-unknown-linux-gnu.tar.gz \
             --output "$zizmor_dir/zizmor.tar.gz"
-          printf '%s  %s\n' 'bb110cc765eca9cd7efb2e284a956be5974c60027b0970f16397d86208a9957b' \
+          printf '%s  %s\n' '3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43' \
             "$zizmor_dir/zizmor.tar.gz" | sha256sum --check --status || {
             echo "::error::zizmor archive's SHA-256 is not the pinned one"
             exit 1
@@ -102,6 +101,7 @@ jobs:
         run: python3 scripts/ci/changes.py classify --output "$GITHUB_OUTPUT"
   ci-tests:
     needs: changes
+    if: needs.changes.outputs.seed-only != 'true'
     name: CI unit tests · ubuntu-24.04
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -110,7 +110,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Test CI helpers and required results
-        run: python3 -B -m unittest discover -s scripts/ci/tests -p 'test_*.py'
+        run: python3 scripts/ci/tooling_suites.py unittest-parallel --start scripts/ci/tests --pattern 'test_*.py'
   agent-tooling:
     needs: changes
     if: needs.changes.outputs.tooling == 'true'
@@ -167,11 +167,20 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       GIT_CONFIG_NOSYSTEM: 1
-      GIT_CONFIG_GLOBAL: /dev/null
     steps:
+      - name: Isolate CI Git configuration
+        run: printf 'GIT_CONFIG_GLOBAL=%s/gitturtle-ci-gitconfig\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/docs/evidence/
+            !/docs/benchmarks/
+            !/docs/screenshots/
+            !/website/
       # rustup uses rust-toolchain.toml; formatting needs no native libraries,
       # dependency restore or compilation, and never waits for a Rust build.
       - name: Format with the pinned workspace toolchain
@@ -189,77 +198,78 @@ jobs:
           if-no-files-found: warn
           include-hidden-files: false
 
-  rust-debug:
+  # Build-once, test-many architecture: each OS compiles the workspace unit and
+  # integration tests once via `cargo nextest archive`, immediately runs doctests
+  # while target/debug is hot, uploads the already zstd-compressed archive as a
+  # 1-day ephemeral artifact (skipped on weekly schedule), and acts as the single
+  # debug cache writer on `main`. Four downstream shards execute the archived
+  # binaries in parallel without rustup, Cargo cache restore, or recompilation.
+  # macOS 5-slot proof: Wave 1 runs rust-build-macos + rust-clippy (macos-15) +
+  # rust-release-macos (macos-26) = 3/5 slots (+ optional ~35s agent-tooling = 4/5).
+  # In Wave 2, rust-clippy is done while rust-release-macos holds 1 slot, so
+  # 4 macOS test shards + 1 release job = 5/5 exact fit with zero queueing.
+  rust-build-macos:
     needs: changes
     if: needs.changes.outputs.product == 'true'
-    name: Rust tests · ${{ matrix.os }} · ${{ matrix.shard }}/${{ matrix.shards }}
-    runs-on: ${{ matrix.os }}
-    # The limit only backs up a hung step: nextest's ci profile terminates any
-    # test after 120 s (terminate-after in .config/nextest.toml). Unsharded,
-    # the test jobs took about 25 to 31 minutes on a normal runner and runners
-    # have been seen 1.8 times slower, which 60 minutes holds and 45 did not
-    # (quality run 41757534359; docs/ci.md#test-execution-with-nextest). A
-    # shard builds everything and runs half the tests under the same limit.
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      # Every leg at once: 3 macOS shards + 2 Ubuntu shards (or 2 shard-1 cache
-      # seed legs on weekly schedule, using 1 macOS slot instead of 3).
-      max-parallel: 5
-      matrix: ${{ fromJSON(needs.changes.outputs.debug-matrix) }}
+    name: Rust build · macos-15
+    runs-on: macos-15
+    timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: always
       RUST_BACKTRACE: 1
       GIT_CONFIG_NOSYSTEM: 1
-      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_TEST_CODEGEN_UNITS: '128'
     steps:
       - name: Isolate CI Git configuration
         run: printf 'GIT_CONFIG_GLOBAL=%s/gitturtle-ci-gitconfig\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/docs/evidence/
+            !/docs/benchmarks/
+            !/docs/screenshots/
+            !/website/
       # crates/app/build.rs watches .git/packed-refs, which a shallow checkout
-      # lacks. Cargo reruns a build script whose watched file is missing, so
-      # each later Cargo command would recompile the app. Packing the refs
-      # while keeping the loose ones changes no ref and no ref file it watches.
+      # lacks. Packing the refs while keeping loose refs prevents doctests from
+      # recompiling the app after `cargo nextest archive`.
       - name: Give the checkout the Git files the app build watches
         run: git pack-refs --all --no-prune
       - name: Prepare Rust and restore bounded dependencies
+        id: setup
         uses: ./.github/actions/setup-rust
         with:
           profile: debug
           vendor-reuse: true
       # The pin is part of the debug cache key, and its release archive rides
-      # in that entry: a restored job verifies it and makes no request
-      # (docs/ci.md#the-nextest-archive-in-the-debug-entry).
+      # in that entry; copying the verified archive into nextest-bundle lets
+      # downstream test shards install nextest offline with SHA-256 verification.
       - name: Install pinned, checksum-verified cargo-nextest
-        run: python3 scripts/ci/metrics.py measure --name nextest-install --directory "$RUNNER_TEMP/ci-metrics" -- python3 scripts/ci/tools.py install-nextest --directory "$RUNNER_TEMP/cargo-nextest" --path-file "$GITHUB_PATH" --archive-cache "$CI_RUST_CACHE_TOOL_ARCHIVES"
-      # These phases share one cold debug build. nextest builds and runs the
-      # same unit and integration tests as `cargo test` with the ci profile in
-      # .config/nextest.toml; it cannot run doctests, so Cargo runs them next.
-      # The doctest step keeps Cargo's default selection so it reuses that
-      # build: `--doc` alone drops the bin-only dependencies and rebuilds every
-      # shared proc-macro dependency. Only doctest names contain "(line ".
-      # The partition chooses among the built tests at run time, so every shard
-      # builds the same targets. What must happen once per platform happens in
-      # shard 1 alone: the doctests and the finish phase, which leaves each
-      # platform's debug cache entry its single writer.
-      - name: Locked workspace tests with nextest
-        env:
-          SHARD: ${{ matrix.shard }}
-          SHARDS: ${{ matrix.shards }}
-        run: python3 scripts/ci/metrics.py measure --name tests --directory "$RUNNER_TEMP/ci-metrics" -- cargo nextest run --locked --workspace -P ci --no-fail-fast --timings --partition "slice:$SHARD/$SHARDS"
-      - name: Print the libdav1d link and initializers
-        # Requirement 15 of the AVIF and JPEG 2000 security review on Linux
-        # shards: reads ELF dynamic tags, dav1d_* dynsym entries, and
-        # libdav1d's DT_INIT / .init_array initializers.
-        if: runner.os == 'Linux'
-        run: python3 scripts/ci/libdav1d_elf.py
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
+        run: python3 scripts/ci/metrics.py measure --name nextest-install --directory "$RUNNER_TEMP/ci-metrics" -- python3 scripts/ci/tools.py install-nextest --directory "$RUNNER_TEMP/cargo-nextest" --path-file "$GITHUB_PATH" --archive-cache "$CI_RUST_CACHE_TOOL_ARCHIVES" --copy-archive "$RUNNER_TEMP/nextest-bundle"
+      - name: Build and archive locked workspace tests with nextest
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
+        run: python3 scripts/ci/metrics.py measure --name test-build --directory "$RUNNER_TEMP/ci-metrics" -- cargo nextest archive --locked --workspace --lib --tests --timings --archive-format tar-zst --archive-file "$RUNNER_TEMP/nextest-bundle/nextest-archive.tar.zst"
       - name: Locked workspace doctests
-        if: matrix.shard == 1
-        run: python3 scripts/ci/metrics.py measure --name doctests --directory "$RUNNER_TEMP/ci-metrics" -- cargo test --locked --workspace --timings -- "(line "
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
+        run: python3 scripts/ci/metrics.py measure --name doctests --directory "$RUNNER_TEMP/ci-metrics" -- cargo test --locked --workspace --doc --timings
+      - name: Upload ephemeral nextest archive bundle
+        if: needs.changes.outputs.seed-only != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nextest-bundle-macos-15-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/nextest-bundle/
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+          include-hidden-files: false
+          overwrite: false
       - name: Prepare bounded successful-main debug cache save
-        if: matrix.shard == 1
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
         uses: ./.github/actions/setup-rust
         with:
           phase: finish
@@ -271,7 +281,215 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          # The shards of a platform share the job id, the OS and the architecture.
+          name: ci-diagnostics-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-metrics/
+          retention-days: 3
+          if-no-files-found: warn
+          include-hidden-files: false
+
+  rust-test-macos:
+    needs: [changes, rust-build-macos]
+    if: needs.changes.outputs.product == 'true' && needs.changes.outputs.seed-only != 'true'
+    name: Rust tests · macos-15 · ${{ matrix.shard }}/4
+    runs-on: macos-15
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: 1
+      GIT_CONFIG_NOSYSTEM: 1
+    steps:
+      - name: Isolate CI Git configuration
+        run: printf 'GIT_CONFIG_GLOBAL=%s/gitturtle-ci-gitconfig\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/docs/evidence/
+            !/docs/benchmarks/
+            !/docs/screenshots/
+            !/website/
+      - name: Download ephemeral nextest archive bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nextest-bundle-macos-15-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/nextest-bundle
+          digest-mismatch: error
+      - name: Install pinned, checksum-verified cargo-nextest offline
+        run: python3 scripts/ci/metrics.py measure --name nextest-install --directory "$RUNNER_TEMP/ci-metrics" -- python3 scripts/ci/tools.py install-nextest --directory "$RUNNER_TEMP/cargo-nextest" --path-file "$GITHUB_PATH" --archive-cache "$RUNNER_TEMP/nextest-bundle" --offline --direct
+      - name: Locked workspace tests with nextest
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: python3 scripts/ci/metrics.py measure --name tests --directory "$RUNNER_TEMP/ci-metrics" -- cargo-nextest nextest run --archive-file "$RUNNER_TEMP/nextest-bundle/nextest-archive.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" -P ci --no-fail-fast --partition "hash:$SHARD/4"
+      - name: Summarize CI measurements
+        if: always()
+        run: python3 scripts/ci/metrics.py summary --directory "$RUNNER_TEMP/ci-metrics" >> "$GITHUB_STEP_SUMMARY"
+      - name: Preserve CI measurements and sanitized diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-diagnostics-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-shard-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-metrics/
+          retention-days: 3
+          if-no-files-found: warn
+          include-hidden-files: false
+
+  rust-build-ubuntu:
+    needs: changes
+    if: needs.changes.outputs.product == 'true'
+    name: Rust build · ubuntu-24.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: 1
+      GIT_CONFIG_NOSYSTEM: 1
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_TEST_CODEGEN_UNITS: '128'
+    steps:
+      - name: Isolate CI Git configuration
+        run: printf 'GIT_CONFIG_GLOBAL=%s/gitturtle-ci-gitconfig\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/docs/evidence/
+            !/docs/benchmarks/
+            !/docs/screenshots/
+            !/website/
+      - name: Give the checkout the Git files the app build watches
+        run: git pack-refs --all --no-prune
+      - name: Prepare Rust and restore bounded dependencies
+        id: setup
+        uses: ./.github/actions/setup-rust
+        with:
+          profile: debug
+          vendor-reuse: true
+      - name: Install pinned, checksum-verified cargo-nextest
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
+        run: python3 scripts/ci/metrics.py measure --name nextest-install --directory "$RUNNER_TEMP/ci-metrics" -- python3 scripts/ci/tools.py install-nextest --directory "$RUNNER_TEMP/cargo-nextest" --path-file "$GITHUB_PATH" --archive-cache "$CI_RUST_CACHE_TOOL_ARCHIVES" --copy-archive "$RUNNER_TEMP/nextest-bundle"
+      - name: Build and archive locked workspace tests with nextest
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
+        run: python3 scripts/ci/metrics.py measure --name test-build --directory "$RUNNER_TEMP/ci-metrics" -- cargo nextest archive --locked --workspace --lib --tests --timings --archive-format tar-zst --archive-file "$RUNNER_TEMP/nextest-bundle/nextest-archive.tar.zst"
+      - name: Print the libdav1d link and initializers
+        # Requirement 15 of the AVIF and JPEG 2000 security review on Linux:
+        # reads ELF dynamic tags, dav1d_* dynsym entries, and libdav1d's
+        # DT_INIT / .init_array initializers once on the compiled binaries.
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
+        run: python3 scripts/ci/libdav1d_elf.py
+      - name: Locked workspace doctests
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
+        run: python3 scripts/ci/metrics.py measure --name doctests --directory "$RUNNER_TEMP/ci-metrics" -- cargo test --locked --workspace --doc --timings
+      - name: Stage pinned cargo binary for offline preview manifest test
+        if: needs.changes.outputs.seed-only != 'true'
+        run: gzip -1 -c "$(rustup which cargo)" > "$RUNNER_TEMP/nextest-bundle/cargo.gz"
+      - name: Upload ephemeral nextest archive bundle
+        if: needs.changes.outputs.seed-only != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nextest-bundle-ubuntu-24.04-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/nextest-bundle/
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+          include-hidden-files: false
+          overwrite: false
+      - name: Prepare bounded successful-main debug cache save
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
+        uses: ./.github/actions/setup-rust
+        with:
+          phase: finish
+          profile: debug
+      - name: Summarize CI measurements
+        if: always()
+        run: python3 scripts/ci/metrics.py summary --directory "$RUNNER_TEMP/ci-metrics" >> "$GITHUB_STEP_SUMMARY"
+      - name: Preserve CI measurements and sanitized diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-diagnostics-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-metrics/
+          retention-days: 3
+          if-no-files-found: warn
+          include-hidden-files: false
+
+  rust-test-ubuntu:
+    needs: [changes, rust-build-ubuntu]
+    if: needs.changes.outputs.product == 'true' && needs.changes.outputs.seed-only != 'true'
+    name: Rust tests · ubuntu-24.04 · ${{ matrix.shard }}/4
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: 1
+      GIT_CONFIG_NOSYSTEM: 1
+    steps:
+      - name: Isolate CI Git configuration
+        run: printf 'GIT_CONFIG_GLOBAL=%s/gitturtle-ci-gitconfig\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/docs/evidence/
+            !/docs/benchmarks/
+            !/docs/screenshots/
+            !/website/
+      # Runtime GUI/Vulkan/Git libs plus libdav1d-dev, pkg-config, gcc, and
+      # libc6-dev for crates/preview/src/avif.rs's runtime ABI layout test
+      # (libdav1d_layouts_match_the_binding), skipping build-only -dev packages,
+      # clang, rustup, and Cargo cache restore.
+      - name: Install Ubuntu runtime and libdav1d ABI test dependencies
+        run: |
+          python3 scripts/ci/apt_install.py \
+            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -- \
+            ca-certificates fontconfig gcc git libc6-dev libdav1d-dev libfontconfig1 libfreetype6 \
+            libvulkan1 libwayland-client0 libx11-6 libx11-xcb1 libxcb1 libxkbcommon0 \
+            libxkbcommon-x11-0 openssh-client pkg-config python3 shared-mime-info
+          pkg-config --exists dav1d
+          cc --version | head -n 1
+      - name: Download ephemeral nextest archive bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nextest-bundle-ubuntu-24.04-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/nextest-bundle
+          digest-mismatch: error
+      - name: Unpack bundled cargo binary for preview manifest test
+        run: |
+          mkdir -p "$RUNNER_TEMP/ci-cargo"
+          gzip -d -c "$RUNNER_TEMP/nextest-bundle/cargo.gz" > "$RUNNER_TEMP/ci-cargo/cargo"
+          chmod 0755 "$RUNNER_TEMP/ci-cargo/cargo"
+          printf 'CARGO=%s/ci-cargo/cargo\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Install pinned, checksum-verified cargo-nextest offline
+        run: python3 scripts/ci/metrics.py measure --name nextest-install --directory "$RUNNER_TEMP/ci-metrics" -- python3 scripts/ci/tools.py install-nextest --directory "$RUNNER_TEMP/cargo-nextest" --path-file "$GITHUB_PATH" --archive-cache "$RUNNER_TEMP/nextest-bundle" --offline --direct
+      - name: Locked workspace tests with nextest
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: python3 scripts/ci/metrics.py measure --name tests --directory "$RUNNER_TEMP/ci-metrics" -- cargo-nextest nextest run --archive-file "$RUNNER_TEMP/nextest-bundle/nextest-archive.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" -P ci --no-fail-fast --partition "hash:$SHARD/4"
+      - name: Summarize CI measurements
+        if: always()
+        run: python3 scripts/ci/metrics.py summary --directory "$RUNNER_TEMP/ci-metrics" >> "$GITHUB_STEP_SUMMARY"
+      - name: Preserve CI measurements and sanitized diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
           name: ci-diagnostics-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-shard-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/ci-metrics/
           retention-days: 3
@@ -303,14 +521,23 @@ jobs:
       CARGO_TERM_COLOR: always
       RUST_BACKTRACE: 1
       GIT_CONFIG_NOSYSTEM: 1
-      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_TEST_CODEGEN_UNITS: '128'
     steps:
       - name: Isolate CI Git configuration
         run: printf 'GIT_CONFIG_GLOBAL=%s/gitturtle-ci-gitconfig\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # One Cargo command, as in rust-release, so the app's build script runs
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/docs/evidence/
+            !/docs/benchmarks/
+            !/docs/screenshots/
+            !/website/
+      # One Cargo command, as in rust-release-linux/macos, so the app's build script runs
       # once and the refs it watches need no packing.
       - name: Prepare Rust and restore bounded dependencies
         uses: ./.github/actions/setup-rust
@@ -333,7 +560,7 @@ jobs:
           if-no-files-found: warn
           include-hidden-files: false
 
-  rust-release:
+  rust-release-linux:
     needs: changes
     if: needs.changes.outputs.product == 'true'
     name: Rust release · ${{ matrix.os }}
@@ -341,15 +568,13 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      # Every leg at once, as in the other matrices: the legs share no runner,
-      # cache entry or artifact name.
-      max-parallel: 3
+      # Every Linux leg at once, decoupled from macOS so package-transfer
+      # starts as soon as both Linux release legs finish.
+      max-parallel: 2
       matrix:
         # Each leg compiles for its own runner, so `target` is that runner's
         # host triple: the Linux packager packages only its machine's own.
         include:
-          - os: macos-26
-            target: aarch64-apple-darwin
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
           - os: ubuntu-24.04-arm
@@ -376,27 +601,33 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Select installed Xcode 26 or later before cache identity
-        if: runner.os == 'macOS'
-        run: python3 scripts/release/workflow.py select-xcode
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/docs/evidence/
+            !/docs/benchmarks/
+            !/docs/screenshots/
+            !/website/
       - name: Prepare Rust and restore bounded dependencies
+        id: setup
         uses: ./.github/actions/setup-rust
         with:
           profile: release
           vendor-reuse: true
       - name: Install declared package target
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
         env:
           PACKAGE_TARGET: ${{ matrix.target }}
         run: rustup target add "$PACKAGE_TARGET"
       - name: Locked release compilation
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
         env:
           PACKAGE_TARGET: ${{ matrix.target }}
         run: python3 scripts/ci/metrics.py measure --name release --directory "$RUNNER_TEMP/ci-metrics" -- cargo build --release --locked -p gitturtle --target "$PACKAGE_TARGET" --timings
-      - name: Download and SHA-256-verify pinned Sparkle 2.10.1 archive
-        if: runner.os == 'macOS'
-        run: python3 scripts/release/macos_bundle.py fetch-sparkle --cache-dir "$RUNNER_TEMP/sparkle-2.10.1" --github-env "$GITHUB_ENV"
       - name: Package the exact optimized executable and enforce complete notices
         id: package
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
         env:
           PACKAGE_TARGET: ${{ matrix.target }}
           PACKAGE_REVISION: ${{ github.sha }}
@@ -440,6 +671,7 @@ jobs:
       # All target/TRIPLE/release consumers must precede cache finish:
       # successful main jobs may clean outputs to keep the retained cache bounded.
       - name: Prepare bounded successful-main cache save
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
         uses: ./.github/actions/setup-rust
         with:
           phase: finish
@@ -458,51 +690,126 @@ jobs:
           if-no-files-found: warn
           include-hidden-files: false
 
-  # Builds and tests the workspace against current Arch Linux packages. The
-  # official image is pinned by digest: tag base-devel, pushed 2026-09-21 and
-  # read from the Docker Hub registry on 2026-09-28. Arch is a rolling release,
-  # so `pacman -Syu` still installs that day's packages; docs/ci.md explains how
-  # to refresh the pin. Its Rust cache is keyed on the pacman versions of the
-  # packages that reach compiled output, and only main saves it (docs/ci.md).
-  rust-arch:
+  rust-release-macos:
     needs: changes
     if: needs.changes.outputs.product == 'true'
-    name: Rust tests · archlinux · ${{ matrix.shard }}/${{ matrix.shards }}
-    runs-on: ubuntu-24.04
-    # As in rust-debug, the limit only backs up a hung step: nextest's ci
-    # profile terminates any test after 120 s (terminate-after in
-    # .config/nextest.toml). Unsharded, this job took about 28 minutes on a
-    # normal runner; 1.8 times slower is 50, inside 60 and past 45. A shard
-    # builds everything and runs half the tests under the same limit.
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix: ${{ fromJSON(needs.changes.outputs.arch-matrix) }}
-    container:
-      image: archlinux:base-devel@sha256:8745817f349ed24373341ddb92776209eeec3f0364ea48f7f645ac5800d30a50
+    name: Rust release · macos-26
+    runs-on: macos-26
+    timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: always
       RUST_BACKTRACE: 1
       GIT_CONFIG_NOSYSTEM: 1
-      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    steps:
+      - name: Isolate CI Git configuration
+        run: printf 'GIT_CONFIG_GLOBAL=%s/gitturtle-ci-gitconfig\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/docs/evidence/
+            !/docs/benchmarks/
+            !/docs/screenshots/
+            !/website/
+      - name: Select installed Xcode 26 or later before cache identity
+        run: python3 scripts/release/workflow.py select-xcode
+      - name: Prepare Rust and restore bounded dependencies
+        id: setup
+        uses: ./.github/actions/setup-rust
+        with:
+          profile: release
+          vendor-reuse: true
+      - name: Install declared package target
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
+        env:
+          PACKAGE_TARGET: aarch64-apple-darwin
+        run: rustup target add "$PACKAGE_TARGET"
+      - name: Locked release compilation
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
+        env:
+          PACKAGE_TARGET: aarch64-apple-darwin
+        run: python3 scripts/ci/metrics.py measure --name release --directory "$RUNNER_TEMP/ci-metrics" -- cargo build --release --locked -p gitturtle --target "$PACKAGE_TARGET" --timings
+      - name: Download and SHA-256-verify pinned Sparkle 2.10.1 archive
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
+        run: python3 scripts/release/macos_bundle.py fetch-sparkle --cache-dir "$RUNNER_TEMP/sparkle-2.10.1" --github-env "$GITHUB_ENV"
+      - name: Package the exact optimized executable and enforce complete notices
+        id: package
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
+        env:
+          PACKAGE_TARGET: aarch64-apple-darwin
+          PACKAGE_REVISION: ${{ github.sha }}
+          PACKAGE_EVENT: ${{ github.event_name }}
+          PACKAGE_RUN_ID: ${{ github.run_id }}
+          PACKAGE_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          # The summary reads root JSON files as command measurements. Keep
+          # package reports nested; the diagnostics upload retains both kinds.
+          mkdir -p "$RUNNER_TEMP/ci-metrics/reports"
+          python3 scripts/ci/metrics.py measure --name package --directory "$RUNNER_TEMP/ci-metrics" -- \
+            python3 scripts/ci/packages.py prepare --target "$PACKAGE_TARGET" --revision "$PACKAGE_REVISION" \
+              --event "$PACKAGE_EVENT" --run-id "$PACKAGE_RUN_ID" --attempt "$PACKAGE_ATTEMPT" \
+              --directory "$RUNNER_TEMP/ci-package" --output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY" \
+              --report "$RUNNER_TEMP/ci-metrics/reports/package-prepared.json"
+      # All target/TRIPLE/release consumers must precede cache finish:
+      # successful main jobs may clean outputs to keep the retained cache bounded.
+      - name: Prepare bounded successful-main cache save
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
+        uses: ./.github/actions/setup-rust
+        with:
+          phase: finish
+          profile: release
+          target: aarch64-apple-darwin
+      - name: Summarize CI measurements
+        if: always()
+        run: python3 scripts/ci/metrics.py summary --directory "$RUNNER_TEMP/ci-metrics" >> "$GITHUB_STEP_SUMMARY"
+      - name: Preserve CI measurements and sanitized diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-diagnostics-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-metrics/
+          retention-days: 3
+          if-no-files-found: warn
+          include-hidden-files: false
+
+  # Builds once against current Arch Linux packages inside the digest-pinned
+  # archlinux:base-devel container, snapshots the exact signed runtime `.pkg.tar.zst`
+  # + `.sig` files and `pacman -Q` runtime manifest BEFORE installing build-only
+  # packages (`clang`, `cmake`, `rustup`, `vulkan-headers`), runs `libdav1d_elf.py`
+  # and doctests, uploads the ephemeral archive + signed offline runtime bundle,
+  # and acts as the single Arch debug cache writer on `main`.
+  rust-build-arch:
+    needs: changes
+    if: needs.changes.outputs.product == 'true'
+    name: Rust build · archlinux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    container:
+      image: archlinux:base-devel@sha256:4ae23828f35c51930f5c86bb48832100e371907cd9762bd1a1ff5dcee6dae062
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: 1
+      GIT_CONFIG_NOSYSTEM: 1
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_TEST_CODEGEN_UNITS: '128'
       # rust-cache also exports this after its restore; set here, it holds for
       # the toolchain step and when that restore step fails.
       CARGO_INCREMENTAL: 0
       LANG: C.UTF-8
-    # The container starts as root, which ignores file permissions: the tests
-    # that expect a refused write would fail and others skip themselves. Every
-    # run step therefore executes as an unprivileged user that owns the
-    # checkout. Only the three setup steps that name their shell run as root;
-    # the setup action runs its helper and Cargo as the same account.
+    # The container starts as root, which ignores file permissions: every non-setup
+    # run step executes as an unprivileged `builder` user owning the checkout.
     defaults:
       run:
         shell: setpriv --reuid=builder --regid=builder --init-groups -- bash --noprofile --norc -euo pipefail {0}
     steps:
-      # Before checkout: without Git in the image, checkout downloads a tarball
-      # with no .git, which the app build script and pack-refs need. Arch does
-      # not support partial upgrades, so the install is a full system upgrade.
-      - name: Upgrade Arch and install build and test packages
+      # Before checkout: install the full system upgrade + runtime packages first
+      # so /var/cache/pacman/pkg/ holds the exact signed runtime closure (zero
+      # build-only packages) and `pacman -Q` records the exact bit-for-bit runtime
+      # manifest for offline test shards, then install build-only packages.
+      - name: Upgrade Arch, snapshot signed runtime packages, and install build packages
         shell: bash --noprofile --norc -euo pipefail {0}
         run: |
           # Package install scripts run as root here: refuse an image whose
@@ -527,11 +834,45 @@ jobs:
             echo "::error::SYSTEM_DEPS_ variables must not reach the build: $(tr '\n' ' ' <<<"$names")"
             exit 1
           fi
+          # The official archlinux:base-devel image strips container-local secret
+          # keys from /etc/pacman.d/gnupg, so archlinux-keyring's post_upgrade
+          # `pacman-key --populate archlinux` fails with "no secret key available"
+          # on key rotations unless we initialize an ephemeral local key first.
+          pacman-key --init
           pacman -Sy --noconfirm --noprogressbar --needed archlinux-keyring
+          shopt -s nullglob
+          keyrings=(/var/cache/pacman/pkg/archlinux-keyring-*.pkg.tar.zst)
+          if [ "${#keyrings[@]}" -gt 0 ]; then
+            pacman-key --populate archlinux
+          fi
           pacman -Su --noconfirm --noprogressbar --needed \
-            base-devel clang cmake git openssh python rustup ca-certificates \
+            base-devel git openssh python ca-certificates \
             fontconfig freetype2 wayland libxkbcommon libxkbcommon-x11 libx11 libxcb dav1d \
-            vulkan-icd-loader vulkan-headers openssl zstd shared-mime-info
+            vulkan-icd-loader openssl zstd shared-mime-info
+          rm -rf "$RUNNER_TEMP/arch-pkgs"
+          mkdir -p "$RUNNER_TEMP/arch-pkgs/pkgs" "$RUNNER_TEMP/nextest-bundle"
+          pkgs=(/var/cache/pacman/pkg/*.pkg.tar.zst)
+          sigs=(/var/cache/pacman/pkg/*.pkg.tar.zst.sig)
+          if [ "${#pkgs[@]}" -eq 0 ] || [ "${#pkgs[@]}" -ne "${#sigs[@]}" ]; then
+            echo "::error::Arch runtime package cache mismatch: ${#pkgs[@]} packages vs ${#sigs[@]} signatures"
+            exit 1
+          fi
+          for pkg in "${pkgs[@]}"; do
+            if [ ! -f "${pkg}.sig" ]; then
+              echo "::error::Arch runtime package missing detached signature: $(basename "$pkg")"
+              exit 1
+            fi
+          done
+          cp -a "${pkgs[@]}" "${sigs[@]}" "$RUNNER_TEMP/arch-pkgs/pkgs/"
+          pacman -Q > "$RUNNER_TEMP/arch-pkgs/runtime-packages.txt"
+          # Wrap in a tar archive so package epoch colons (e.g. fontconfig 2:*)
+          # never appear in upload-artifact path names while preserving exact filenames.
+          tar -cf "$RUNNER_TEMP/nextest-bundle/arch-pkgs.tar" -C "$RUNNER_TEMP/arch-pkgs" .
+          rm -rf "$RUNNER_TEMP/arch-pkgs"
+          echo "Snapshotted ${#pkgs[@]} signed Arch runtime packages ($(du -sh "$RUNNER_TEMP/nextest-bundle/arch-pkgs.tar" | cut -f1))"
+          # Now install build-only packages on the already-upgraded system.
+          pacman -S --noconfirm --noprogressbar --needed \
+            clang cmake rustup vulkan-headers
           pkg-config --exists fontconfig freetype2 wayland-client xkbcommon xkbcommon-x11 x11-xcb vulkan dav1d
           echo "libdav1d $(pkg-config --modversion dav1d) in $(pkg-config --variable=libdir dav1d)"
           # The rolling versions this run built against, for comparing runs.
@@ -547,6 +888,7 @@ jobs:
             exit 1
           fi
           useradd --uid "$uid" --user-group --no-create-home --home-dir "$HOME" --shell /usr/bin/bash builder
+          chown -R builder:builder "$RUNNER_TEMP/nextest-bundle"
           setpriv --reuid=builder --regid=builder --init-groups -- id
           # setpriv also sets the saved UID, so the kernel drops every capability.
           setpriv --reuid=builder --regid=builder --init-groups -- grep -qE '^CapEff:[[:space:]]+0+$' /proc/self/status
@@ -555,29 +897,30 @@ jobs:
         run: |
           printf 'GIT_CONFIG_GLOBAL=%s/gitturtle-ci-gitconfig\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
           printf 'RUSTUP_HOME=%s/rustup\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-      # Checkout runs as root and records only this workspace as safe.directory
-      # in the isolated file above. After the chown the build user owns the
-      # repository, so its Git commands pass the ownership check on their own.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/docs/evidence/
+            !/docs/benchmarks/
+            !/docs/screenshots/
+            !/website/
       - name: Give the build user the checkout
         shell: bash --noprofile --norc -euo pipefail {0}
         run: chown -R builder:builder "$GITHUB_WORKSPACE"
-      # As in rust-debug: crates/app/build.rs watches .git/packed-refs, which a
-      # shallow checkout lacks, so every later Cargo command would recompile the
-      # app. Packing the refs while keeping the loose ones changes no ref.
       - name: Give the checkout the Git files the app build watches
         run: git pack-refs --all --no-prune
-      # rustup reads rust-toolchain.toml, as on the other runners.
       - name: Install pinned workspace Rust toolchain
         run: |
           python3 scripts/ci/metrics.py measure --name rust-toolchain --directory "$RUNNER_TEMP/ci-metrics" -- rustup toolchain install
           rustup show active-toolchain
           rustc --version
           cargo --version
-      # After the toolchain, whose `rustc -vV` is part of the key.
       - name: Prepare Rust and restore bounded dependencies
+        id: setup
         uses: ./.github/actions/setup-rust
         with:
           profile: debug
@@ -585,24 +928,33 @@ jobs:
           container: archlinux
           run-as: builder
       - name: Install pinned, checksum-verified cargo-nextest
-        run: python3 scripts/ci/metrics.py measure --name nextest-install --directory "$RUNNER_TEMP/ci-metrics" -- python3 scripts/ci/tools.py install-nextest --directory "$RUNNER_TEMP/cargo-nextest" --path-file "$GITHUB_PATH" --archive-cache "$CI_RUST_CACHE_TOOL_ARCHIVES"
-      # The same two phases as rust-debug, which explains the doctest filter,
-      # the partition and what shard 1 alone runs.
-      - name: Locked workspace tests with nextest
-        env:
-          SHARD: ${{ matrix.shard }}
-          SHARDS: ${{ matrix.shards }}
-        run: python3 scripts/ci/metrics.py measure --name tests --directory "$RUNNER_TEMP/ci-metrics" -- cargo nextest run --locked --workspace -P ci --no-fail-fast --timings --partition "slice:$SHARD/$SHARDS"
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
+        run: python3 scripts/ci/metrics.py measure --name nextest-install --directory "$RUNNER_TEMP/ci-metrics" -- python3 scripts/ci/tools.py install-nextest --directory "$RUNNER_TEMP/cargo-nextest" --path-file "$GITHUB_PATH" --archive-cache "$CI_RUST_CACHE_TOOL_ARCHIVES" --copy-archive "$RUNNER_TEMP/nextest-bundle"
+      - name: Build and archive locked workspace tests with nextest
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
+        run: python3 scripts/ci/metrics.py measure --name test-build --directory "$RUNNER_TEMP/ci-metrics" -- cargo nextest archive --locked --workspace --lib --tests --timings --archive-format tar-zst --archive-file "$RUNNER_TEMP/nextest-bundle/nextest-archive.tar.zst"
       - name: Print the libdav1d link and initializers
-        # The same records as in rust-debug, for Arch's libdav1d, in every
-        # shard: the two containers upgrade separately, so each prints the
-        # library its own tests met.
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
         run: python3 scripts/ci/libdav1d_elf.py
       - name: Locked workspace doctests
-        if: matrix.shard == 1
-        run: python3 scripts/ci/metrics.py measure --name doctests --directory "$RUNNER_TEMP/ci-metrics" -- cargo test --locked --workspace --timings -- "(line "
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
+        run: python3 scripts/ci/metrics.py measure --name doctests --directory "$RUNNER_TEMP/ci-metrics" -- cargo test --locked --workspace --doc --timings
+      - name: Stage pinned cargo binary for offline preview manifest test
+        if: needs.changes.outputs.seed-only != 'true'
+        run: gzip -1 -c "$(rustup which cargo)" > "$RUNNER_TEMP/nextest-bundle/cargo.gz"
+      - name: Upload ephemeral nextest and signed Arch runtime bundle
+        if: needs.changes.outputs.seed-only != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nextest-bundle-archlinux-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/nextest-bundle/
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+          include-hidden-files: false
+          overwrite: false
       - name: Prepare bounded successful-main debug cache save
-        if: matrix.shard == 1
+        if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
         uses: ./.github/actions/setup-rust
         with:
           phase: finish
@@ -616,7 +968,181 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          # The shards of a platform share the job id, the OS and the architecture.
+          name: ci-diagnostics-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-metrics/
+          retention-days: 3
+          if-no-files-found: warn
+          include-hidden-files: false
+
+  # Hardened zero-drift offline Arch test shards: install ONLY the exact signed
+  # runtime `.pkg.tar.zst` + `.sig` snapshot from rust-build-arch under strict
+  # `LocalFileSigLevel = PackageRequired PackageTrustedOnly` (verified via
+  # `pacman-conf`, installing `archlinux-keyring` first when present), assert
+  # `pacman -Q` matches rust-build-arch's runtime manifest bit-for-bit, and run
+  # archived nextest tests unprivileged as `builder` with zero network fetches.
+  rust-test-arch:
+    needs: [changes, rust-build-arch]
+    if: needs.changes.outputs.product == 'true' && needs.changes.outputs.seed-only != 'true'
+    name: Rust tests · archlinux · ${{ matrix.shard }}/4
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        shard: [1, 2, 3, 4]
+    container:
+      image: archlinux:base-devel@sha256:4ae23828f35c51930f5c86bb48832100e371907cd9762bd1a1ff5dcee6dae062
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: 1
+      GIT_CONFIG_NOSYSTEM: 1
+      LANG: C.UTF-8
+    defaults:
+      run:
+        shell: setpriv --reuid=builder --regid=builder --init-groups -- bash --noprofile --norc -euo pipefail {0}
+    steps:
+      - name: Download ephemeral nextest and signed Arch runtime bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nextest-bundle-archlinux-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/nextest-bundle
+          digest-mismatch: error
+      - name: Install signed Arch runtime packages offline with strict LocalFileSigLevel
+        shell: bash --noprofile --norc -euo pipefail {0}
+        run: |
+          archive="$RUNNER_TEMP/nextest-bundle/arch-pkgs.tar"
+          if [ ! -f "$archive" ] || [ -L "$archive" ]; then
+            echo "::error::Arch offline runtime bundle archive missing or invalid"
+            exit 1
+          fi
+          bundle="$RUNNER_TEMP/nextest-bundle/arch-pkgs"
+          rm -rf "$bundle"
+          mkdir -p "$bundle"
+          tar --no-same-owner --no-same-permissions -xf "$archive" -C "$bundle"
+          if [ ! -d "$bundle/pkgs" ] || [ ! -f "$bundle/runtime-packages.txt" ] || [ -L "$bundle/pkgs" ] || [ -L "$bundle/runtime-packages.txt" ]; then
+            echo "::error::Arch offline runtime bundle is incomplete"
+            exit 1
+          fi
+          # Fail closed unless every entry is a regular file with exact 1:1
+          # `.pkg.tar.zst` <-> `.pkg.tar.zst.sig` pairing and zero extra files.
+          python3 - "$bundle/pkgs" <<'PY'
+          import sys
+          from pathlib import Path
+          root = Path(sys.argv[1])
+          pkgs, sigs, extra = set(), set(), []
+          for entry in sorted(root.iterdir()):
+              if entry.is_symlink() or not entry.is_file():
+                  raise SystemExit(f"::error::non-regular entry in Arch runtime bundle: {entry.name}")
+              if entry.name.endswith(".pkg.tar.zst.sig"):
+                  sigs.add(entry.name[:-4])
+              elif entry.name.endswith(".pkg.tar.zst"):
+                  pkgs.add(entry.name)
+              else:
+                  extra.append(entry.name)
+          if extra:
+              raise SystemExit(f"::error::unexpected files in Arch runtime bundle: {extra}")
+          if not pkgs:
+              raise SystemExit("::error::empty Arch runtime package bundle")
+          if pkgs != sigs:
+              raise SystemExit(
+                  f"::error::Arch signature mismatch: missing_sig={sorted(pkgs - sigs)} orphan_sig={sorted(sigs - pkgs)}"
+              )
+          print(f"Verified 1:1 signature pairing for {len(pkgs)} Arch runtime packages")
+          PY
+          # Default Arch pacman.conf sets `LocalFileSigLevel = PackageOptional PackageTrustedOnly`,
+          # which would silently install unsigned local packages as root. Generate a strict
+          # config enforcing `PackageRequired PackageTrustedOnly` and verify via pacman-conf.
+          strict_conf="$RUNNER_TEMP/pacman-offline-strict.conf"
+          awk '
+            /^\[options\]/ { in_opts=1; print; print "LocalFileSigLevel = PackageRequired PackageTrustedOnly"; next }
+            /^\[/ { in_opts=0 }
+            in_opts && /^[[:space:]]*#?[[:space:]]*LocalFileSigLevel[[:space:]]*=/ { next }
+            { print }
+          ' /etc/pacman.conf > "$strict_conf"
+          local_sig=$(pacman-conf --config "$strict_conf" LocalFileSigLevel)
+          if ! grep -qx PackageRequired <<<"$local_sig" || ! grep -qx PackageTrustedOnly <<<"$local_sig" || grep -qxE 'PackageNever|PackageOptional|PackageTrustAll' <<<"$local_sig"; then
+            echo "::error::strict LocalFileSigLevel verification failed: $(tr '\n' ' ' <<<"$local_sig")"
+            exit 1
+          fi
+          echo "pacman LocalFileSigLevel: $(tr '\n' ' ' <<<"$local_sig")"
+          shopt -s nullglob
+          keyrings=("$bundle"/pkgs/archlinux-keyring-*.pkg.tar.zst)
+          if [ "${#keyrings[@]}" -gt 1 ]; then
+            echo "::error::unexpected multiple archlinux-keyring packages in offline bundle"
+            exit 1
+          fi
+          # Install archlinux-keyring first (when upgraded since base image) so rotated
+          # packager keys are populated offline before verifying the remaining runtime
+          # packages. Initialize an ephemeral container-local signing key first because
+          # archlinux:base-devel strips private keys from /etc/pacman.d/gnupg (without
+          # it, archlinux-keyring's post_upgrade `pacman-key --populate` fails silently).
+          if [ "${#keyrings[@]}" -eq 1 ]; then
+            pacman-key --init
+            pacman --config "$strict_conf" -U --noconfirm --noprogressbar "${keyrings[0]}"
+            pacman-key --populate archlinux
+          fi
+          others=()
+          for pkg in "$bundle"/pkgs/*.pkg.tar.zst; do
+            case "$(basename "$pkg")" in
+              archlinux-keyring-*.pkg.tar.zst) continue ;;
+              *) others+=("$pkg") ;;
+            esac
+          done
+          if [ "${#others[@]}" -gt 0 ]; then
+            pacman --config "$strict_conf" -U --noconfirm --noprogressbar "${others[@]}"
+          fi
+          rm -f "$strict_conf"
+          # Confirm zero rolling-ABI drift: installed inventory must match rust-build-arch bit-for-bit.
+          diff -u "$bundle/runtime-packages.txt" <(pacman -Q)
+          pkg-config --exists fontconfig freetype2 wayland-client xkbcommon xkbcommon-x11 x11-xcb dav1d
+      - name: Create the unprivileged build user
+        shell: bash --noprofile --norc -euo pipefail {0}
+        run: |
+          uid=$(stat -c %u "$RUNNER_TEMP")
+          if [ "$uid" -eq 0 ]; then
+            echo "::error::RUNNER_TEMP is owned by root; there is no unprivileged runner UID to adopt"
+            exit 1
+          fi
+          useradd --uid "$uid" --user-group --no-create-home --home-dir "$HOME" --shell /usr/bin/bash builder
+          chown -R builder:builder "$RUNNER_TEMP/nextest-bundle"
+          setpriv --reuid=builder --regid=builder --init-groups -- id
+          setpriv --reuid=builder --regid=builder --init-groups -- grep -qE '^CapEff:[[:space:]]+0+$' /proc/self/status
+      - name: Isolate CI Git configuration
+        run: printf 'GIT_CONFIG_GLOBAL=%s/gitturtle-ci-gitconfig\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/docs/evidence/
+            !/docs/benchmarks/
+            !/docs/screenshots/
+            !/website/
+      - name: Give the build user the checkout
+        shell: bash --noprofile --norc -euo pipefail {0}
+        run: chown -R builder:builder "$GITHUB_WORKSPACE"
+      - name: Unpack bundled cargo binary for preview manifest test
+        run: |
+          mkdir -p "$RUNNER_TEMP/ci-cargo"
+          gzip -d -c "$RUNNER_TEMP/nextest-bundle/cargo.gz" > "$RUNNER_TEMP/ci-cargo/cargo"
+          chmod 0755 "$RUNNER_TEMP/ci-cargo/cargo"
+          printf 'CARGO=%s/ci-cargo/cargo\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Install pinned, checksum-verified cargo-nextest offline
+        run: python3 scripts/ci/metrics.py measure --name nextest-install --directory "$RUNNER_TEMP/ci-metrics" -- python3 scripts/ci/tools.py install-nextest --directory "$RUNNER_TEMP/cargo-nextest" --path-file "$GITHUB_PATH" --archive-cache "$RUNNER_TEMP/nextest-bundle" --offline --direct
+      - name: Locked workspace tests with nextest
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: python3 scripts/ci/metrics.py measure --name tests --directory "$RUNNER_TEMP/ci-metrics" -- cargo-nextest nextest run --archive-file "$RUNNER_TEMP/nextest-bundle/nextest-archive.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" -P ci --no-fail-fast --partition "hash:$SHARD/4"
+      - name: Summarize CI measurements
+        if: always()
+        run: python3 scripts/ci/metrics.py summary --directory "$RUNNER_TEMP/ci-metrics" >> "$GITHUB_STEP_SUMMARY"
+      - name: Preserve CI measurements and sanitized diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
           name: ci-diagnostics-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-shard-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/ci-metrics/
           retention-days: 3
@@ -627,27 +1153,27 @@ jobs:
   # that exist only in the optional NATIVE_QA_PRIVACY_TEMPLATES secret. GitHub
   # withholds secrets from fork pull requests; those runs, and a repository
   # without the secret, record "unavailable" with a notice instead of a pass.
-  # The matching is brute force (image pixels times template pixels), so eight
-  # shards each make the same plan and scan every eighth image of its list;
-  # image_privacy.py's `slice` refuses any other shard number or job count. A
-  # matrix job's output is the last shard's to set it, so every shard reports a
-  # status that is true of the whole list once all eight succeed, and Quality
-  # gate needs this job's result to be success: a failed, cancelled or timed
-  # out shard fails the gate (docs/ci.md#image-privacy-scan).
+  # `changes` sizes the shard matrix dynamically (1 shard for <= 8 changed
+  # images, scaling up to 8 shards on large screenshot PRs or fallback) and
+  # image_privacy.py's `slice` verifies both `strategy.job-total` and
+  # `matrix.shards` fail-closed so no slice can be dropped. A matrix job's
+  # output is the last shard's to set it, so every shard reports a status that
+  # is true of the whole list once all shards succeed, and Quality gate needs
+  # this job's result to be success: a failed, cancelled or timed out shard
+  # fails the gate (docs/ci.md#image-privacy-scan).
   image-privacy:
     needs: changes
     if: needs.changes.outputs.has-images == 'true'
-    name: Image privacy · ${{ matrix.shard }}/8
+    name: Image privacy · ${{ matrix.shard }}/${{ matrix.shards }}
     runs-on: ubuntu-24.04
     # One 45-minute job was cancelled before it finished 735 images (quality
-    # run 43781503794); eight shards of 90 minutes give a list sixteen times
-    # that runner time. The templates' size, and so the real cost, is not
-    # known outside the secret.
+    # run 43781503794); up to eight shards of 90 minutes give large PRs sixteen
+    # times that runner time alongside the two-sided Cauchy-Schwarz C engine.
+    # The templates' size, and so the real cost, is not known outside the secret.
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+      matrix: ${{ fromJSON(needs.changes.outputs.image-privacy-matrix) }}
     outputs:
       status: ${{ steps.scan.outputs.status || steps.slice.outputs.status || steps.plan.outputs.status }}
     steps:
@@ -655,21 +1181,23 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+          filter: blob:none
       - name: List added or changed images
         id: plan
         env:
           TEMPLATES_CONFIGURED: ${{ secrets.NATIVE_QA_PRIVACY_TEMPLATES != '' }}
         run: python3 scripts/ci/image_privacy.py plan --list "$RUNNER_TEMP/image-privacy/images" --output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
-      # strategy.job-total is the matrix's real job count, so a matrix edited to
-      # fewer jobs than the script's eight slices is refused instead of leaving
-      # slices unscanned. An empty slice records "scanned" here, without the secret.
+      # strategy.job-total is the matrix's real job count; checking it against
+      # both matrix.shards and the planned image count refuses any dropped shard.
+      # An empty slice records "scanned" here, without the secret.
       - name: Take this shard's slice of the list
         id: slice
         if: steps.plan.outputs.status == 'scan'
         env:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
-        run: python3 scripts/ci/image_privacy.py slice --list "$RUNNER_TEMP/image-privacy/images" --slice "$RUNNER_TEMP/image-privacy/slice" --shard "$SHARD" --shards "$SHARDS" --output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+          EXPECTED_SHARDS: ${{ matrix.shards }}
+        run: python3 scripts/ci/image_privacy.py slice --list "$RUNNER_TEMP/image-privacy/images" --slice "$RUNNER_TEMP/image-privacy/slice" --shard "$SHARD" --shards "$SHARDS" --expected-shards "$EXPECTED_SHARDS" --output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
       # The Ubuntu archive's signed package; the scan's C engine uses the runner's compiler.
       # The helper reads the image's own Ubuntu source file alone, as the setup
       # action's install step does, and runs each apt command once under its deadline.
@@ -708,7 +1236,7 @@ jobs:
   # its result and, for each Linux label, the pair of the release leg's answer
   # and this job's word (docs/ci-artifacts.md).
   package-transfer:
-    needs: [changes, rust-release]
+    needs: [changes, rust-release-linux]
     if: needs.changes.outputs.product == 'true' && needs.changes.outputs.seed-only != 'true'
     name: Package transfer · ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
@@ -727,7 +1255,7 @@ jobs:
             target: aarch64-unknown-linux-gnu
     # A leg's word under its own label: `verified`, which only the verification
     # writes, as its last act, or `held`, which the plan writes for a package
-    # its release leg did not upload. As in rust-release, a leg leaves the
+    # its release leg did not upload. As in rust-release-linux, a leg leaves the
     # other label's value empty.
     outputs:
       linux-x86_64-transfer: ${{ steps.verify.outputs.linux-x86_64-transfer || steps.plan.outputs.linux-x86_64-transfer }}
@@ -736,13 +1264,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          filter: blob:none
+          sparse-checkout: scripts
       # Before any action reads them: an upload must come with an artifact ID
       # of at most fifteen digits without a leading zero and a whole SHA-256,
       # and a held package with neither. Anything else fails here, by name.
       - name: Read what the release leg handed on and refuse anything malformed
         id: plan
         env:
-          RELEASE_OUTPUTS_JSON: ${{ toJSON(needs.rust-release.outputs) }}
+          RELEASE_OUTPUTS_JSON: ${{ toJSON(needs.rust-release-linux.outputs) }}
           PACKAGE_TARGET: ${{ matrix.target }}
         run: python3 scripts/ci/packages.py plan --target "$PACKAGE_TARGET" --output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
       # The four libraries the executable links beside the C and GCC runtime,
@@ -804,7 +1334,7 @@ jobs:
   quality:
     name: Quality gate
     if: always()
-    needs: [changes, ci-tests, agent-tooling, rust-format, rust-debug, rust-clippy, rust-release, package-transfer, rust-arch, image-privacy, website]
+    needs: [changes, ci-tests, agent-tooling, rust-format, rust-build-macos, rust-test-macos, rust-build-ubuntu, rust-test-ubuntu, rust-build-arch, rust-test-arch, rust-clippy, rust-release-linux, rust-release-macos, package-transfer, image-privacy, website]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

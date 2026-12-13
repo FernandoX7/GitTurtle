@@ -5,6 +5,7 @@ import contextlib
 import importlib.util
 import io
 import lzma
+import math
 import os
 import random
 import shutil
@@ -15,6 +16,10 @@ import threading
 import unittest
 from pathlib import Path
 from unittest import mock
+
+_SCRIPTS_DIR = str(Path(__file__).resolve().parents[1])
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
 
 from native_qa import frames, privacy
 
@@ -70,13 +75,222 @@ class EngineTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as cache, mock.patch.dict(os.environ, {"XDG_CACHE_HOME": cache}):
             binary = privacy.helper()
             self.assertTrue(binary.is_relative_to(Path(cache)))
-            self.assertEqual(privacy.helper(build=False), binary)  # cached per source digest
+            self.assertEqual(privacy.helper(build=False), binary)  # cached per source/compiler/flags digest
             for invert in (False, True):
                 frame, width, height, template = synthetic(invert=invert)
                 ours = privacy.ncc_python(frame, width, height, *template)
                 theirs = privacy.ncc_c(binary, frame, width, height, {"t": template}, privacy.THRESHOLD)["t"]
                 self.assertEqual((theirs["at"], theirs["sign"], theirs["hits"]), (ours["at"], ours["sign"], ours["hits"]))
                 self.assertAlmostEqual(theirs["best"], ours["best"], places=3)
+
+    @staticmethod
+    def _correlated_patch(template: bytes, target_corr: float, seed: int = 19) -> bytes:
+        """Build a uint8 patch with variance >> 16 and exact NCC close to `target_corr` (positive or negative)."""
+        rng = random.Random(seed)
+        n = len(template)
+        mean_t = sum(template) / n
+        t = [v - mean_t for v in template]
+        norm_t = math.sqrt(sum(v * v for v in t))
+        u = [v / norm_t for v in t]
+        raw_noise = [rng.gauss(0.0, 1.0) for _ in range(n)]
+        mean_n = sum(raw_noise) / n
+        z = [v - mean_n for v in raw_noise]
+        proj = sum(zi * ui for zi, ui in zip(z, u))
+        z = [zi - proj * ui for zi, ui in zip(z, u)]
+        norm_z = math.sqrt(sum(v * v for v in z))
+        v = [zi / norm_z for zi in z]
+        sin_part = math.sqrt(max(0.0, 1.0 - target_corr * target_corr))
+        amp = 32.0 * math.sqrt(n)
+        mixed = [target_corr * ui + sin_part * vi for ui, vi in zip(u, v)]
+        return bytes(max(0, min(255, int(round(128.0 + amp * val)))) for val in mixed)
+
+    @staticmethod
+    def _paste(frame: bytearray, width: int, patch: bytes, tw: int, th: int, x: int, y: int) -> None:
+        for r in range(th):
+            frame[(y + r) * width + x:(y + r) * width + x + tw] = patch[r * tw:(r + 1) * tw]
+
+    def _assert_parity(self, theirs: dict, ours: dict, threshold: float = privacy.THRESHOLD) -> None:
+        self.assertEqual(theirs["hits"], ours["hits"], (theirs, ours))
+        self.assertEqual(len(theirs["hit_list"]), len(ours["hit_list"]), (theirs, ours))
+        for (tx, ty, tc), (ox, oy, oc) in zip(theirs["hit_list"], ours["hit_list"]):
+            self.assertEqual((tx, ty), (ox, oy))
+            self.assertAlmostEqual(tc, oc, places=3)
+        if ours["hits"] > 0:
+            self.assertEqual((theirs["at"], theirs["sign"]), (ours["at"], ours["sign"]))
+            self.assertAlmostEqual(theirs["best"], ours["best"], places=3)
+        else:
+            self.assertLess(theirs["best"], threshold)
+
+    @unittest.skipUnless(HAVE_CC, "no C compiler")
+    def test_c_engine_two_sided_polarity_and_boundary_parity_with_python(self) -> None:
+        with tempfile.TemporaryDirectory() as cache, mock.patch.dict(os.environ, {"XDG_CACHE_HOME": cache}):
+            binary = privacy.helper()
+            self.assertIsNotNone(binary)
+            rng = random.Random(101)
+            tw, th = 24, 12
+            # High-contrast template with concentrated energy in early rows to stress row-energy pruning.
+            tpl_bytes = bytearray()
+            for r in range(th):
+                span = 120 if r < 4 else 40
+                for _ in range(tw):
+                    tpl_bytes.append(128 + rng.randint(-span, span))
+            template = (bytes(tpl_bytes), tw, th)
+
+            # 1. Both positive (+) and inverted dark-mode (-) hits in the same frame.
+            width, height = 140, 70
+            frame = bytearray([128] * (width * height))
+            self._paste(frame, width, bytes(tpl_bytes), tw, th, 16, 10)
+            inverted = bytes(255 - p for p in tpl_bytes)
+            self._paste(frame, width, inverted, tw, th, 84, 38)
+            ours = privacy.ncc_python(bytes(frame), width, height, *template)
+            theirs = privacy.ncc_c(binary, bytes(frame), width, height, {"t": template}, privacy.THRESHOLD)["t"]
+            self.assertEqual(ours["hits"], 2)
+            self.assertEqual({h[2] > 0 for h in ours["hit_list"]}, {True, False})
+            self._assert_parity(theirs, ours)
+
+            # 2. Near-threshold boundary cases on BOTH positive and negative polarities around 0.80.
+            for target in (0.815, 0.804, 0.796, 0.785, -0.815, -0.804, -0.796, -0.785):
+                with self.subTest(target_corr=target):
+                    patch = self._correlated_patch(bytes(tpl_bytes), target, seed=40 + int(abs(target) * 1000))
+                    buf = bytearray([128] * (90 * 44))
+                    self._paste(buf, 90, patch, tw, th, 30, 14)
+                    ours = privacy.ncc_python(bytes(buf), 90, 44, *template, privacy.THRESHOLD)
+                    theirs = privacy.ncc_c(binary, bytes(buf), 90, 44, {"t": template}, privacy.THRESHOLD)["t"]
+                    expected_hits = 1 if abs(target) > privacy.THRESHOLD else 0
+                    self.assertEqual(ours["hits"], expected_hits, (target, ours))
+                    if expected_hits:
+                        self.assertEqual(theirs["sign"], "-" if target < 0 else "+")
+                    self._assert_parity(theirs, ours)
+
+    @unittest.skipUnless(HAVE_CC, "no C compiler")
+    def test_c_engine_flat_window_skip_matches_python(self) -> None:
+        with tempfile.TemporaryDirectory() as cache, mock.patch.dict(os.environ, {"XDG_CACHE_HOME": cache}):
+            binary = privacy.helper()
+            tw, th = 20, 10
+            rng = random.Random(202)
+            raw = [rng.choice((-1, 1)) for _ in range(tw * th)]
+            # High-contrast template (+/- 50 around 128).
+            tpl = bytes(128 + 50 * v for v in raw)
+            # Low-contrast exact copy (stddev = 3.0 < 4.0 -> var = 9 * n < 16 * n -> MUST skip).
+            flat_copy = bytes(128 + 3 * v for v in raw)
+            # Above-threshold contrast copy (stddev = 6.0 > 4.0 -> var = 36 * n >= 16 * n -> MUST match).
+            visible_copy = bytes(128 + 6 * v for v in raw)
+
+            width, height = 120, 50
+            buf = bytearray([128] * (width * height))
+            self._paste(buf, width, flat_copy, tw, th, 10, 10)
+            self._paste(buf, width, visible_copy, tw, th, 70, 20)
+            ours = privacy.ncc_python(bytes(buf), width, height, tpl, tw, th)
+            theirs = privacy.ncc_c(binary, bytes(buf), width, height, {"t": (tpl, tw, th)}, privacy.THRESHOLD)["t"]
+            self.assertEqual((ours["hits"], ours["at"]), (1, [70, 20]))
+            self._assert_parity(theirs, ours)
+
+            # Frame with ONLY the flat copy must yield 0 hits in both engines.
+            flat_only = bytearray([128] * (width * height))
+            self._paste(flat_only, width, flat_copy, tw, th, 10, 10)
+            ours_flat = privacy.ncc_python(bytes(flat_only), width, height, tpl, tw, th)
+            theirs_flat = privacy.ncc_c(binary, bytes(flat_only), width, height, {"t": (tpl, tw, th)}, privacy.THRESHOLD)["t"]
+            self.assertEqual((ours_flat["hits"], theirs_flat["hits"]), (0, 0))
+
+    @unittest.skipUnless(HAVE_CC, "no C compiler")
+    def test_c_engine_threaded_determinism_and_strip_boundary_nms(self) -> None:
+        with tempfile.TemporaryDirectory() as cache, mock.patch.dict(os.environ, {"XDG_CACHE_HOME": cache}):
+            binary = privacy.helper()
+            rng = random.Random(303)
+            # Taller than the 128-row parallel strip size so multi-threaded strips straddle hits.
+            width, height = 100, 290
+            frame = bytearray(rng.randint(110, 145) for _ in range(width * height))
+            templates = {}
+            specs = [
+                ("pos", 18, 10, (20, 30), False),
+                ("neg_dark", 20, 10, (45, 125), True),   # straddles y=128 strip boundary
+                ("clean_a", 16, 8, None, False),
+                ("clean_b", 22, 12, None, False),
+                ("neg_boundary", 16, 10, (30, 250), True),
+                ("flat_tpl", 14, 8, None, None),
+            ]
+            for name, tw, th, pos, invert in specs:
+                if invert is None:
+                    patch = bytes([77] * (tw * th))
+                else:
+                    patch = bytes(rng.randrange(256) for _ in range(tw * th))
+                    if pos is not None:
+                        placed = bytes(255 - p for p in patch) if invert else patch
+                        self._paste(frame, width, placed, tw, th, pos[0], pos[1])
+                templates[name] = (patch, tw, th)
+
+            single = privacy.ncc_c(binary, bytes(frame), width, height, templates, privacy.THRESHOLD, threads=1)
+            multi = privacy.ncc_c(binary, bytes(frame), width, height, templates, privacy.THRESHOLD, threads=4)
+            self.assertEqual(list(single), list(templates))
+            self.assertEqual(single, multi)
+            for name, (data, tw, th) in templates.items():
+                ours = privacy.ncc_python(bytes(frame), width, height, data, tw, th, privacy.THRESHOLD)
+                self._assert_parity(single[name], ours)
+
+            # Verify raw stdout ordering is strictly deterministic across --threads 1, --threads 4, and NCC_THREADS=4.
+            with tempfile.TemporaryDirectory() as scratch:
+                root = Path(scratch)
+                (root / "frame.raw").write_bytes(frame)
+                base_args = [str(root / "frame.raw"), str(width), str(height), str(privacy.THRESHOLD)]
+                for i, (data, tw, th) in enumerate(templates.values()):
+                    (root / f"{i}.raw").write_bytes(data)
+                    base_args += [str(root / f"{i}.raw"), str(tw), str(th)]
+                out_1 = subprocess.run([str(binary), "--threads", "1", *base_args], capture_output=True, text=True, check=True).stdout
+                out_4 = subprocess.run([str(binary), "--threads", "4", *base_args], capture_output=True, text=True, check=True).stdout
+                out_env = subprocess.run([str(binary), *base_args], capture_output=True, text=True, check=True,
+                                         env={**os.environ, "NCC_THREADS": "4"}).stdout
+                self.assertEqual(out_1, out_4)
+                self.assertEqual(out_1, out_env)
+                tpl_indices = [int(line.split()[1]) for line in out_4.splitlines() if line.startswith("tpl ")]
+                self.assertEqual(tpl_indices, list(range(len(templates))))
+                bad = subprocess.run([str(binary), "--threads", "0", *base_args], capture_output=True, text=True, check=False)
+                self.assertEqual(bad.returncode, 2)
+
+    @unittest.skipUnless(HAVE_CC, "no C compiler")
+    def test_helper_falls_back_from_march_native_and_keys_cache_by_compiler_and_flags(self) -> None:
+        real_cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            cache = root / "cache"
+            wrapper = root / "fallback_cc.sh"
+            wrapper.write_text(
+                f"#!/bin/sh\n"
+                f"for arg in \"$@\"; do\n"
+                f"  if [ \"$arg\" = \"-march=native\" ] || [ \"$arg\" = \"-ffast-math\" ]; then\n"
+                f"    echo \"unsupported flag $arg\" >&2\n"
+                f"    exit 1\n"
+                f"  fi\n"
+                f"done\n"
+                f"exec \"{real_cc}\" \"$@\"\n"
+            )
+            wrapper.chmod(0o755)
+            with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(cache), "CC": str(real_cc)}):
+                fast_bin = privacy.helper()
+            with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(cache), "CC": str(wrapper)}):
+                fallback_bin = privacy.helper()
+                self.assertEqual(privacy.helper(build=False), fallback_bin)
+            self.assertNotEqual(fast_bin, fallback_bin)
+            frame, width, height, template = synthetic(invert=True)
+            result = privacy.ncc_c(fallback_bin, frame, width, height, {"t": template}, privacy.THRESHOLD, threads=2)["t"]
+            self.assertEqual((result["at"], result["sign"], result["hits"]), ([30, 12], "-", 1))
+
+    def test_threads_per_image_bounds_total_threads_by_jobs(self) -> None:
+        cases = [
+            (1, 1, (1, 1)),
+            (1, 8, (1, 1)),
+            (4, 1, (1, 4)),
+            (4, 2, (2, 2)),
+            (4, 3, (3, 1)),
+            (4, 8, (4, 1)),
+            (8, 2, (2, 4)),
+            (8, 3, (3, 2)),
+            (8, 0, (1, 1)),
+        ]
+        for jobs, count, expected in cases:
+            with self.subTest(jobs=jobs, count=count):
+                workers, per_image = privacy.threads_per_image(jobs, count)
+                self.assertEqual((workers, per_image), expected)
+                self.assertLessEqual(workers * per_image, max(1, jobs))
 
 
 class PackTest(unittest.TestCase):

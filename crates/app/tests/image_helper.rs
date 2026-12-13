@@ -3,13 +3,13 @@
 //! 14 and 16 of the security review in
 //! `docs/development/2026-11-02-linux-avif-jpeg2000-architecture.md`.
 //!
-//! Uses `gitturtle::pdf_helper` and `gitturtle::image_helper` from the app's library target directly.
+//! Uses `gitturtle_helper::pdf_helper` and `gitturtle_helper::image_helper` directly.
 #![cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 
-use gitturtle::{image_helper, pdf_helper};
+use gitturtle_helper::{image_helper, pdf_helper};
 
 /// Checked-in codec fixtures from the preview crate, and the hostile inputs
 /// its tests build, rebuilt here from the same issues.
@@ -217,7 +217,10 @@ mod real {
     use super::image_helper::{Client, Failure};
     use super::pdf_helper::{DEADLINE, HELPER_FLAG, HelperCommand, Runner, Slots};
 
-    const BINARY: &str = env!("CARGO_BIN_EXE_gitturtle");
+    fn binary() -> std::ffi::OsString {
+        std::env::var_os("CARGO_BIN_EXE_gitturtle")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_gitturtle").into())
+    }
     const MIB: u64 = 1024 * 1024;
 
     /// One image through the client and the real binary, with the app's
@@ -225,7 +228,7 @@ mod real {
     fn decode(bytes: &[u8], edge: u32) -> (Result<ImageReply, Failure>, Duration) {
         let format = confined_image_format(bytes).expect("a confined format");
         let command = HelperCommand::new(
-            BINARY,
+            binary(),
             [
                 HELPER_FLAG.to_string(),
                 PROTOCOL_VERSION.to_string(),
@@ -530,7 +533,7 @@ mod real {
         let started = Instant::now();
         let mut child = {
             // Dropped once spawned, so only the helper holds the write end.
-            let mut command = Command::new(BINARY);
+            let mut command = Command::new(binary());
             command
                 .args([
                     HELPER_FLAG.to_string(),
@@ -682,7 +685,7 @@ mod real {
     fn the_call_sites_decode_avif_and_jp2_in_the_real_helper_and_never_in_process() {
         let command = || {
             HelperCommand::new(
-                BINARY,
+                binary(),
                 [
                     HELPER_FLAG.to_string(),
                     PROTOCOL_VERSION.to_string(),

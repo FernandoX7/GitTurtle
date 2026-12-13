@@ -27,7 +27,7 @@ On Linux (x86-64 and AArch64), [hayro](https://github.com/LaurenzV/hayro)
 renders the page and extracts its text inside GitTurtle's own helper process,
 never in the app: [`pdf_view::prepare_page`](../crates/app/src/pdf_view.rs)
 starts one helper per page through the client in
-[`pdf_helper.rs`](../crates/app/src/pdf_helper.rs), writes the captured bytes
+[`pdf_helper.rs`](../crates/helper/src/pdf_helper.rs), writes the captured bytes
 to its standard input and reads one bounded reply of pixels, page count and
 text. The helper confines itself before it reads a byte (resource limits,
 `no_new_privs` and a seccomp allow-list with no file, network or process

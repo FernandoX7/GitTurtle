@@ -2222,6 +2222,7 @@ mod tests {
                     .arg(&root)
                     .env("GIT_CONFIG_GLOBAL", "/dev/null")
                     .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .env("GIT_CONFIG_PARAMETERS", "'core.fsync=none'")
                     .args(&args)
                     .status()
                     .unwrap();
@@ -2289,6 +2290,7 @@ mod tests {
                     .arg(&root)
                     .env("GIT_CONFIG_GLOBAL", "/dev/null")
                     .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .env("GIT_CONFIG_PARAMETERS", "'core.fsync=none'")
                     .args(&args)
                     .status()
                     .unwrap();

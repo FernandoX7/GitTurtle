@@ -1,0 +1,21 @@
+[package]
+name = "gitturtle-helper"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Enables helper test hooks for crates/app/tests/* integration suites; off in production builds.
+test-support = []
+
+[dependencies]
+gitturtle-preview = { path = "../preview" }
+anyhow = "1"
+
+[target.'cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
+libc = "0.2"
+rustix = { version = "1.1", features = ["event", "fs", "process", "stdio", "thread"] }

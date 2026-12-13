@@ -617,5 +617,5 @@ impl Element for TravellingRow {
 }
 
 #[cfg(test)]
-#[path = "motion_tests.rs"]
+#[path = "motion_tests/mod.rs"]
 mod tests;

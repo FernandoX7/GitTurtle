@@ -1,5 +1,5 @@
 """Behavioral tests for cache identity, bounded cleanup and miss recovery."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hashlib
 import importlib.util
 import json
@@ -80,20 +80,20 @@ UBUNTU_PROBERS = {
     # its own and leaves this version as it is: read the features with the row.
     "x11 2.21.0": ({"x11": ("libx11-xcb-dev", "libx11-dev")}, ("pkg-config",)),
     # fontconfig, unless its dlopen feature or RUST_FONTCONFIG_DLOPEN is on.
-    "yeslogic-fontconfig-sys 6.0.1": ({"fontconfig": "libfontconfig-dev"}, ("pkg-config",)),
+    "yeslogic-fontconfig-sys 6.0.2": ({"fontconfig": "libfontconfig-dev"}, ("pkg-config",)),
 }
 
 
 # The locked versions whose sources the flags identity's read set was taken from
 # (cmake left Cargo.lock with aws-lc-sys; its variables stay keyed defensively).
-FLAG_CRATES = {"cc": "1.4.5", "pkg-config": "0.3.34"}
+FLAG_CRATES = {"cc": "1.14.0", "pkg-config": "0.3.34"}
 # The names each of them looks up as <VAR>_<target>, <VAR>_<target with
 # underscores>, HOST_<VAR> or TARGET_<VAR>, and <VAR>, with the line of src/lib.rs
 # that asks for each.
 FLAG_TARGETED = {
-    # Build::target_envs builds the four forms (4296 to 4307).
-    "cc": {"AR": 3707, "ARFLAGS": 3690, "CC": 3268, "CFLAGS": 2137, "CXX": 3266, "CXXFLAGS": 2137, "CXXSTDLIB": 3630,
-           "NVCC": 3409, "RANLIB": 3748, "RANLIBFLAGS": 3737},
+    # Build::target_envs builds the four forms (5833 to 5851).
+    "cc": {"AR": 5098, "ARFLAGS": 5079, "CC": 4575, "CFLAGS": 3092, "CPPFLAGS": 3091, "CXX": 4573, "CXXFLAGS": 3092,
+           "CXXSTDLIB": 4958, "CXXSTDLIB_STATIC": 5035, "NVCC": 4719, "RANLIB": 5143, "RANLIBFLAGS": 5132},
     # getenv_target_os (947 to 960).
     "cmake": {"CMAKE": 901, "CMAKE_GENERATOR": 513, "CMAKE_PREFIX_PATH": 572, "CMAKE_TOOLCHAIN_FILE": 451,
               "EMCMAKE": 913, "EMMAKE": 926},
@@ -102,26 +102,28 @@ FLAG_TARGETED = {
                    "PKG_CONFIG_SYSROOT_DIR": 741},
 }
 # The names read in one form. cc: src/lib.rs unless another file is named;
-# CC_ENABLE_DEBUG_OUTPUT is command_helpers.rs:48, RUSTC target/llvm.rs:279 and
-# target/parser.rs:581, the CARGO_CFG_TARGET_ names target/parser.rs:60 to 67
-# and lib.rs:2225. pkg-config: src/lib.rs.
+# CC_ENABLE_DEBUG_OUTPUT is command_helpers.rs:56, RUSTC target/llvm.rs:277 and
+# target/parser.rs:609, CARGO_ENCODED_RUSTFLAGS build_env.rs:169, the
+# *_DEPLOYMENT_TARGET names target/apple.rs:28 to 32, and the CARGO_CFG_TARGET_
+# names target/parser.rs:61 to 68 and lib.rs:3229. pkg-config: src/lib.rs.
 FLAG_SINGLE = {
-    "cc": {"CRATE_CC_NO_DEFAULTS": 2110, "CC_KNOWN_WRAPPER_CUSTOM": 3595, "CROSS_COMPILE": 3929, "CC_SHELL_ESCAPED_FLAGS": 4202,
-           "CC_FORCE_DISABLE": 4353, "SDKROOT": 4369, "MACOSX_DEPLOYMENT_TARGET": 4526, "IPHONEOS_DEPLOYMENT_TARGET": 4538,
-           "WATCHOS_DEPLOYMENT_TARGET": 4543, "TVOS_DEPLOYMENT_TARGET": 4547, "XROS_DEPLOYMENT_TARGET": 4551,
-           "WASM_MUSL_SYSROOT": 4568, "WASI_SYSROOT": 4579, "WASI_SDK_PATH": 4670, "PAUTHTEST_SYSROOT": 4683,
-           "PAUTHTEST_RESOURCE_DIR": 4698, "CC_ENABLE_DEBUG_OUTPUT": 48, "RUSTC": 279, "CARGO_ENCODED_RUSTFLAGS": 2777,
-           "CARGO_TRIM_PATHS_SCOPE": 2797, "CARGO_TRIM_PATHS_REMAP": 2800, "RUSTC_WRAPPER": 3540, "RUSTC_LINKER": 3935,
-           "CARGO_CFG_TARGET_FEATURE": 2225, "CARGO_CFG_TARGET_ARCH": 60, "CARGO_CFG_TARGET_VENDOR": 61,
-           "CARGO_CFG_TARGET_OS": 62, "CARGO_CFG_TARGET_ENV": 63, "CARGO_CFG_TARGET_ABI": 67},
+    "cc": {"CRATE_CC_NO_DEFAULTS": 3035, "CC_KNOWN_WRAPPER_CUSTOM": 4918, "CROSS_COMPILE": 5474, "CC_SHELL_ESCAPED_FLAGS": 5611,
+           "CC_FORCE_DISABLE": 5897, "SDKROOT": 5913, "MACOSX_DEPLOYMENT_TARGET": 28, "IPHONEOS_DEPLOYMENT_TARGET": 29,
+           "TVOS_DEPLOYMENT_TARGET": 30, "WATCHOS_DEPLOYMENT_TARGET": 31, "XROS_DEPLOYMENT_TARGET": 32,
+           "WASM_MUSL_SYSROOT": 6103, "WASI_SYSROOT": 6114, "WASI_SDK_PATH": 6236, "PAUTHTEST_SYSROOT": 6249,
+           "PAUTHTEST_RESOURCE_DIR": 6264, "CC_ENABLE_DEBUG_OUTPUT": 56, "RUSTC": 277, "CARGO_ENCODED_RUSTFLAGS": 169,
+           "CARGO_TRIM_PATHS_SCOPE": 3865, "CARGO_TRIM_PATHS_REMAP": 3866, "RUSTC_WRAPPER": 4857, "RUSTC_LINKER": 5483,
+           "CARGO_CFG_SANITIZE": 3733, "CARGO_CFG_TARGET_FEATURE": 3229, "CARGO_CFG_TARGET_ARCH": 61,
+           "CARGO_CFG_TARGET_VENDOR": 62, "CARGO_CFG_TARGET_OS": 63, "CARGO_CFG_TARGET_ENV": 64, "CARGO_CFG_TARGET_ABI": 68},
     "pkg-config": {"PKG_CONFIG_PATH_FOR_TARGET": 380, "PKG_CONFIG_ALL_STATIC": 784, "PKG_CONFIG_ALL_DYNAMIC": 786, "SYSROOT": 898},
 }
 # The forms built around a caller's name: cmake's DEP_<dependency>_ROOT (567) and
 # pkg-config's <LIBRARY>_NO_PKG_CONFIG (597), <LIBRARY>_STATIC (780) and <LIBRARY>_DYNAMIC (782).
 FLAG_CALLER_FORMS = ("DEP_AWS_LC_ROOT", "OPENSSL_NO_PKG_CONFIG", "FREETYPE2_STATIC", "FREETYPE2_DYNAMIC")
 # What the compilers and the linker read themselves, and rustc's and Cargo's own settings.
-FLAG_OTHERS = ("CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "LIBRARY_PATH", "CPPFLAGS", "LDFLAGS", "RUSTC_BOOTSTRAP",
-               "RUSTFLAGS", "RUSTDOCFLAGS", "CARGO_INCREMENTAL")
+FLAG_OTHERS = ("CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "LIBRARY_PATH", "LDFLAGS",
+               "RUSTC_WORKSPACE_WRAPPER", "RUSTC_BOOTSTRAP", "RUSTC_FORCE_RUSTC_VERSION",
+               "RUSTFLAGS", "RUSTDOCFLAGS", "CARGO_ENCODED_RUSTDOCFLAGS", "CARGO_INCREMENTAL")
 # Read by the three crates and out of the identity all the same: Cargo sets
 # each for every build script, so the job's value never reaches one; and PATH,
 # whose selected tools the native identity keys.
@@ -249,25 +251,36 @@ class UbuntuRunner:
         self.probes = self.state / "probes"
         self.pc_path = self.state / "pc_path"
         self.pc_path.write_text(f"{self.pc}:/usr/lib/pkgconfig:/usr/share/pkgconfig\n")
-        self.script(self.bin / "dpkg-query", f"printf '%s\\n' \"$@\" >> {shlex.quote(str(self.queries))}\n"
-                                           f"exec /bin/cat {shlex.quote(str(self.snapshot))}")
+        self._custom_scripts = set()
+        self._tool_versions = {}
+        self._custom_probes = set()
+        self._write_script(self.bin / "dpkg-query", f"printf '%s\\n' \"$@\" >> {shlex.quote(str(self.queries))}\n"
+                                                    f"exec /bin/cat {shlex.quote(str(self.snapshot))}")
         for name in TOOL_NAMES:
             self.tool(name)
 
-    def script(self, path, body):
+    def _write_script(self, path, body):
         path.write_text(f"#!/bin/sh\n{body}\n")
         path.chmod(0o755)
 
+    def script(self, path, body):
+        self._write_script(path, body)
+        self._custom_scripts.add(Path(path).resolve())
+
     def tool(self, name, *, directory=None, variant="13", version=None):
         """Put `name` on PATH as a link to the real file `name-variant`; returns that file."""
-        answer = shlex.quote(version or f"{name} (Ubuntu) {variant}.0\nconfigured for the fixture\n")
+        text = version or f"{name} (Ubuntu) {variant}.0\nconfigured for the fixture\n"
+        answer = shlex.quote(text)
         real = self.real / f"{name}-{variant}"
         module = shlex.quote(str(self.state / "modversion-")) + '"$2"'
-        self.script(real, f'case "$*" in\n  --version) printf \'%s\' {answer}; exit 0 ;;\n'
-                          f'  "--variable pc_path pkg-config") exec /bin/cat {shlex.quote(str(self.pc_path))} ;;\n'
-                          f'  "--modversion "*)\n    printf \'%s\\n\' "$0 $*" >> {shlex.quote(str(self.probes))}\n'
-                          f'    [ "$#" -eq 2 ] && [ -f {module} ] || {{ echo "Package $2 was not found" >&2; exit 1; }}\n'
-                          f'    . {module}\n    exit 0 ;;\nesac\nexit 64')
+        self._write_script(real, f'case "$*" in\n  --version) printf \'%s\' {answer}; exit 0 ;;\n'
+                                 f'  "--variable pc_path pkg-config") exec /bin/cat {shlex.quote(str(self.pc_path))} ;;\n'
+                                 f'  "--modversion "*)\n    printf \'%s\\n\' "$0 $*" >> {shlex.quote(str(self.probes))}\n'
+                                 f'    [ "$#" -eq 2 ] && [ -f {module} ] || {{ echo "Package $2 was not found" >&2; exit 1; }}\n'
+                                 f'    . {module}\n    exit 0 ;;\nesac\nexit 64')
+        resolved_real = real.resolve()
+        self._custom_scripts.discard(resolved_real)
+        self._tool_versions[resolved_real] = text.encode("utf-8", "surrogateescape")
         link = (directory or self.bin) / name
         link.unlink(missing_ok=True)
         link.symlink_to(real)
@@ -279,21 +292,56 @@ class UbuntuRunner:
         answer.unlink(missing_ok=True)
         if action is not None:
             answer.write_text(action + "\n")
+            self._custom_probes.add(name)
+        else:
+            self._custom_probes.discard(name)
+
+    def execute(self, command, *, real, cwd=None, timeout=120, env=None):
+        """Answer unmodified stand-in commands in-process; delegate overridden scripts and custom probes to `real`."""
+        if command and command[0] == "dpkg-query":
+            found = shutil.which("dpkg-query")
+            if found is not None:
+                resolved = Path(found).resolve()
+                if resolved == (self.bin / "dpkg-query").resolve() and resolved not in self._custom_scripts:
+                    with self.queries.open("a", encoding="utf-8") as stream:
+                        for arg in command[1:]:
+                            stream.write(f"{arg}\n")
+                    return self.snapshot.read_bytes()
+        elif command:
+            candidate = Path(command[0])
+            if candidate.is_absolute():
+                resolved = candidate.resolve()
+                if resolved in self._tool_versions and resolved not in self._custom_scripts:
+                    rest = command[1:]
+                    if rest == ["--version"]:
+                        return self._tool_versions[resolved]
+                    if rest == ["--variable", "pc_path", "pkg-config"]:
+                        return self.pc_path.read_bytes()
+                    if len(rest) == 2 and rest[0] == "--modversion" and rest[1] not in self._custom_probes:
+                        with self.probes.open("a", encoding="utf-8") as stream:
+                            stream.write(f"{command[0]} --modversion {rest[1]}\n")
+                        raise subprocess.CalledProcessError(
+                            1, command, output=b"", stderr=f"Package {rest[1]} was not found\n".encode())
+        return real(command, cwd=cwd, timeout=timeout, env=env)
 
     @contextmanager
-    def environment(self, *earlier, later=(), variables=None):
+    def environment(self, *earlier, later=(), variables=None, in_process=True):
         path = os.pathsep.join(str(directory) for directory in (*earlier, self.bin, *later))
+        real = cache.run
+        run_patch = (patch.object(cache, "run", side_effect=lambda command, **kwargs: self.execute(command, real=real, **kwargs))
+                     if in_process else nullcontext())
         with patch.dict(os.environ, {"PATH": path}), \
-                patch.object(cache, "UBUNTU_LOCAL_DIRECTORIES", tuple(str(directory) for directory in self.local)):
+                patch.object(cache, "UBUNTU_LOCAL_DIRECTORIES", tuple(str(directory) for directory in self.local)), \
+                run_patch:
             # No PKG_CONFIG variable of the machine the tests run on, only the test's own.
             for name in [name for name in os.environ if "PKG_CONFIG" in name]:
                 del os.environ[name]
             os.environ.update(variables or {})
             yield
 
-    def native(self, *earlier, later=(), variables=None):
+    def native(self, *earlier, later=(), variables=None, in_process=True):
         """The native digest and the lines the step prints, with `earlier` directories first on PATH and `later` last."""
-        with self.environment(*earlier, later=later, variables=variables), patch("builtins.print") as shown:
+        with self.environment(*earlier, later=later, variables=variables, in_process=in_process), patch("builtins.print") as shown:
             native, lines = cache.native_identity("Linux")
         # The identity prints nothing itself: prepare prints its lines, and the comparison only what differs.
         shown.assert_not_called()
@@ -335,6 +383,25 @@ class CacheFixture(unittest.TestCase):
         toolchain = patch.object(cache, "toolchain_identity", return_value={"rustc": "rustc", "target": "x86_64-unknown-linux-gnu"})
         toolchain.start()
         self.addCleanup(toolchain.stop)
+        self._ls_files_cache = {}
+
+    def cached_ls_files(self, real, command, **kwargs):
+        """Cache `git ls-files -z` in `self.root` while `.git/index` is unchanged."""
+        cwd = kwargs.get("cwd")
+        if command == ["git", "ls-files", "-z"] and cwd is not None and Path(cwd).resolve() == self.root.resolve():
+            index = self.root / ".git/index"
+            try:
+                stat_info = index.stat()
+                key = (stat_info.st_ino, stat_info.st_size, stat_info.st_mtime_ns)
+            except OSError:
+                key = None
+            if key is not None and key in self._ls_files_cache:
+                return self._ls_files_cache[key]
+            out = real(command, **kwargs)
+            if key is not None:
+                self._ls_files_cache = {key: out}
+            return out
+        return real(command, **kwargs)
 
     def file(self, path, content=b"x"):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -454,6 +521,21 @@ class CacheFixture(unittest.TestCase):
             self.assertNotEqual((self.root / doc).stat().st_mtime_ns, cache.VENDOR_MTIME_NS)
             self.file(self.root / doc, b"doc v2\n")
         self.assertEqual(self.prepared()["CI_RUST_CACHE_KEY"], before)
+        # Non-workspace docs/ and website/ Cargo files (e.g., docs/benchmarks/) stay
+        # out of keyed_inputs so sparse checkouts omitting them match full checkouts.
+        for excluded in (
+            "docs/benchmarks/bench-sample/Cargo.toml",
+            "docs/benchmarks/bench-sample/Cargo.lock",
+            "website/sample/Cargo.toml",
+        ):
+            self.file(self.root / excluded, b"[package]\nname = \"scratch\"\n")
+            subprocess.run(["git", "-C", str(self.root), "add", excluded], check=True)
+        self.assertEqual(self.prepared()["CI_RUST_CACHE_KEY"], before)
+        # Even when omitted from disk (as in sparse-checkout), source_identity stays identical.
+        (self.root / "docs/benchmarks/bench-sample/Cargo.toml").unlink()
+        (self.root / "docs/benchmarks/bench-sample/Cargo.lock").unlink()
+        (self.root / "website/sample/Cargo.toml").unlink()
+        self.assertEqual(self.prepared()["CI_RUST_CACHE_KEY"], before)
 
     def test_both_upstream_steps_root_at_crates_and_keep_members_out(self):
         steps = (ROOT / ".github/actions/setup-rust/action.yml").read_text().split("uses: Swatinem/rust-cache@")[1:]
@@ -489,12 +571,12 @@ class CacheFixture(unittest.TestCase):
                     [step for step in steps if "phase: finish" in step])
 
         quality_setup, quality_finish = setup_steps("quality.yml")
-        # The Ubuntu and macOS tests, their Clippy, their release builds and Arch.
-        self.assertEqual(len(quality_setup), 4)
+        # Build-once macOS, Ubuntu, and Arch jobs, Clippy, plus split Linux/macOS release builds.
+        self.assertEqual(len(quality_setup), 6)
         self.assertTrue(all("vendor-reuse: true" in step for step in quality_setup))
         self.assertFalse(any("vendor-reuse" in step for step in quality_finish))
         release_setup, _ = setup_steps("release.yml")
-        self.assertTrue(release_setup)
+        self.assertEqual(len(release_setup), 2)
         for workflow in sorted((ROOT / ".github/workflows").glob("*.yml")):
             if workflow.name != "quality.yml":
                 with self.subTest(workflow=workflow.name):
@@ -516,7 +598,7 @@ class CacheFixture(unittest.TestCase):
         self.assertIn("CACHE_VENDOR_REUSE: ${{ inputs.vendor-reuse }}", steps[prepare])
         self.assertEqual(sum("CACHE_VENDOR_REUSE" in step for step in steps), 2)
 
-    def arch_key(self, versions, rustc, profile="debug", environ=None):
+    def arch_key(self, versions, rustc, profile="debug", environ=None, *, ls_files=None):
         """prepare's key in the Arch container, with pacman and rustc answered by the fixture."""
         real = cache.run
         commands = []
@@ -527,6 +609,8 @@ class CacheFixture(unittest.TestCase):
                 return "".join(f"{name} {versions[name]}\n" for name in command[2:]).encode()
             if command == ["rustc", "-vV"]:
                 return rustc.encode()
+            if ls_files is not None and command == ["git", "ls-files", "-z"]:
+                return ls_files
             return real(command, **kwargs)
 
         settings = {"CACHE_PROFILE": profile, "RUNNER_OS": "Linux", "CACHE_CONTAINER": "archlinux",
@@ -545,11 +629,14 @@ class CacheFixture(unittest.TestCase):
         rustc = "rustc 1.98.0 (abc 2026-09-01)\nbinary: rustc\nhost: x86_64-unknown-linux-gnu\nrelease: 1.98.0\n"
         baseline = self.arch_key(versions, rustc)
         self.assertRegex(baseline, r"^debug-archlinux-[0-9a-f]{64}$")
+        # The tracked file list never changes below; reuse one real `git ls-files -z` across the ~150 flag/package variations.
+        ls_files = cache.run(["git", "ls-files", "-z"], cwd=self.root)
         # Checkout times, product sources, unkeyed packages and unrelated
         # environment keep the entry.
         self.file(self.root / "crates/app/src/main.rs", b"changed product source")
         self.assertEqual(baseline, self.arch_key(versions, rustc, environ={"CARGO_TERM_COLOR": "always", "GITHUB_SHA": "f" * 40,
-                                                                            "CARGO_TARGET_DIR": str(self.base / "elsewhere")}))
+                                                                            "CARGO_TARGET_DIR": str(self.base / "elsewhere")},
+                                                 ls_files=ls_files))
         changes = {
             "target": lambda: (versions, rustc.replace("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"), "debug", None),
             "toolchain": lambda: (versions, rustc.replace("1.98.0", "1.99.0"), "debug", None),
@@ -565,13 +652,13 @@ class CacheFixture(unittest.TestCase):
         for label, change in changes.items():
             with self.subTest(change=label):
                 changed_versions, changed_rustc, profile, environ = change()
-                key = self.arch_key(changed_versions, changed_rustc, profile, environ)
+                key = self.arch_key(changed_versions, changed_rustc, profile, environ, ls_files=ls_files)
                 self.assertNotIn(key, keys)
                 keys.add(key)
         for path in ("Cargo.lock", "Cargo.toml", "crates/app/Cargo.toml", "vendor/tool/native/source.c"):
             with self.subTest(change=path):
                 self.file(self.root / path, b"changed " + path.encode())
-                key = self.arch_key(versions, rustc)
+                key = self.arch_key(versions, rustc, ls_files=ls_files)
                 self.assertNotIn(key, keys)
                 keys.add(key)
         # A changed key finds at best an older entry by prefix, never the exact
@@ -595,9 +682,11 @@ class CacheFixture(unittest.TestCase):
 
     def test_arch_keys_every_library_the_job_installs_and_never_the_whole_inventory(self):
         text = (ROOT / ".github/workflows/quality.yml").read_text()
-        job = text.split("\n  rust-arch:\n", 1)[1].split("\n  image-privacy:\n", 1)[0]
-        command = re.search(r"pacman -Su ((?:[^\n]*\\\n)+[^\n]*)\n", job).group(1)
-        installed = set(command.replace("\\", " ").split()) - {"--noconfirm", "--noprogressbar", "--needed"}
+        job = text.split("\n  rust-build-arch:\n", 1)[1].split("\n  rust-test-arch:\n", 1)[0]
+        runtime_cmd = re.search(r"pacman -Su ((?:[^\n]*\\\n)+[^\n]*)\n", job).group(1)
+        build_cmd = re.search(r"pacman -S ((?:[^\n]*\\\n)+[^\n]*)\n", job).group(1)
+        flags = {"--noconfirm", "--noprogressbar", "--needed"}
+        installed = (set(runtime_cmd.replace("\\", " ").split()) | set(build_cmd.replace("\\", " ").split())) - flags
         # Tools whose versions never reach compiled output; rustup's toolchain
         # is keyed by `rustc -vV` instead.
         tools = {"base-devel", "git", "openssh", "python", "rustup", "ca-certificates"}
@@ -670,7 +759,7 @@ class CacheFixture(unittest.TestCase):
         # comment's words do not find it, and neither does a step that lost the call.
         packages = [step for step in steps if "python3 scripts/ci/apt_install.py " in step]
         self.assertEqual([step.split("\n", 1)[0] for step in packages], ["Install Linux native build dependencies"])
-        for step in (packages[0], next(step for step in steps if "rustup show active-toolchain" in step)):
+        for step in (packages[0], next(step for step in steps if "rustup toolchain install" in step)):
             self.assertIn("&& inputs.container == ''", step.split("\n", 2)[1])
         validation = steps[0]
         self.assertIn('case "$CACHE_CONTAINER" in ""|archlinux) ;; *) exit 2 ;; esac', validation)
@@ -750,14 +839,19 @@ class CacheFixture(unittest.TestCase):
         else:
             runner, path = None, os.environ["PATH"]
         real, answers = cache.run, {("pacman", "-Q"): b"gcc 15.2.1-1\n", ("xcodebuild", "-version"): b"Xcode 26.3\n",
-                                    ("xcrun", "--sdk"): b"26.3\n", ("xcrun", "clang"): b"clang 21\n", ("sw_vers", "-buildVersion"): b"25D125\n"}
+                                    ("xcrun", "--sdk"): b"26.3\n", ("xcrun", "clang"): b"clang 21\n",
+                                    ("sw_vers", "-productVersion"): b"26.2.1\n"}
         # As the setup phase left it on every lane: the pinned toolchain, alone.
         rustup = FakeRustup([PinnedToolchainAlone.PINNED], PinnedToolchainAlone.PINNED)
 
         def answer(command, **kwargs):
             if command[0] == "rustup":
                 return rustup(command, **kwargs)
-            return answers[tuple(command[:2])] if tuple(command[:2]) in answers else real(command, **kwargs)
+            if tuple(command[:2]) in answers:
+                return answers[tuple(command[:2])]
+            if runner is not None:
+                return runner.execute(command, real=lambda cmd, **kw: self.cached_ls_files(real, cmd, **kw), **kwargs)
+            return self.cached_ls_files(real, command, **kwargs)
 
         return {"system": system, "prepare": prepare, "finish": finish, "runner": runner, "rows": rows, "path": path, "answer": answer,
                 "rustup": rustup}
@@ -780,13 +874,20 @@ class CacheFixture(unittest.TestCase):
                 patch.object(cache, "bound_payload", return_value={"save": True, "reason": "within budget"}) as bound:
             if lane["runner"]:
                 lane["runner"].snapshot.write_text(snapshot_text(lane["rows"]))
+            real_identity, computed = cache.cache_identity, []
+
+            def track_identity():
+                result = real_identity()
+                computed.append(result)
+                return result
+
             with patch.dict(os.environ, {**base, **lane["prepare"]}, clear=True), patch("sys.argv", ["cache.py", "prepare"]), \
-                    patch("builtins.print") as keyed:
-                before = cache.cache_identity()["key"]
+                    patch.object(cache, "cache_identity", side_effect=track_identity), patch("builtins.print") as keyed:
                 cache.main()
+            self.assertEqual(len(computed), 1)
             prepared = [line for call in keyed.call_args_list for line in " ".join(map(str, call.args)).split("\n")]
             exports = dict(line.split("=", 1) for line in Path(self.env["GITHUB_ENV"]).read_text().splitlines())
-            self.assertEqual(exports["CI_RUST_CACHE_KEY"], before)
+            self.assertEqual(exports["CI_RUST_CACHE_KEY"], computed[0]["key"])
             between()
             if lane["runner"]:
                 lane["runner"].snapshot.write_text(snapshot_text(lane["rows"]))
@@ -883,8 +984,8 @@ class CacheFixture(unittest.TestCase):
             return [f"- libc6-dev:arm64={version}", digests[0], f"+ libc6-dev:arm64={version}+updated", digests[1]]
 
         changed("native", native, between=lambda lane: lambda: lane["rows"]["libc6-dev:arm64"].__setitem__(0, version + "+updated"))
-        with patch.object(cache, "toolchain_identity", side_effect=[{"rustc": "rustc", "target": "x86_64-unknown-linux-gnu"}] * 2
-                          + [{"rustc": "updated", "target": "x86_64-unknown-linux-gnu"}]):
+        with patch.object(cache, "toolchain_identity", side_effect=[{"rustc": "rustc", "target": "x86_64-unknown-linux-gnu"},
+                          {"rustc": "updated", "target": "x86_64-unknown-linux-gnu"}]):
             changed("toolchain", [])
         # A flag by its name, never its value: one that appeared, one that changed and one that went.
         changed("flags", ["Flag variables that differ: RUSTFLAGS"], compare={"RUSTFLAGS": f"--cfg {secret}"})
@@ -1232,28 +1333,47 @@ class CacheFixture(unittest.TestCase):
 
     def test_only_the_jobs_whose_key_holds_the_pin_install_nextest_from_the_cached_archive(self):
         workflows = {name: (ROOT / ".github/workflows" / name).read_text() for name in ("quality.yml", "release.yml")}
-        command = ('python3 scripts/ci/tools.py install-nextest --directory "$RUNNER_TEMP/cargo-nextest" '
-                   '--path-file "$GITHUB_PATH" --archive-cache "$CI_RUST_CACHE_TOOL_ARCHIVES"')
+        build_command = ('python3 scripts/ci/tools.py install-nextest --directory "$RUNNER_TEMP/cargo-nextest" '
+                         '--path-file "$GITHUB_PATH" --archive-cache "$CI_RUST_CACHE_TOOL_ARCHIVES" '
+                         '--copy-archive "$RUNNER_TEMP/nextest-bundle"')
+        shard_command = ('python3 scripts/ci/tools.py install-nextest --directory "$RUNNER_TEMP/cargo-nextest" '
+                         '--path-file "$GITHUB_PATH" --archive-cache "$RUNNER_TEMP/nextest-bundle" --offline --direct')
         installing = {name: job for name, job in setup_jobs(workflows["quality.yml"]).items() if "install-nextest" in job}
-        self.assertEqual(sorted(installing), ["rust-arch", "rust-debug"])
+        self.assertEqual(sorted(installing), ["rust-build-arch", "rust-build-macos", "rust-build-ubuntu"])
         for name, job in installing.items():
             with self.subTest(job=name):
                 steps = job.split("\n      - ")[1:]
                 (install,) = [step.split("\n      #")[0] for step in steps if "install-nextest" in step]
-                self.assertEqual([line.split(" -- ", 1)[1] for line in re.findall(r"^        run: (.*)$", install, re.M)], [command])
+                self.assertEqual([line.split(" -- ", 1)[1] for line in re.findall(r"^        run: (.*)$", install, re.M)], [build_command])
                 # Anonymous, as before: no token, secret or variable of the step's own.
-                for unwanted in ("env:", "secrets.", "github.token", "GITHUB_TOKEN", "if:"):
+                for unwanted in ("env:", "secrets.", "github.token", "GITHUB_TOKEN"):
                     self.assertNotIn(unwanted, install)
+                self.assertEqual(
+                    re.findall(r"^        if: (.*)$", install, re.M),
+                    ["needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'"],
+                )
                 # After the setup phase that restores the entry and exports the directory, in a profile that keys the pin.
                 setups = [index for index, step in enumerate(steps) if "uses: ./.github/actions/setup-rust" in step]
                 position = next(index for index, step in enumerate(steps) if "install-nextest" in step)
                 self.assertLess(setups[0], position)
                 self.assertLess(position, setups[1])
                 self.assertEqual(set(re.findall(r"^          profile: (.*)$", job, re.M)), cache.TOOL_PROFILES)
+        # Downstream test shards have no setup-rust action and install nextest offline from the build artifact.
+        all_blocks = re.split(r"^  ([a-z][a-z0-9-]*):\n", workflows["quality.yml"].split("\njobs:\n", 1)[1], flags=re.M)
+        by_job = dict(zip(all_blocks[1::2], all_blocks[2::2]))
+        offline_jobs = {name: job for name, job in by_job.items()
+                        if "install-nextest" in job and name not in installing}
+        self.assertEqual(sorted(offline_jobs), ["rust-test-arch", "rust-test-macos", "rust-test-ubuntu"])
+        for name, job in offline_jobs.items():
+            with self.subTest(offline_job=name):
+                steps = job.split("\n      - ")[1:]
+                (install,) = [step.split("\n      #")[0] for step in steps if "install-nextest" in step]
+                self.assertEqual([line.split(" -- ", 1)[1] for line in re.findall(r"^        run: (.*)$", install, re.M)], [shard_command])
+                self.assertNotIn("uses: ./.github/actions/setup-rust", job)
         # The executable's directory is no cached path: neither the isolated Cargo home nor the target.
-        self.assertNotIn("gitturtle-cargo", command.split("--archive-cache")[0])
-        self.assertNotIn("target", command.split("--archive-cache")[0])
-        self.assertEqual(sum(text.count("install-nextest") for text in workflows.values()), 2)
+        self.assertNotIn("gitturtle-cargo", build_command.split("--archive-cache")[0])
+        self.assertNotIn("target", build_command.split("--archive-cache")[0])
+        self.assertEqual(sum(text.count("install-nextest") for text in workflows.values()), 6)
         # Clippy restores the same debug entry with the same inputs and installs nothing.
         clippy = setup_jobs(workflows["quality.yml"])["rust-clippy"]
         self.assertEqual(set(re.findall(r"^          profile: (.*)$", clippy, re.M)), cache.TOOL_PROFILES)
@@ -1809,18 +1929,24 @@ class CacheFixture(unittest.TestCase):
         self.file(self.root / "build.rs", b'use std::{env,fs,path::Path}; fn main() { fs::write(Path::new(&env::var("OUT_DIR").unwrap()).join("answer.rs"), "pub const ANSWER:u32=42;").unwrap(); }')
         self.file(self.root / "src/lib.rs", b'include!(concat!(env!("OUT_DIR"),"/answer.rs")); #[test] fn generated_answer(){assert_eq!(ANSWER,42);}')
         subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=self.root, check=True, capture_output=True)
+        def generated_answers(directory):
+            return sorted([
+                *self.paths[0].glob(f"{directory}/build/*/out/answer.rs"),
+                *self.paths[0].glob(f"{directory}/build/*/*/out/answer.rs"),
+            ])
+
         commands = [["cargo", "test", "--locked", "--offline", "--profile", profile] for profile in ("dev", "release")]
         for directory, command in zip(("debug", "release"), commands):
             first = subprocess.run(command, cwd=self.root, check=True, capture_output=True)
             self.assertIn(b"1 passed", first.stdout)
-            self.assertTrue(list(self.paths[0].glob(f"{directory}/build/*/out/answer.rs")))
+            self.assertTrue(generated_answers(directory))
         result = cache.bound_payload(self.root, self.paths, "debug-release")
         self.assertTrue(result["save"])
         for directory, command in zip(("debug", "release"), commands):
-            self.assertFalse(list(self.paths[0].glob(f"{directory}/build/*/out/answer.rs")))
+            self.assertFalse(generated_answers(directory))
             second = subprocess.run(command, cwd=self.root, check=True, capture_output=True)
             self.assertIn(b"1 passed", second.stdout)
-            self.assertTrue(list(self.paths[0].glob(f"{directory}/build/*/out/answer.rs")))
+            self.assertTrue(generated_answers(directory))
             self.assertIn(b"Compiling cache_recovery_fixture", second.stderr)
 
     @unittest.skipUnless(os.environ.get("GITTURTLE_CACHE_CARGO_QA") == "1" and shutil.which("cargo"),
@@ -1838,12 +1964,18 @@ class CacheFixture(unittest.TestCase):
         layout = self.paths[0] / host / "release"
 
         def artifacts():
-            return sorted([*layout.glob("deps/*cache_recovery_fixture*"), *layout.glob(".fingerprint/cache_recovery_fixture-*"),
-                           *layout.glob("build/cache_recovery_fixture-*/out/answer.rs")])
+            return sorted([
+                *layout.glob("deps/*cache_recovery_fixture*"),
+                *layout.glob(".fingerprint/cache_recovery_fixture-*"),
+                *layout.glob("build/cache_recovery_fixture-*/out/answer.rs"),
+                *layout.glob("build/cache_recovery_fixture/*/out/*cache_recovery_fixture*"),
+                *layout.glob("build/cache_recovery_fixture/*/fingerprint/*"),
+                *layout.glob("build/cache_recovery_fixture/*/out/answer.rs"),
+            ])
 
         built = artifacts()
-        self.assertTrue(any(path.parent.name == "deps" for path in built))
-        self.assertTrue(any(path.parent.name == ".fingerprint" for path in built))
+        self.assertTrue(any(path.parent.name in {"deps", "out"} and "cache_recovery_fixture" in path.name for path in built))
+        self.assertTrue(any(path.parent.name in {".fingerprint", "fingerprint"} for path in built))
         self.assertTrue(any(path.name == "answer.rs" for path in built))
         # Without the triple, pinned Cargo cleans only the host layout: every
         # triple-layout artifact survives, which is the hosted release no-op.
@@ -1859,7 +1991,8 @@ class CacheFixture(unittest.TestCase):
         second = subprocess.run(command, cwd=self.root, check=True, capture_output=True)
         self.assertIn(b"1 passed", second.stdout)
         self.assertIn(b"Compiling cache_recovery_fixture", second.stderr)
-        self.assertTrue(list(layout.glob("build/cache_recovery_fixture-*/out/answer.rs")))
+        self.assertTrue([*layout.glob("build/cache_recovery_fixture-*/out/answer.rs"),
+                         *layout.glob("build/cache_recovery_fixture/*/out/answer.rs")])
 
     @unittest.skipUnless(os.environ.get("GITTURTLE_CACHE_CARGO_QA") == "1" and shutil.which("cargo"),
                          "Set GITTURTLE_CACHE_CARGO_QA=1 for the real Cargo vendored-reuse fixture")
@@ -1903,8 +2036,14 @@ class CacheFixture(unittest.TestCase):
         self.assertTrue(first["save"])
         self.assertEqual(first["retained_vendor_packages"], 1)
         self.assertGreater(first["retained_vendor_bytes"], 0)
-        self.assertFalse(list(self.paths[0].glob("debug/.fingerprint/cache_member-*")))
-        self.assertTrue(list(self.paths[0].glob("debug/.fingerprint/cache_vendored-*")))
+        def fingerprints(crate_name):
+            return [
+                *self.paths[0].glob(f"debug/.fingerprint/{crate_name}-*"),
+                *self.paths[0].glob(f"debug/build/{crate_name}/*/fingerprint/*"),
+            ]
+
+        self.assertFalse(fingerprints("cache_member"))
+        self.assertTrue(fingerprints("cache_vendored"))
         # Control: kept outputs alone are not enough, checkout times dirty them.
         checkout()
         self.assertIn(b"Compiling cache_vendored", build())
@@ -2130,7 +2269,7 @@ class PinnedToolchainAlone(unittest.TestCase):
         text = (ROOT / ".github/actions/setup-rust/action.yml").read_text()
         steps = text.split("\nruns:\n", 1)[1].split("\n    - name: ")[1:]
         index = {name: next(i for i, step in enumerate(steps) if marker in step) for name, marker in {
-            "install": "rustup show active-toolchain", "alone": "cache.py toolchains", "key": "cache.py prepare",
+            "install": "rustup toolchain install", "alone": "cache.py toolchains", "key": "cache.py prepare",
             "restore": "id: restore"}.items()}
         self.assertEqual(sorted(index, key=index.get), list(index))
         self.assertEqual(index["alone"], index["install"] + 1)
@@ -2142,13 +2281,16 @@ class PinnedToolchainAlone(unittest.TestCase):
         self.assertEqual(text.count("cache.py toolchains"), 1)
 
     def test_no_other_input_of_the_restore_action_changed(self):
-        # The toolchains leave the key by leaving rustup, not by an input:
-        # turning the environment hash off would drop the lockfile hashes too.
+        # CI_RUST_CACHE_KEY is a strict superset of rust-cache's rust environment
+        # hash (including Cargo.lock, rustc -vV, and Cargo/rustc/linker flags),
+        # so both steps set add-rust-environment-hash-key: false to avoid
+        # RUST_BACKTRACE mismatches between Quality and Release.
         text = (ROOT / ".github/actions/setup-rust/action.yml").read_text()
         steps = text.split("uses: Swatinem/rust-cache@")[1:]
         shared = {"prefix-key": "gitturtle-rust-v2", "shared-key": "${{ env.CI_RUST_CACHE_KEY }}",
                   "workspaces": "crates -> ../target", "cache-bin": "false", "cache-workspace-crates": "false",
                   "cache-all-crates": "false", "cache-on-failure": "false",
+                  "add-rust-environment-hash-key": "false",
                   "env-vars": "SDKROOT MACOSX_DEPLOYMENT_TARGET PKG_CONFIG LIBRARY_PATH LDFLAGS AR",
                   "cmd-format": "${{ inputs.run-as != '' && format('setpriv --reuid={0} --regid={0} --init-groups -- {{0}}', "
                                 "inputs.run-as) || '{0}' }}"}
@@ -2169,7 +2311,7 @@ class UbuntuPackages(unittest.TestCase):
 
     def keyed(self):
         mode, keyed, *_ = self.packages()
-        self.assertEqual(mode, "closure")
+        self.assertEqual(mode, "direct")
         return keyed
 
     def key(self, text=None, **changed):
@@ -2183,21 +2325,25 @@ class UbuntuPackages(unittest.TestCase):
 
     def test_closure_of_the_real_snapshot_is_what_a_traced_build_read_and_no_tool(self):
         mode, keyed, count, installed, others, cause = self.packages()
-        self.assertEqual((mode, count, installed, others, cause), ("closure", 160, 271, 0, None))
+        self.assertEqual((mode, count, installed, others, cause), ("direct", 49, 271, 0, None))
         self.assertEqual(keyed, sorted(keyed))
         self.assertLessEqual(set(keyed), {f"{identity}={fields[0]}" for identity, fields in self.rows.items()})
         names = {line.split(":", 1)[0] for line in keyed}
         self.assertLessEqual(set(cache.UBUNTU_BUILD_PACKAGES), names)
-        # Version- and architecture-named toolchain packages no list would name,
-        # and the kernel headers libc6-dev includes.
-        self.assertLessEqual({"gcc-13", "gcc-13-aarch64-linux-gnu", "cpp-13", "g++-13", "binutils-aarch64-linux-gnu",
-                              "libc6", "libc6-dev", "linux-libc-dev", "libgcc-13-dev", "libstdc++-13-dev", "pkgconf-bin",
-                              "libclang-common-18-dev", "libllvm18", "libdav1d7", "libssl3t64"}, names)
+        self.assertLessEqual(set(cache.UBUNTU_KEYED_PACKAGES), names)
+        # Direct ABI-relevant compiler/linker/C-runtime/linked -dev packages and
+        # their lockstep (`=`) runtime libraries.
+        self.assertLessEqual({"binutils", "binutils-aarch64-linux-gnu", "gcc", "g++", "make", "pkgconf",
+                              "libc6", "libc6-dev", "linux-libc-dev", "libdav1d7", "libssl3t64",
+                              "libfreetype-dev", "libfreetype6", "libx11-dev", "libx11-6",
+                              "libxcb1-dev", "libxkbcommon-dev"}, names)
         # No CMake is a dpkg package here: the image's own is keyed as a tool.
         self.assertEqual([identity for identity in self.rows if identity.startswith("cmake")], [])
-        # The four packages the traced build read outside the closure, and the
-        # action's tools: none reaches a cached dependency output.
-        self.assertFalse(names & {"dash", "git", "libc-bin", "openssl", "openssh-client", "ca-certificates",
+        # Unrelated runtime packages that caused ARM64/x64 image splits (and the
+        # action's tools) stay strictly outside the keyed set.
+        self.assertFalse(names & {"python3", "python3.12", "libpython3.12-stdlib", "libicu74", "libsqlite3-0",
+                                  "libexpat1", "libexpat1-dev", "perl", "dpkg-dev", "tzdata", "fonts-dejavu-core",
+                                  "dash", "git", "libc-bin", "openssl", "openssh-client", "ca-certificates",
                                   "python3-pil", "desktop-file-utils", "xdg-utils"})
 
     def test_any_one_keyed_package_version_changes_the_key(self):
@@ -2210,28 +2356,41 @@ class UbuntuPackages(unittest.TestCase):
                 self.rows[identity][0] = original + "+1"
                 keys.add(self.key())
                 self.rows[identity][0] = original
-        self.assertEqual(len(keys), 161)
+        self.assertEqual(len(keys), 50)
         self.assertEqual(self.key(), baseline)
 
     def test_packages_outside_the_closure_never_change_the_key(self):
         baseline = self.key()
         outside = sorted(set(self.rows) - {line.split("=", 1)[0] for line in self.keyed()})
-        self.assertEqual(len(outside), 111)
+        self.assertEqual(len(outside), 222)
+        for noisy in ("python3.12:arm64", "libicu74:arm64", "libsqlite3-0:arm64", "libexpat1:arm64"):
+            self.assertIn(noisy, outside)
+        # Direct non-lockstep dependencies of UBUNTU_KEYED_PACKAGES must stay
+        # installed (their removal triggers fallback), while version bumps never
+        # change the key.
+        non_removable = set()
+        for name in cache.UBUNTU_KEYED_PACKAGES:
+            for identity in [k for k in self.rows if k.split(":")[0] == name]:
+                for field in self.rows[identity][2:4]:
+                    for group in cache.relation_groups(field, identity):
+                        non_removable.update(group)
         for identity in outside:
             with self.subTest(package=identity):
                 fields = self.rows[identity]
                 self.rows[identity] = [fields[0] + "+1", *fields[1:]]
                 self.assertEqual(self.key(), baseline)
-                self.rows[identity] = [fields[0], "rc ", *fields[2:]]
-                self.assertEqual(self.key(), baseline)
-                del self.rows[identity]
-                self.assertEqual(self.key(), baseline)
+                pkg_name = identity.split(":")[0]
+                if pkg_name not in non_removable:
+                    self.rows[identity] = [fields[0], "rc ", *fields[2:]]
+                    self.assertEqual(self.key(), baseline)
+                    del self.rows[identity]
+                    self.assertEqual(self.key(), baseline)
                 self.rows[identity] = fields
         # The rest of a hosted image, with its own dependencies on keyed packages.
         self.rows["azure-cli:all"] = ["2.79.0-1~noble", "ii ", "", "python3:any, libc6 (>= 2.38)", "az"]
         self.rows["firefox:amd64"] = ["1:1snap1-0ubuntu5", "ii ", "debconf", "snapd | zlib1g", ""]
         self.assertEqual(self.key(), baseline)
-        self.assertEqual(self.packages()[2:4], (160, 273))
+        self.assertEqual(self.packages()[2:4], (49, 273))
 
     def test_new_dependency_edge_brings_its_package_into_the_key(self):
         baseline = self.key()
@@ -2241,45 +2400,47 @@ class UbuntuPackages(unittest.TestCase):
         self.depend("libssl-dev:arm64", "libprobe1 (= 1.0-1)")
         edged = self.key()
         self.assertNotEqual(edged, baseline)
-        self.assertLessEqual({"libprobe1:arm64=1.0-1", "libprobe-data:all=1.0-1"}, set(self.keyed()))
-        self.assertEqual(len(self.keyed()), 162)
-        # Reached through a Pre-Depends edge as well, and keyed by version from then on.
+        self.assertIn("libprobe1:arm64=1.0-1", set(self.keyed()))
+        # Non-recursive: libprobe1's transitive libprobe-data stays out of the key.
+        self.assertNotIn("libprobe-data:all=1.0-1", set(self.keyed()))
+        self.assertEqual(len(self.keyed()), 50)
+        # Reached through a lockstep Pre-Depends edge as well, and keyed by version from then on.
         self.rows["libssl-dev:arm64"][3] = self.rows["libssl-dev:arm64"][3].replace(", libprobe1 (= 1.0-1)", "")
         self.assertEqual(self.key(), baseline)
-        self.rows["libssl-dev:arm64"][2] = "libprobe1"
+        self.rows["libssl-dev:arm64"][2] = "libprobe1 (= 1.0-1)"
         self.assertEqual(self.key(), edged)
-        self.rows["libprobe-data:all"][0] = "1.0-2"
+        self.rows["libprobe1:arm64"][0] = "1.0-2"
         self.assertNotIn(self.key(), {baseline, edged})
 
     def test_dependency_spellings_of_the_real_snapshot_all_resolve(self):
         keyed = set(self.keyed())
-        # `perl:any` (dpkg-dev) and `python3:any` (libvulkan-dev).
-        self.assertIn("dpkg-dev:all", {line.split("=")[0] for line in keyed})
-        self.assertLessEqual({"perl:arm64=" + self.rows["perl:arm64"][0], "python3:arm64=" + self.rows["python3:arm64"][0]}, keyed)
-        # `libc6-dev | libc-dev` (build-essential): one alternative by name, the
-        # other through the versioned `Provides: libc-dev (= 2.39-0ubuntu8.12)`.
+        # `libc6-dev | libc-dev` (build-essential): resolved and directly keyed.
         self.assertIn("libc-dev (= 2.39-0ubuntu8.12)", self.rows["libc6-dev:arm64"][4])
         self.assertIn("libc6-dev:arm64=2.39-0ubuntu8.12", keyed)
-        # A group with one installed alternative of eight (fontconfig-config).
-        self.assertIn("fonts-dejavu-core | fonts-liberation |", self.rows["fontconfig-config:arm64"][3])
-        self.assertIn("fonts-dejavu-core:all=2.37-8", keyed)
+        # Non-ABI transitive deps (`perl`, `python3`, `fonts-dejavu-core`) are
+        # no longer pulled into the key, even though their grammar resolves.
+        for excluded in ("dpkg-dev:all", "perl:arm64", "python3:arm64", "fonts-dejavu-core:all"):
+            self.assertNotIn(excluded, {line.split("=")[0] for line in keyed})
+        # Every valid dpkg dependency spelling resolves cleanly without fallback;
+        # only lockstep (`=`) direct deps enter the keyed set.
         spellings = {
-            "qualifier": ("libprobe1:any (>= 1.0)", {"libprobe1:arm64": ""}),
-            "versioned Provides": ("libprobe-abi", {"libprobe1:arm64": "libprobe (= 1.0-1), libprobe-abi (= 3)"}),
-            "plain Provides": ("libprobe-abi (>> 2)", {"libprobe1:arm64": "libprobe-abi"}),
-            "two installed alternatives, both followed": ("libprobe1 | libprobe2 (<< 9)", {"libprobe1:arm64": "", "libprobe2:arm64": ""}),
-            "one installed alternative of two": ("libprobe-absent (<= 2) | libprobe1", {"libprobe1:arm64": ""}),
-            "one name on two architectures": ("libprobe1", {"libprobe1:arm64": "", "libprobe1:armhf": ""}),
-            "a name and a provider of it": ("libprobe1", {"libprobe1:arm64": "", "libprobe-ng:arm64": "libprobe1 (= 1.0-1)"}),
+            "qualifier": ("libprobe1:any (>= 1.0)", {"libprobe1:arm64": ""}, False),
+            "versioned Provides": ("libprobe-abi", {"libprobe1:arm64": "libprobe (= 1.0-1), libprobe-abi (= 3)"}, False),
+            "plain Provides": ("libprobe-abi (>> 2)", {"libprobe1:arm64": "libprobe-abi"}, False),
+            "two installed alternatives": ("libprobe1 | libprobe2 (<< 9)", {"libprobe1:arm64": "", "libprobe2:arm64": ""}, False),
+            "one installed alternative of two": ("libprobe-absent (<= 2) | libprobe1", {"libprobe1:arm64": ""}, False),
+            "lockstep on two architectures": ("libprobe1 (= 1.0-1)", {"libprobe1:arm64": "", "libprobe1:armhf": ""}, True),
+            "lockstep virtual Provides": ("libprobe-abi (= 1.0-1)", {"libprobe1:arm64": "libprobe-abi (= 1.0-1)"}, True),
         }
-        for label, (term, added) in spellings.items():
+        for label, (term, added, enters_key) in spellings.items():
             with self.subTest(spelling=label):
                 self.rows = snapshot_rows()
                 for identity, provides in added.items():
                     self.rows[identity] = ["1.0-1", "ii ", "", "", provides]
                 self.assertEqual(set(self.keyed()), keyed)
                 self.depend("libdav1d-dev:arm64", term)
-                self.assertEqual(set(self.keyed()) - keyed, {f"{identity}=1.0-1" for identity in added})
+                expected_added = {f"{identity}=1.0-1" for identity in added} if enters_key else set()
+                self.assertEqual(set(self.keyed()) - keyed, expected_added)
 
     def test_root_that_is_missing_or_not_installed_fails_the_step(self):
         for root in cache.UBUNTU_BUILD_PACKAGES:
@@ -2403,7 +2564,7 @@ class UbuntuPackages(unittest.TestCase):
                   "tools": {name: tool and {"path": tool["path"], "version": tool["version"]} for name, tool in UBUNTU_TOOLS.items()}}
         self.rows = snapshot_rows()
         hashed["packages"] = self.keyed()
-        self.assertEqual(self.key(), cache.digest(b"closure\n" + json.dumps(hashed, sort_keys=True).encode()))
+        self.assertEqual(self.key(), cache.digest(b"direct\n" + json.dumps(hashed, sort_keys=True).encode()))
 
     def fallbacks(self):
         """Every cause that sends the key to the inventory: label -> (snapshot, the cause the warning names)."""
@@ -2432,10 +2593,21 @@ class UbuntuPackages(unittest.TestCase):
                                                        "nothing installed satisfies 'libdav1d7' of libdav1d-dev:arm64"),
             "a closure member that is only unpacked": (edited(lambda: self.rows["libssl3t64:arm64"].__setitem__(1, "iU ")),
                                                        "libssl3t64:arm64 is in dpkg state 'iU ', not installed"),
-            "an alternative whose configuration is left": (
+            "a lockstep dependency whose configuration is left": (
                 edited(lambda: (self.rows.__setitem__("libprobe1:arm64", ["1.0-1", "rc ", "", "", ""]),
-                                self.depend("libssl-dev:arm64", "libssl3t64 | libprobe1"))),
+                                self.depend("libssl-dev:arm64", "libprobe1 (= 1.0-1)"))),
                 "libprobe1:arm64 is in dpkg state 'rc ', not installed"),
+            "a non-lockstep dependency whose configuration is left": (
+                edited(lambda: (self.rows.__setitem__("libprobe1:arm64", ["1.0-1", "rc ", "", "", ""]),
+                                self.depend("libssl-dev:arm64", "libprobe1 (>= 1.0)"))),
+                "nothing installed satisfies 'libprobe1' of libssl-dev:arm64"),
+            "a lockstep virtual dependency that is unpacked only": (
+                edited(lambda: (self.rows.__setitem__("libprobe-provider:arm64", ["1.0-1", "iU ", "", "", "libprobe-virt (= 1.0-1)"]),
+                                self.depend("libssl-dev:arm64", "libprobe-virt (= 1.0-1)"))),
+                "libprobe-provider:arm64 is in dpkg state 'iU ', not installed"),
+            "an ABI package missing from snapshot": (
+                edited(lambda: self.rows.pop("libfreetype-dev:arm64")),
+                "Ubuntu ABI package libfreetype-dev is not installed"),
             "a second architecture that is half installed": (
                 edited(lambda: self.rows.__setitem__("clang:armhf", ["1:18.0-59~exp2", "iH ", "", "", ""])),
                 "clang:armhf is in dpkg state 'iH ', not installed"),
@@ -2482,22 +2654,32 @@ class UbuntuPackages(unittest.TestCase):
                         self.assertNotEqual(self.key(text=changed), key, line)
 
     def test_fallback_keys_status_and_can_never_equal_a_closure_key(self):
-        # A snapshot of the closure alone: both modes then key the same lines.
+        # A snapshot of the direct ABI set alone: both modes then key the same lines.
         keyed = self.keyed()
-        self.rows = {identity: fields for identity, fields in self.rows.items() if f"{identity}={fields[0]}" in keyed}
-        self.assertEqual(len(self.rows), 160)
-        closure = self.key()
+        self.rows = {identity: [fields[0], fields[1], "", "", fields[4]]
+                     for identity, fields in self.rows.items() if f"{identity}={fields[0]}" in keyed}
+        self.assertEqual(len(self.rows), 49)
+        # Re-link lockstep runtime packages so direct mode resolves all 49 entries.
+        orig = snapshot_rows()
+        for identity in self.rows:
+            kept_deps = []
+            for group in (orig[identity][3].split(",") if orig[identity][3] else ()):
+                m = cache.DPKG_EXACT_DEPENDENCY.fullmatch(group.strip(" "))
+                if m and any(k.split(":")[0] == m.group(1) for k in self.rows):
+                    kept_deps.append(group.strip(" "))
+            self.rows[identity][3] = ", ".join(kept_deps)
+        direct = self.key()
         self.assertEqual(self.keyed(), keyed)
         self.depend("libssl-dev:arm64", "libprobe1 [amd64]")
         mode, inventory, *_ = self.packages()
         self.assertEqual((mode, inventory), ("inventory", keyed))
         fallback = self.key()
-        self.assertNotEqual(fallback, closure)
+        self.assertNotEqual(fallback, direct)
         # The fallback keys every line's status too.
-        self.rows["perl:arm64"][1] = "hi "
+        self.rows["make:arm64"][1] = "hi "
         held = self.packages()
-        self.assertIn(f"perl:arm64={self.rows['perl:arm64'][0]} [hi ]", held[1])
-        self.assertEqual(held[2:5], (159, 159, 1))
+        self.assertIn(f"make:arm64={self.rows['make:arm64'][0]} [hi ]", held[1])
+        self.assertEqual(held[2:5], (48, 48, 1))
         self.assertNotEqual(self.key(), fallback)
         # A line that names no package is keyed whole.
         text = snapshot_text(self.rows) + "garbage\n"
@@ -2595,7 +2777,7 @@ class UbuntuPackages(unittest.TestCase):
 
     def test_dpkg_cmake_takes_the_whole_inventory_because_the_closure_no_longer_keys_it(self):
         closure = self.key()
-        self.assertEqual(self.packages()[:3], ("closure", self.keyed(), 160))
+        self.assertEqual(self.packages()[:3], ("direct", self.keyed(), 49))
         # apt's cmake back, as the earlier container had it, with the package only it needs.
         self.rows["cmake:arm64"] = list(APT_CMAKE)
         self.rows["cmake-data:all"] = ["3.28.3-1build7", "ii ", "", "", ""]
@@ -2606,7 +2788,7 @@ class UbuntuPackages(unittest.TestCase):
         self.assertEqual(shown[:3], [f"::warning::Ubuntu cache key fell back to the complete package inventory: {cause}",
                                      "Ubuntu native key mode: inventory", "Keyed Ubuntu packages: 273 of 273 installed"])
         self.assertNotEqual(key, closure)
-        # Its version is then keyed, as every other line's is; in the closure mode nothing would hold it.
+        # Its version is then keyed, as every other line's is; in direct mode nothing would hold it.
         self.assertIn("cmake:arm64=3.28.3-1build7", keyed)
         self.rows["cmake:arm64"][0] = "3.28.3-1build8"
         self.assertNotEqual(self.key(), key)
@@ -2614,9 +2796,9 @@ class UbuntuPackages(unittest.TestCase):
         self.rows["cmake:arm64"][1] = "rc "
         self.assertEqual(self.packages()[5], cause)
         del self.rows["cmake:arm64"]
-        self.assertEqual((self.packages()[0], self.key()), ("closure", closure))
+        self.assertEqual((self.packages()[0], self.key()), ("direct", closure))
         self.rows["cmake-extras:all"] = ["1.7-1", "ii ", "", "", "cmake-modules"]
-        self.assertEqual((self.packages()[0], self.key()), ("closure", closure))
+        self.assertEqual((self.packages()[0], self.key()), ("direct", closure))
 
 
 class UbuntuNativeIdentity(unittest.TestCase):
@@ -2631,14 +2813,22 @@ class UbuntuNativeIdentity(unittest.TestCase):
 
     def test_one_snapshot_feeds_the_key_and_every_printed_line_is_a_hashed_value(self):
         native, lines = self.runner.native()
+        # Verify the stand-in shell scripts also match the in-process fast path as real subprocesses.
+        with self.runner.environment(in_process=False):
+            self.assertEqual(cache.run(cache.DPKG_SNAPSHOT).decode("utf-8", "surrogateescape"), UBUNTU_SNAPSHOT)
+            self.assertEqual(cache.tool_identity("cc")["version"], "cc (Ubuntu) 13.0\nconfigured for the fixture\n")
+            self.assertEqual(cache.run([str(self.runner.bin / "pkg-config"), "--variable", "pc_path", "pkg-config"]),
+                             self.runner.pc_path.read_bytes())
+        # Reset queries after the smoke check so the query-count assertions below see only the two native() calls.
+        self.runner.queries.write_text("\n".join(self.runner.queries.read_text().splitlines()[:2]) + "\n")
         # One query, in the format every part reads.
         self.assertEqual(self.runner.queries.read_text().splitlines(), [
             "-W", r"-f=${Package}:${Architecture}\t${Version}\t${db:Status-Abbrev}\t${Pre-Depends}\t${Depends}\t${Provides}\n"])
         start, end = lines.index("::group::Keyed Ubuntu packages"), lines.index("::endgroup::")
-        self.assertEqual(lines[:start], ["Ubuntu native key mode: closure", "Keyed Ubuntu packages: 160 of 271 installed"])
+        self.assertEqual(lines[:start], ["Ubuntu native key mode: direct", "Keyed Ubuntu packages: 49 of 271 installed"])
         keyed = lines[start + 1:end]
         self.assertEqual(keyed, cache.ubuntu_packages(UBUNTU_SNAPSHOT)[1])
-        self.assertEqual((len(keyed), keyed[0], keyed[-1]), (160, "binutils-aarch64-linux-gnu:arm64=2.42-4ubuntu2.10", "zlib1g:arm64=1:1.3.dfsg-3.1ubuntu2.3"))
+        self.assertEqual((len(keyed), keyed[0], keyed[-1]), (49, "binutils-aarch64-linux-gnu:arm64=2.42-4ubuntu2.10", "pkgconf:arm64=1.8.1-2build1"))
         tools = {}
         expected = []
         for name in TOOL_NAMES:
@@ -2657,7 +2847,7 @@ class UbuntuNativeIdentity(unittest.TestCase):
         hashed = {"packages": keyed, "tools": tools, "pc_path": pc_path, "pc_files": {str(self.runner.pc): []},
                   "probes": UBUNTU_PROBES,
                   "local": {str(directory): [] for directory in self.runner.local}}
-        self.assertEqual(native, cache.digest(b"closure\n" + json.dumps(hashed, sort_keys=True).encode()))
+        self.assertEqual(native, cache.digest(b"direct\n" + json.dumps(hashed, sort_keys=True).encode()))
         self.assertEqual(self.runner.native()[0], native)
         self.assertEqual(len(self.runner.queries.read_text().splitlines()), 4)
 
@@ -2741,7 +2931,7 @@ class UbuntuNativeIdentity(unittest.TestCase):
 
     def test_directories_a_pkg_config_variable_names_are_listed_by_content_under_its_name(self):
         closure, clean = self.runner.native()
-        self.assertEqual(clean[0], "Ubuntu native key mode: closure")
+        self.assertEqual(clean[0], "Ubuntu native key mode: direct")
         first, second, absent, blocked = (self.base / name for name in ("first", "second", "absent", "blocked"))
         first.mkdir()
         second.mkdir()
@@ -2924,7 +3114,7 @@ class UbuntuNativeIdentity(unittest.TestCase):
         selected = str(self.runner.bin / "pkg-config")
         asked = [f"{selected} --modversion {name}" for name in ("aws-lc", "libcrypto-awslc")]
         self.assertEqual(self.runner.probes.read_text().splitlines(), asked)
-        self.assertEqual(lines[0], "Ubuntu native key mode: closure")
+        self.assertEqual(lines[0], "Ubuntu native key mode: direct")
         self.assertEqual(lines[-5:-3], ["Keyed pkg-config probe aws-lc: absent", "Keyed pkg-config probe libcrypto-awslc: absent"])
         # Status 1 is pkg-config's own answer for a name it cannot resolve; success is its version, whatever it is.
         for action, answer in (("exit 1", None), ("echo 1.61.0", "1.61.0"), ("printf '1.61.0\\n\\n'", "1.61.0\n"), ("true", "")):
@@ -3060,7 +3250,7 @@ class FlagsIdentity(unittest.TestCase):
 
     def test_every_form_the_three_crates_build_changes_the_digest(self):
         targeted = [name for names in FLAG_TARGETED.values() for name in names]
-        self.assertEqual(len(targeted), 21)
+        self.assertEqual(len(targeted), 23)
         forms = [form for name in targeted for form in (
             name, f"HOST_{name}", f"TARGET_{name}", f"{name}_x86_64-unknown-linux-gnu", f"{name}_x86_64_unknown_linux_gnu",
             f"{name}_thumbv8m_main_none_eabi")]
@@ -3152,8 +3342,10 @@ class FlagsIdentity(unittest.TestCase):
                                         "PKG_CONFIG_PATH_FOR_TARGET", "PKG_CONFIG_ALL_STATIC", "PKG_CONFIG_ALL_DYNAMIC"})
         self.assertEqual(cache.FLAG_NAMES, {*(single - under_prefix), *FLAG_OTHERS,
                                             *(kind + name for name in targeted for kind in ("", "HOST_", "TARGET_"))})
-        self.assertEqual(cache.FLAG_PREFIXES, (*(name + "_" for name in targeted), "CMAKE", "PKG_CONFIG",
-                                               "CARGO_BUILD_", "CARGO_PROFILE_", "CARGO_TARGET_"))
+        self.assertEqual(cache.FLAG_PREFIXES, (*(name + "_" for name in targeted), "LDFLAGS_", "CMAKE", "PKG_CONFIG",
+                                               "CARGO_BUILD_", "CARGO_PROFILE_", "CARGO_TARGET_",
+                                               "CARGO_UNSTABLE_", "CARGO_PATCH_", "CARGO_SOURCE_",
+                                               "CARGO_ENV_", "CARGO_REGISTRIES_"))
         self.assertEqual(cache.FLAG_FORMS.pattern, r"DEP_.+_ROOT|.+_(?:NO_PKG_CONFIG|STATIC|DYNAMIC)")
         self.assertEqual(cache.FLAG_EXCLUDED, {"CARGO_TARGET_DIR"})
 
@@ -3273,8 +3465,10 @@ class UbuntuKeyPreconditions(unittest.TestCase):
 
     def test_no_job_installs_packages_after_the_setup_action_took_its_snapshot(self):
         workflows = {name: (ROOT / ".github/workflows" / name).read_text() for name in ("quality.yml", "release.yml")}
-        self.assertEqual(sorted(setup_jobs(workflows["quality.yml"])), ["rust-arch", "rust-clippy", "rust-debug", "rust-release"])
-        self.assertEqual(sorted(setup_jobs(workflows["release.yml"])), ["build"])
+        self.assertEqual(sorted(setup_jobs(workflows["quality.yml"])),
+                         ["rust-build-arch", "rust-build-macos", "rust-build-ubuntu",
+                          "rust-clippy", "rust-release-linux", "rust-release-macos"])
+        self.assertEqual(sorted(setup_jobs(workflows["release.yml"])), ["build-linux", "build-macos"])
         for name, text in workflows.items():
             with self.subTest(workflow=name):
                 self.assertEqual(later_installs(text), [], "a job that uses the setup action installs packages itself: "
@@ -3343,6 +3537,8 @@ class UbuntuKeyPreconditions(unittest.TestCase):
                 cache.restored()
             exported = dict(line.split("=", 1) for line in gh_env.read_text(encoding="utf-8").splitlines() if "=" in line)
             self.assertEqual(exported.get("CI_RUST_CACHE_HIT"), "true")
+            self.assertEqual(gh_out.read_text(encoding="utf-8").strip(), "cache-hit=true")
+            gh_out.write_text("", encoding="utf-8")
 
             env["CI_RUST_CACHE_HIT"] = "true"
             with (
@@ -3355,6 +3551,454 @@ class UbuntuKeyPreconditions(unittest.TestCase):
                 self.assertEqual(cache.main(), 0)
             self.assertEqual(gh_out.read_text(encoding="utf-8").strip(), "save=false")
             self.assertEqual(rec.call_args.kwargs["details"]["reason"], "exact cache hit already stored")
+
+
+class CargoV2LayoutTests(unittest.TestCase):
+    """Cargo 1.100+ V2 build-dir (`build/<pkg>/<hash>/{out,fingerprint,run}`) accounting & V1 fallback."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        base = Path(self.temp.name).resolve()
+        self.root = base / "workspace"
+        self.root.mkdir()
+        self.paths = (
+            self.root / "target",
+            base / "cargo/registry",
+            base / "cargo/git",
+        )
+        for path in self.paths:
+            path.mkdir(parents=True)
+
+    @staticmethod
+    def write_bytes(path: Path, data: bytes) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return path
+
+    def test_v2_package_artifact_bytes_and_largest_packages_preserve_hyphenated_names(self):
+        target = self.paths[0]
+        packages = [
+            {"id": "gpui-id", "name": "gpui", "version": "0.1.0", "source": "registry+https://example",
+             "targets": [{"name": "gpui", "kind": ["lib"]}]},
+            {"id": "gpui-component-id", "name": "gpui-component", "version": "0.2.0", "source": "registry+https://example",
+             "targets": [{"name": "gpui_component", "kind": ["lib"]}]},
+            {"id": "gitturtle-id", "name": "gitturtle", "version": "0.1.5", "source": None,
+             "targets": [{"name": "gitturtle", "kind": ["lib"]}]},
+            {"id": "gitturtle-core-id", "name": "gitturtle-core", "version": "0.1.5", "source": None,
+             "targets": [{"name": "gitturtle_core", "kind": ["lib"]}]},
+            {"id": "clang-sys-id", "name": "clang-sys", "version": "1.8.1", "source": "registry+https://example",
+             "targets": [{"name": "clang_sys", "kind": ["lib"]}]},
+            {"id": "out-id", "name": "out", "version": "0.1.0", "source": "registry+https://example",
+             "targets": [{"name": "out", "kind": ["lib"]}]},
+        ]
+        # Debug host V2 layout + triple release V2 layout with hyphenated names.
+        self.write_bytes(target / "debug/build/gpui/1111111111111111/out/libgpui-1111111111111111.rlib", b"a" * 1000)
+        self.write_bytes(target / "debug/build/gpui/1111111111111111/fingerprint/lib-gpui", b"f" * 50)
+        self.write_bytes(target / "debug/build/gpui-component/2222222222222222/out/libgpui_component-2222222222222222.rlib", b"b" * 9000)
+        self.write_bytes(target / "debug/build/gpui-component/2222222222222222/fingerprint/lib-gpui_component", b"f" * 50)
+        self.write_bytes(target / "aarch64-apple-darwin/release/build/gitturtle-core/3333333333333333/out/libgitturtle_core-3333333333333333.rlib", b"c" * 5000)
+        self.write_bytes(target / "aarch64-apple-darwin/release/build/gitturtle-core/3333333333333333/fingerprint/lib-gitturtle_core", b"f" * 50)
+        self.write_bytes(target / "debug/build/clang-sys/4444444444444444/out/generated.rs", b"d" * 3000)
+        self.write_bytes(target / "debug/build/clang-sys/4444444444444444/run/invoked.timestamp", b"t" * 10)
+        # Edge case: a crate literally named "out".
+        self.write_bytes(target / "debug/build/out/5555555555555555/out/libout-5555555555555555.rlib", b"e" * 500)
+        self.write_bytes(target / "debug/build/out/5555555555555555/fingerprint/lib-out", b"f" * 20)
+
+        measured = cache.entries((target,))
+        sizes = cache.package_artifact_bytes(packages, measured, target)
+        # gpui-component must NOT truncate to gpui; gitturtle-core must NOT truncate to gitturtle.
+        self.assertNotIn("gitturtle-id", sizes)
+        self.assertIn("gitturtle-core-id", sizes)
+        self.assertGreater(sizes["gpui-component-id"], sizes["gitturtle-core-id"])
+        self.assertGreater(sizes["gitturtle-core-id"], sizes["clang-sys-id"])
+        self.assertGreater(sizes["clang-sys-id"], sizes["gpui-id"])
+        self.assertGreater(sizes["gpui-id"], sizes["out-id"])
+        self.assertEqual(
+            cache.largest_packages(packages, measured, target),
+            ["gpui-component-id", "gitturtle-core-id", "clang-sys-id", "gpui-id", "out-id"],
+        )
+
+    def test_v2_payload_snapshot_classifies_libraries_fingerprints_and_native_generated(self):
+        target = self.paths[0]
+        # Library unit: .rlib + .rmeta -> libraries, .d -> uncategorized, fingerprint/* -> fingerprints.
+        self.write_bytes(target / "debug/build/gpui-component/aaaa1111bbbb2222/out/libgpui_component-aaaa1111bbbb2222.rlib", b"r" * 4000)
+        self.write_bytes(target / "debug/build/gpui-component/aaaa1111bbbb2222/out/libgpui_component-aaaa1111bbbb2222.rmeta", b"m" * 1000)
+        self.write_bytes(target / "debug/build/gpui-component/aaaa1111bbbb2222/out/libgpui_component-aaaa1111bbbb2222.d", b"d" * 200)
+        self.write_bytes(target / "debug/build/gpui-component/aaaa1111bbbb2222/fingerprint/lib-gpui_component", b"f" * 120)
+        # Build-script compile unit: executable in out/ is NOT a library or native_generated; fingerprint is fingerprint.
+        self.write_bytes(target / "debug/build/clang-sys/bbbb1111cccc2222/out/build_script_build", b"x" * 700)
+        self.write_bytes(target / "debug/build/clang-sys/bbbb1111cccc2222/fingerprint/build-script-build-script-build", b"f" * 80)
+        # Build-script run unit (with run/ sibling): ALL files in out/ (even .a) count as native_generated.
+        self.write_bytes(target / "debug/build/clang-sys/cccc1111dddd2222/out/libnative.a", b"n" * 2500)
+        self.write_bytes(target / "debug/build/clang-sys/cccc1111dddd2222/out/bindings.rs", b"g" * 600)
+        self.write_bytes(target / "debug/build/clang-sys/cccc1111dddd2222/run/invoked.timestamp", b"t" * 10)
+        self.write_bytes(target / "debug/build/clang-sys/cccc1111dddd2222/run/stdout", b"s" * 30)
+        self.write_bytes(target / "debug/build/clang-sys/cccc1111dddd2222/fingerprint/run-build-script-build-script-build", b"f" * 90)
+        # Build-script run unit identified solely via fingerprint/run-build-script* (no run/ dir).
+        self.write_bytes(target / "x86_64-unknown-linux-gnu/release/build/dav1d-sys/dddd1111eeee2222/out/config.h", b"h" * 400)
+        self.write_bytes(target / "x86_64-unknown-linux-gnu/release/build/dav1d-sys/dddd1111eeee2222/fingerprint/run-build-script-build-script-build", b"f" * 60)
+
+        measured = cache.entries(self.paths)
+        snap = cache.payload_snapshot(self.paths, measured, set(), "v2")
+        self.assertEqual(snap["compiled"]["libraries"], {"files": 2, "logical_bytes": 5000})
+        self.assertEqual(snap["compiled"]["native_generated"], {"files": 3, "logical_bytes": 3500})
+        self.assertEqual(snap["compiled"]["fingerprints"], {"files": 4, "logical_bytes": 350})
+
+    def test_v2_payload_snapshot_ignores_nested_deps_or_fingerprint_names_under_build(self):
+        target = self.paths[0]
+        # Build-script OUT_DIR containing nested deps/*.a and .fingerprint/* must stay native_generated.
+        self.write_bytes(target / "debug/build/foo-sys/1111222233334444/out/deps/libbar.a", b"a" * 1200)
+        self.write_bytes(target / "debug/build/foo-sys/1111222233334444/out/.fingerprint/stamp", b"s" * 300)
+        self.write_bytes(target / "debug/build/foo-sys/1111222233334444/run/invoked.timestamp", b"t" * 10)
+        # Crates literally named `deps` or `.fingerprint` under V2 build/ must classify by their V2 unit subdir.
+        self.write_bytes(target / "debug/build/deps/2222333344445555/out/libnative.a", b"n" * 800)
+        self.write_bytes(target / "debug/build/deps/2222333344445555/run/stdout", b"o" * 20)
+        self.write_bytes(target / "debug/build/.fingerprint/3333444455556666/out/libdot.rlib", b"r" * 900)
+        self.write_bytes(target / "debug/build/.fingerprint/3333444455556666/fingerprint/lib-dot", b"f" * 50)
+
+        measured = cache.entries(self.paths)
+        snap = cache.payload_snapshot(self.paths, measured, set(), "v2-nested")
+        self.assertEqual(snap["compiled"]["libraries"], {"files": 1, "logical_bytes": 900})
+        self.assertEqual(snap["compiled"]["native_generated"], {"files": 3, "logical_bytes": 2300})
+        self.assertEqual(snap["compiled"]["fingerprints"], {"files": 1, "logical_bytes": 50})
+
+    def test_v1_layout_fallback_including_out_run_nested_dir_stays_intact(self):
+        target = self.paths[0]
+        packages = [
+            {"id": "gpui-component-id", "name": "gpui-component", "version": "0.2.0", "source": "registry+https://example",
+             "targets": [{"name": "gpui_component", "kind": ["lib"]}]},
+        ]
+        self.write_bytes(target / "debug/deps/libgpui_component-1234567890abcdef.rlib", b"r" * 2000)
+        self.write_bytes(target / "debug/.fingerprint/gpui-component-1234567890abcdef/lib-gpui_component", b"f" * 100)
+        self.write_bytes(target / "debug/build/gpui-component-1234567890abcdef/out/generated.rs", b"g" * 500)
+        # Adversarial V1 path: `out/run/nested.rs` must NOT be confused with V2 `build/<pkg>/<hash>/run`.
+        self.write_bytes(target / "debug/build/gpui-component-1234567890abcdef/out/run/nested.rs", b"n" * 300)
+        self.write_bytes(target / "debug/build/gpui-component-1234567890abcdef/output", b"o" * 50)
+
+        measured = cache.entries(self.paths)
+        sizes = cache.package_artifact_bytes(packages, measured, target)
+        self.assertEqual(list(sizes), ["gpui-component-id"])
+        snap = cache.payload_snapshot(self.paths, measured, set(), "v1")
+        self.assertEqual(snap["compiled"]["libraries"], {"files": 1, "logical_bytes": 2000})
+        self.assertEqual(snap["compiled"]["fingerprints"], {"files": 1, "logical_bytes": 100})
+        self.assertEqual(snap["compiled"]["native_generated"], {"files": 2, "logical_bytes": 800})
+
+    def test_bound_payload_evicts_largest_hyphenated_v2_dependency_first(self):
+        target = self.paths[0]
+        packages = [
+            {"id": "gpui-id", "name": "gpui", "version": "0.1.0", "source": "registry+https://example",
+             "targets": [{"name": "gpui", "kind": ["lib"]}]},
+            {"id": "gpui-component-id", "name": "gpui-component", "version": "0.2.0", "source": "registry+https://example",
+             "targets": [{"name": "gpui_component", "kind": ["lib"]}]},
+        ]
+        small = self.write_bytes(target / "debug/build/gpui/1111111111111111/out/libgpui-1111111111111111.rlib", b"s" * 2000)
+        big = self.write_bytes(target / "debug/build/gpui-component/2222222222222222/out/libgpui_component-2222222222222222.rlib", b"b" * 30_000)
+        cleaned = []
+
+        def execute(command, **_):
+            if command[1] == "metadata":
+                return json.dumps({"packages": packages}).encode()
+            pkg = command[-1]
+            cleaned.append(pkg)
+            if pkg == "gpui-component-id":
+                big.unlink()
+            elif pkg == "gpui-id":
+                small.unlink()
+            return b""
+
+        with patch.dict(cache.PROFILE_LIMITS, {"debug": 60_000}):
+            result = cache.bound_payload(self.root, self.paths, "debug", execute=execute)
+        self.assertTrue(result["save"])
+        self.assertFalse(result["dropped_target"])
+        self.assertEqual(cleaned, ["gpui-component-id"])
+        self.assertEqual(result["evicted_packages"][0]["name"], "gpui-component")
+        self.assertTrue(small.exists())
+        self.assertFalse(big.exists())
+
+
+class CacheKeyStabilityTests(unittest.TestCase):
+    """Verify Swatinem superset flags, untracked .cargo/config* guard, macOS productVersion, and workspace version normalization."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+
+    def write(self, rel: str, content: bytes, *, track: bool = True) -> Path:
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        if track:
+            subprocess.run(["git", "-C", str(self.root), "add", rel], check=True)
+        return path
+
+    def test_swatinem_superset_flags_keyed_and_rust_backtrace_excluded(self):
+        base_digest = cache.flags_identity({})
+        self.assertEqual(cache.keyed_flags({}), [])
+        # RUST_BACKTRACE must NOT split release.yml vs quality.yml caches.
+        self.assertEqual(cache.flags_identity({"RUST_BACKTRACE": "1"}), base_digest)
+        self.assertEqual(cache.flags_identity({"RUST_BACKTRACE": "full"}), base_digest)
+        for var in (
+            "RUSTC_WORKSPACE_WRAPPER",
+            "CARGO_ENCODED_RUSTDOCFLAGS",
+            "RUSTC_FORCE_RUSTC_VERSION",
+            "LDFLAGS",
+            "LDFLAGS_aarch64_apple_darwin",
+            "CARGO_UNSTABLE_BUILD_STD",
+            "CARGO_PATCH_CRATES_IO_FOO_PATH",
+            "CARGO_SOURCE_CRATES_IO_REPLACE_WITH",
+            "CARGO_ENV_CUSTOM",
+            "CARGO_REGISTRIES_CRATES_IO_PROTOCOL",
+        ):
+            with self.subTest(var=var):
+                self.assertEqual(cache.keyed_flags({var: "1"}), [(var, "1")])
+                self.assertNotEqual(cache.flags_identity({var: "1"}), base_digest)
+
+    def test_untracked_cargo_config_and_symlink_change_source_identity(self):
+        self.write("Cargo.toml", b'[workspace]\nmembers = ["crates/a"]\n')
+        self.write("crates/a/Cargo.toml", b'[package]\nname = "a"\nversion = "0.1.0"\n')
+        self.write("Cargo.lock", b'version = 4\n')
+        base = cache.source_identity(self.root)
+
+        # Untracked .cargo/config.toml (never git-added) must invalidate source_identity.
+        cfg_toml = self.write(".cargo/config.toml", b'[build]\nrustflags = ["-C", "target-cpu=native"]\n', track=False)
+        with_toml = cache.source_identity(self.root)
+        self.assertNotEqual(with_toml, base)
+        cfg_toml.write_bytes(b'[build]\nrustflags = ["-C", "opt-level=2"]\n')
+        self.assertNotEqual(cache.source_identity(self.root), with_toml)
+        cfg_toml.unlink()
+        self.assertEqual(cache.source_identity(self.root), base)
+
+        # Untracked legacy .cargo/config also invalidates.
+        cfg_legacy = self.write(".cargo/config", b'[net]\noffline = true\n', track=False)
+        self.assertNotEqual(cache.source_identity(self.root), base)
+        cfg_legacy.unlink()
+        self.assertEqual(cache.source_identity(self.root), base)
+
+        # Directory at .cargo/config does not crash and changes identity.
+        (self.root / ".cargo/config").mkdir(parents=True, exist_ok=True)
+        self.assertNotEqual(cache.source_identity(self.root), base)
+        (self.root / ".cargo/config").rmdir()
+        self.assertEqual(cache.source_identity(self.root), base)
+
+        # Symlinked .cargo/config.toml invalidates.
+        target_file = self.root / "outside.toml"
+        target_file.write_bytes(b"outside")
+        (self.root / ".cargo/config.toml").symlink_to(target_file)
+        self.assertNotEqual(cache.source_identity(self.root), base)
+        (self.root / ".cargo/config.toml").unlink()
+        (self.root / ".cargo").rmdir()
+        self.assertEqual(cache.source_identity(self.root), base)
+
+        # Symlinked .cargo directory invalidates.
+        alt_dir = self.root / "alt-cargo"
+        alt_dir.mkdir()
+        (self.root / ".cargo").symlink_to(alt_dir)
+        self.assertNotEqual(cache.source_identity(self.root), base)
+        (self.root / ".cargo").unlink()
+
+        # Non-regular FIFO at untracked .cargo/config.toml changes identity without blocking.
+        (self.root / ".cargo").mkdir()
+        os.mkfifo(self.root / ".cargo/config.toml")
+        self.assertNotEqual(cache.source_identity(self.root), base)
+        (self.root / ".cargo/config.toml").unlink()
+        (self.root / ".cargo").rmdir()
+        self.assertEqual(cache.source_identity(self.root), base)
+
+    def test_macos_native_identity_uses_product_version_major_minor(self):
+        self.assertEqual(cache.macos_product_major_minor(b"15.7.1\n"), b"15.7")
+        self.assertEqual(cache.macos_product_major_minor(b"15.7.2\n"), b"15.7")
+        self.assertEqual(cache.macos_product_major_minor(b"26.2\n"), b"26.2")
+        self.assertEqual(cache.macos_product_major_minor(b"26.2.1\n"), b"26.2")
+        self.assertEqual(cache.macos_product_major_minor(b"26.3.0\n"), b"26.3")
+
+        def run_macos(product_version: bytes, *, xcode: bytes = b"Xcode 26.3\nBuild version 17C529\n",
+                      sdk: bytes = b"26.2\n", sdk_build: bytes = b"25C58\n", clang: bytes = b"Apple clang 17.0.0\n"):
+            responses = {
+                ("xcodebuild", "-version"): xcode,
+                ("xcrun", "--sdk", "macosx", "--show-sdk-version"): sdk,
+                ("xcrun", "--sdk", "macosx", "--show-sdk-build-version"): sdk_build,
+                ("xcrun", "clang", "--version"): clang,
+                ("sw_vers", "-productVersion"): product_version,
+            }
+            with patch.object(cache, "run", side_effect=lambda cmd, **_: responses[tuple(cmd)]):
+                return cache.native_identity("macOS")[0]
+
+        # Patch-level image rollouts share the cache key.
+        self.assertEqual(run_macos(b"15.7.1\n"), run_macos(b"15.7.2\n"))
+        self.assertEqual(run_macos(b"26.2\n"), run_macos(b"26.2.1\n"))
+        # Minor/major OS upgrades and toolchain/SDK updates still bust the cache key.
+        self.assertNotEqual(run_macos(b"15.7.1\n"), run_macos(b"15.8.0\n"))
+        self.assertNotEqual(run_macos(b"26.2\n"), run_macos(b"26.3\n"))
+        self.assertNotEqual(run_macos(b"26.2\n"), run_macos(b"26.2\n", xcode=b"Xcode 26.4\nBuild version 17D100\n"))
+        self.assertNotEqual(run_macos(b"26.2\n"), run_macos(b"26.2\n", sdk_build=b"25D10\n"))
+        self.assertNotEqual(run_macos(b"26.2\n"), run_macos(b"26.2\n", clang=b"Apple clang 17.1.0\n"))
+
+    def test_workspace_member_version_bumps_preserve_source_identity_while_deps_and_vendor_invalidate(self):
+        tracked = False
+
+        def write_workspace(*, ws_ver="0.1.4", member_ver=None, rust_ver="1.100.0",
+                            vendor_ver="0.3.12", registry_ver="1.0.219", dep_ver="1.0"):
+            nonlocal tracked
+            root_toml = (
+                '[workspace]\n'
+                'members = ["crates/app", "crates/core"]\n'
+                'exclude = ["vendor/gpui-local"]\n'
+                '[workspace.package]\n'
+                f'version = "{ws_ver}"\n'
+                'edition = "2024"\n'
+                f'rust-version = "{rust_ver}"\n'
+            ).encode()
+            app_ver_line = f'version = "{member_ver}"\n' if member_ver is not None else "version.workspace = true\n"
+            app_toml = (
+                '[package]\n'
+                'name = "gitturtle"\n'
+                f'{app_ver_line}'
+                '[dependencies]\n'
+                'gitturtle-core = { path = "../core" }\n'
+                f'serde = "{dep_ver}"\n'
+            ).encode()
+            core_toml = (
+                '[package]\n'
+                'name = "gitturtle-core"\n'
+                'version.workspace = true\n'
+            ).encode()
+            vendor_toml = (
+                '[package]\n'
+                'name = "gpui-local"\n'
+                f'version = "{vendor_ver}"\n'
+            ).encode()
+            lock = (
+                'version = 4\n\n'
+                '[[package]]\n'
+                'name = "gitturtle"\n'
+                f'version = "{member_ver or ws_ver}"\n'
+                'dependencies = [\n'
+                ' "gitturtle-core",\n'
+                ' "gpui-local",\n'
+                ' "serde",\n'
+                ']\n\n'
+                '[[package]]\n'
+                'name = "gitturtle-core"\n'
+                f'version = "{ws_ver}"\n\n'
+                '[[package]]\n'
+                'name = "gpui-local"\n'
+                f'version = "{vendor_ver}"\n\n'
+                '[[package]]\n'
+                'name = "serde"\n'
+                f'version = "{registry_ver}"\n'
+                'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+                'checksum = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"\n'
+            ).encode()
+            files = ("Cargo.toml", "crates/app/Cargo.toml", "crates/core/Cargo.toml",
+                     "vendor/gpui-local/Cargo.toml", "Cargo.lock")
+            for rel, content in zip(files, (root_toml, app_toml, core_toml, vendor_toml, lock)):
+                self.write(rel, content, track=False)
+            if not tracked:
+                subprocess.run(["git", "-C", str(self.root), "add", "--", *files], check=True)
+                tracked = True
+            return cache.source_identity(self.root)
+
+        base = write_workspace(ws_ver="0.1.4")
+        # Bumping workspace version 0.1.4 -> 0.1.5 (and Cargo.lock workspace entries) keeps the key identical.
+        self.assertEqual(write_workspace(ws_ver="0.1.5"), base)
+        # Explicit member [package].version bumps also normalize cleanly.
+        explicit_v1 = write_workspace(ws_ver="0.1.5", member_ver="0.1.5")
+        self.assertEqual(write_workspace(ws_ver="0.1.5", member_ver="0.1.6"), explicit_v1)
+        # Non-version edits and vendor/registry version bumps MUST still invalidate the key.
+        self.assertNotEqual(write_workspace(ws_ver="0.1.4", rust_ver="1.101.0"), base)
+        self.assertNotEqual(write_workspace(ws_ver="0.1.4", dep_ver="1.1"), base)
+        self.assertNotEqual(write_workspace(ws_ver="0.1.4", vendor_ver="0.3.13"), base)
+        self.assertNotEqual(write_workspace(ws_ver="0.1.4", registry_ver="1.0.220"), base)
+
+    def test_manifest_normalization_closes_at_array_tables_and_respects_workspace_exclude(self):
+        # Array-of-tables headers (`[[...]]`) must terminate `[package]`/`[workspace.package]` scope,
+        # while spaced dotted headers like `[ workspace . package ]` still normalize.
+        manifest_a = (
+            '[ workspace . package ]\n'
+            'version = "0.1.4"\n\n'
+            '[[workspace.metadata.items]]\n'
+            'version = "1.0"\n'
+        ).encode()
+        manifest_b = (
+            '[ workspace . package ]\n'
+            'version = "0.1.5"\n\n'
+            '[[workspace.metadata.items]]\n'
+            'version = "1.0"\n'
+        ).encode()
+        manifest_c = (
+            '[ workspace . package ]\n'
+            'version = "0.1.5"\n\n'
+            '[[workspace.metadata.items]]\n'
+            'version = "2.0"\n'
+        ).encode()
+        self.assertEqual(
+            cache.normalize_workspace_manifest(manifest_a, sections={"workspace.package"}),
+            cache.normalize_workspace_manifest(manifest_b, sections={"workspace.package"}),
+        )
+        self.assertNotEqual(
+            cache.normalize_workspace_manifest(manifest_b, sections={"workspace.package"}),
+            cache.normalize_workspace_manifest(manifest_c, sections={"workspace.package"}),
+        )
+
+        # Workspace `exclude` must prevent globbed excluded crates from being normalized.
+        self.write("Cargo.toml", b'[workspace]\nmembers = ["crates/*"]\nexclude = ["crates/excluded"]\n')
+        self.write("crates/included/Cargo.toml", b'[package]\nname = "inc"\nversion = "0.1.0"\n')
+        self.write("crates/excluded/Cargo.toml", b'[package]\nname = "exc"\nversion = "0.1.0"\n')
+        self.write("Cargo.lock", b'version = 4\n\n[[package]]\nname = "inc"\nversion = "0.1.0"\n\n[[package]]\nname = "exc"\nversion = "0.1.0"\n')
+        base = cache.source_identity(self.root)
+        # Bumping included member preserves source_identity.
+        self.write("crates/included/Cargo.toml", b'[package]\nname = "inc"\nversion = "0.2.0"\n')
+        self.write("Cargo.lock", b'version = 4\n\n[[package]]\nname = "inc"\nversion = "0.2.0"\n\n[[package]]\nname = "exc"\nversion = "0.1.0"\n')
+        self.assertEqual(cache.source_identity(self.root), base)
+        # Bumping excluded crate MUST invalidate source_identity.
+        self.write("crates/excluded/Cargo.toml", b'[package]\nname = "exc"\nversion = "0.2.0"\n')
+        self.assertNotEqual(cache.source_identity(self.root), base)
+
+    def test_real_repo_workspace_version_bump_preserves_source_identity(self):
+        # Verify on the real workspace's Cargo.toml + Cargo.lock that a version bump
+        # (like 0.1.5 -> 0.1.6) keeps source_identity identical while bumping a vendored crate busts it.
+        inputs = cache.keyed_inputs(ROOT)
+        member_names, member_manifests = cache.workspace_member_info(ROOT, inputs)
+        self.assertIn("gitturtle", member_names)
+        self.assertIn("gitturtle-core", member_names)
+        self.assertNotIn("gpui-pre", member_names)
+        self.assertIn("crates/app/Cargo.toml", member_manifests)
+        root_toml = (ROOT / "Cargo.toml").read_bytes()
+        lock = (ROOT / "Cargo.lock").read_bytes()
+        current_ver = re.search(rb'^version = "([^"]+)"$', root_toml, re.M).group(1).decode()
+        bumped_ver = current_ver + ".99"
+        self.assertEqual(
+            cache.normalize_workspace_manifest(root_toml, sections={"workspace.package"}),
+            cache.normalize_workspace_manifest(
+                root_toml.replace(f'version = "{current_ver}"'.encode(), f'version = "{bumped_ver}"'.encode(), 1),
+                sections={"workspace.package"},
+            ),
+        )
+        bumped_lock = lock
+        for name in member_names:
+            old_stanza = f'name = "{name}"\nversion = "{current_ver}"\n'.encode()
+            new_stanza = f'name = "{name}"\nversion = "{bumped_ver}"\n'.encode()
+            bumped_lock = bumped_lock.replace(old_stanza, new_stanza)
+        self.assertNotEqual(bumped_lock, lock)
+        self.assertEqual(
+            cache.normalize_cargo_lock(lock, member_names),
+            cache.normalize_cargo_lock(bumped_lock, member_names),
+        )
+        # Bumping a path-only vendored crate in Cargo.lock MUST NOT be normalized away.
+        vendored_match = re.search(rb'name = "(gpui-pre[^"]*)"\nversion = "([^"]+)"\n', lock)
+        self.assertIsNotNone(vendored_match)
+        vendored_bumped = lock.replace(
+            vendored_match.group(0),
+            f'name = "{vendored_match.group(1).decode()}"\nversion = "{vendored_match.group(2).decode()}.99"\n'.encode(),
+            1,
+        )
+        self.assertNotEqual(
+            cache.normalize_cargo_lock(lock, member_names),
+            cache.normalize_cargo_lock(vendored_bumped, member_names),
+        )
 
 
 if __name__ == "__main__":

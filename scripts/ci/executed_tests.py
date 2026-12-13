@@ -14,7 +14,7 @@ and a number of ignored results, and two sides are equal only when every key's
 numbers are.
 
 Each side of `compare` takes one job's log or several taken together: the shards
-of one partitioned run (`cargo nextest run --partition slice:m/n`) on one
+of one partitioned run (`cargo nextest run --partition hash:m/n` or `slice:m/n`) on one
 platform, one attempt each. A shard's log lists every test, the other shards'
 as `SKIP`, so the shards' executed counts add and a key's ignored count is what
 the shards list less what they executed.
@@ -62,8 +62,11 @@ NEXTEST_PLACE = re.compile(r"\s*\d+/\d+")
 # A count has at most nine digits: a longer one is no count of tests, and
 # Python refuses to convert a number of thousands of digits.
 NEXTEST_STARTING = re.compile(r"^\s*Starting \d+ tests? across ")
-NEXTEST_STARTING_FIGURES = re.compile(r"^\s*Starting (?P<tests>\d{1,9}) tests? across \d+ (?:binary|binaries)"
-                                      r"(?: \((?P<skipped>\d{1,9}) tests? skipped\))?\s*$")
+NEXTEST_STARTING_FIGURES = re.compile(
+    r"^\s*Starting (?P<tests>\d{1,9}) tests? across \d+ (?:binary|binaries)"
+    r"(?: \((?:(?P<skipped>\d{1,9}) tests?(?: and \d{1,9} (?:binary|binaries))?"
+    r"|\d{1,9} (?:binary|binaries)) skipped\))?\s*$"
+)
 NEXTEST_SUMMARY = re.compile(r"^\s*Summary \[")
 NEXTEST_SUMMARY_FIGURES = re.compile(r"^\s*Summary \[[^\]]*\] (?P<run>\d{1,9}) tests? run: (?P<figures>\S.*?)\s*$")
 # `3612 passed (2 slow), 1 failed, 27 skipped`

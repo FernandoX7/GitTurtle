@@ -13,7 +13,7 @@ Supports GitTurtle's split Phase 5 auto-updater design (ADR 0005 / docs/updater.
 
 Security properties:
 - Production signing uses only pinned external `sign_update` (Sparkle 2.10.1) or
-  `minisign` (2.0.0) binaries with stripped subprocess environments and zero
+  `minisign` (2.0.1) binaries with stripped subprocess environments and zero
   subprocess stdout/stderr echo on failure (upstream `sign_update` prints bad
   base64 inputs on error, so keys are strictly pre-validated before spawning).
 - Private keys/passphrases are never passed on CLI arguments, logged, or placed

@@ -1,6 +1,11 @@
 //! What the app's tests share beyond any one module: the test binary's
 //! counting allocator, so any test can tell that a path allocates nothing
-//! ([`allocations`]).
+//! ([`allocations`]), and pure-Rust disposable Git repository emitters
+//! ([`git_fixture`]).
+
+#[cfg(test)]
+#[path = "test_git_fixture.rs"]
+pub(crate) mod git_fixture;
 
 /// The test binary's allocator: the system's, counting each thread's
 /// allocations ([`allocations`]). Each allocation costs one thread-local

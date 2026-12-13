@@ -10,7 +10,7 @@ Strictness properties:
 - Enforces canonical compressed Edwards point decoding (`y < p`, rejects `-0`).
 - Rejects small-order public keys (`[8]A == identity`).
 - Verifies the strict un-cofactored equation `[S]B == R + [k]A`, matching
-  `orlp/ed25519` (Sparkle) and `minisign-verify` `0.3.0`.
+  `orlp/ed25519` (Sparkle) and `minisign-verify` `0.3.2`.
 - Supports streaming verification over large files via SHA-512 chunked updates
   so 128 MiB archives never require buffering whole payloads in RAM.
 """

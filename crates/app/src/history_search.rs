@@ -1447,6 +1447,10 @@ mod tests {
                 .arg("-C")
                 .arg(repo.path())
                 .args(["rev-parse", "HEAD"])
+                .env(
+                    crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+                    crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+                )
                 .output()
                 .unwrap()
                 .stdout,
@@ -1464,6 +1468,10 @@ mod tests {
                 .arg("-C")
                 .arg(repo.path())
                 .args(["rev-parse", "HEAD"])
+                .env(
+                    crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+                    crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+                )
                 .output()
                 .unwrap()
                 .stdout,

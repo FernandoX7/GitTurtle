@@ -80,6 +80,7 @@ fn git_at(root: &Path, args: &[&str]) -> String {
         .arg("-C")
         .arg(root)
         .args(args)
+        .env("GIT_CONFIG_PARAMETERS", "'core.fsync=none'")
         .output()
         .unwrap();
     assert!(
@@ -669,6 +670,7 @@ fn discard_refuses_stale_index_stale_head_conflicted_submodule_and_unborn_target
         .arg("-C")
         .arg(&f.root)
         .args(["merge", "side"])
+        .env("GIT_CONFIG_PARAMETERS", "'core.fsync=none'")
         .output()
         .unwrap();
     assert!(!merge.status.success());

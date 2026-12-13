@@ -10,7 +10,9 @@ changed crates; with no Rust change a workspace check replaces clippy).
 ``full`` is the per-candidate gate at workspace scope with doctests, rustdoc,
 license and advisory checks, snapshot hygiene, diff-scoped mutation testing,
 the release build and the development-tooling checks. In both tiers every
-stage that needs no Rust build runs before the first compile.
+stage that needs no Rust build runs before the first compile; in ``full``
+concurrency-safe build-free stages run in parallel before serialized Cargo
+build stages.
 
 Exit codes: 0 green; 1 a stage failed; 3 a required tool is missing or unusable
 in ``--strict`` mode; 4 usage error. Without ``--strict`` a missing optional
@@ -52,13 +54,17 @@ template's name, score or position. Without templates it is skipped with a
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
+import inspect
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -75,11 +81,14 @@ GIT_ISOLATION_PREFIX = (
 FALLBACK_CRATES = {
     "crates/app": "gitturtle",
     "crates/diff-model": "gitturtle-diff-model",
+    "crates/diff-ui": "gitturtle-diff-ui",
     "crates/git-core": "gitturtle-core",
     "crates/github": "gitturtle-github",
+    "crates/helper": "gitturtle-helper",
     "crates/prefs": "gitturtle-prefs",
     "crates/preview": "gitturtle-preview",
     "crates/theme": "gitturtle-theme",
+    "crates/ui": "gitturtle-ui",
     "crates/updater": "gitturtle-updater",
 }
 WIDEN_PREFIXES = ("vendor/", ".cargo/", ".config/")
@@ -112,6 +121,43 @@ GPUI_ITERATIONS = "20"
 PRIVACY_TEMPLATES_ENV = "GITTURTLE_PRIVACY_TEMPLATES"
 PRIVACY_TEMPLATES_DIR = Path(".local/privacy/templates")
 PRIVACY_IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
+MAX_PARALLEL_WORKERS = 8
+PARALLEL_WORKERS_ENV = "GITTURTLE_GATE_JOBS"
+BUILD_SLOT_STAGES = frozenset(
+    {
+        "clippy",
+        "check",
+        "tests",
+        "gpui-iterations",
+        "doctests",
+        "doc",
+        "coverage",
+        "mutants",
+        "release",
+    }
+)
+PARALLEL_BUILD_FREE_STAGES = frozenset(
+    {
+        "format",
+        "typos",
+        "machete",
+        "docs-sync",
+        "invariants",
+        "vendor-audit",
+        "insta",
+        "privacy",
+        "deny",
+        "audit",
+        "guidance",
+        "dev-tooling-tests",
+        "gate-tests",
+        "ci-tests",
+        "native-qa-tests",
+        "website-guides",
+        "website-check",
+        "website-visual-qa",
+    }
+)
 
 RUST_SPAN = re.compile(r"--> ([^\s:]+):(\d+):(\d+)")
 PANIC_AT = re.compile(r"panicked at ([^\s:]+):(\d+):(\d+)")
@@ -306,7 +352,7 @@ def removed_tests(root: Path, base: str | None) -> int:
     return sum(1 for line in out.splitlines() if REMOVED_TEST.match(line))
 
 
-SIBLING_TEST_PATH = re.compile(r'#\s*\[\s*path\s*=\s*"([^"]+_tests\.rs)"\s*\]')
+SIBLING_TEST_PATH = re.compile(r'#\s*\[\s*path\s*=\s*"([^"]+_tests(?:\.rs|/mod\.rs))"\s*\]')
 
 
 def gpui_test_names(root: Path, sources: tuple[str, ...]) -> list[str]:
@@ -314,16 +360,20 @@ def gpui_test_names(root: Path, sources: tuple[str, ...]) -> list[str]:
     seen: set[Path] = set()
     for relative in sources:
         path = root / relative
-        if not path.exists() or path in seen:
+        if not path.is_file() or path in seen:
             continue
         seen.add(path)
         text = path.read_text(encoding="utf-8", errors="replace")
         names.extend(GPUI_TEST_FN.findall(text))
         for sibling_name in SIBLING_TEST_PATH.findall(text):
             sibling = path.parent / sibling_name
-            if sibling.is_file() and sibling not in seen:
-                seen.add(sibling)
-                names.extend(GPUI_TEST_FN.findall(sibling.read_text(encoding="utf-8", errors="replace")))
+            if not sibling.is_file():
+                continue
+            candidates = sorted(sibling.parent.rglob("*.rs")) if sibling.name == "mod.rs" else [sibling]
+            for candidate in candidates:
+                if candidate.is_file() and candidate not in seen:
+                    seen.add(candidate)
+                    names.extend(GPUI_TEST_FN.findall(candidate.read_text(encoding="utf-8", errors="replace")))
     return sorted(set(names))
 
 
@@ -553,8 +603,67 @@ def base_env(clear_target_dir: bool = False) -> dict[str, str]:
     return env
 
 
-def run_stage(stage: Stage, root: Path, tier: str) -> Outcome:
+def stage_needs_build_slot(name: str) -> bool:
+    """Return True when a stage runs a Cargo build/test command guarded by build_slot."""
+    return name in BUILD_SLOT_STAGES or name.startswith("tests:")
+
+
+def stage_is_parallel_safe(stage: Stage) -> bool:
+    """Return True when a build-free stage is safe to run concurrently."""
+    return stage.name in PARALLEL_BUILD_FREE_STAGES and not stage_needs_build_slot(stage.name)
+
+
+def parallel_worker_limit(batch_size: int) -> int:
+    if batch_size <= 1:
+        return 1
+    raw = os.environ.get(PARALLEL_WORKERS_ENV, "").strip()
+    if raw.isdigit() and int(raw) >= 1:
+        return min(batch_size, int(raw))
+    return min(batch_size, max(1, min(MAX_PARALLEL_WORKERS, os.cpu_count() or 4)))
+
+
+def _terminate_process_group(proc: subprocess.Popen[bytes]) -> None:
+    if proc.poll() is not None:
+        return
+    if hasattr(os, "killpg"):
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            proc.terminate()
+    else:
+        proc.terminate()
+    try:
+        proc.wait(timeout=2.0)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    if hasattr(os, "killpg"):
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            proc.kill()
+    else:
+        proc.kill()
+    try:
+        proc.wait(timeout=5.0)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def run_stage(
+    stage: Stage,
+    root: Path,
+    tier: str,
+    *,
+    cancel_event: threading.Event | None = None,
+) -> Outcome:
     started = time.monotonic()
+    if cancel_event is not None and cancel_event.is_set():
+        return Outcome(stage, 130, 0.0, [], [], None, (), "failed")
     if stage.run is not None:
         code, text = stage.run()
         lines = text.splitlines()
@@ -565,27 +674,57 @@ def run_stage(stage: Stage, root: Path, tier: str) -> Outcome:
             env.pop(name, None)
         env.update(stage.env)
         umask = stage.umask
-        try:
-            completed = subprocess.run(
-                stage.argv,
-                cwd=stage.cwd or root,
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                errors="replace",
-                timeout=stage.timeout or MAX_STAGE_SECONDS[tier],
-                check=False,
-                preexec_fn=(lambda: os.umask(umask)) if umask is not None else None,
-            )
-            code, text = completed.returncode, completed.stdout or ""
-        except subprocess.TimeoutExpired as error:
-            partial = error.stdout or b""
-            if isinstance(partial, bytes):
-                partial = partial.decode("utf-8", "replace")
-            code, text = 124, (partial or "") + f"\n[gate] stage timed out after {int(time.monotonic() - started)}s\n"
-        except FileNotFoundError as error:
-            code, text = 127, f"[gate] cannot launch {stage.argv[0]}: {error}\n"
+        timeout = stage.timeout or MAX_STAGE_SECONDS[tier]
+        deadline = started + timeout
+        with tempfile.TemporaryFile() as output_file:
+            popen_kwargs: dict[str, object] = {
+                "cwd": stage.cwd or root,
+                "env": env,
+                "stdin": subprocess.DEVNULL,
+                "stdout": output_file,
+                "stderr": subprocess.STDOUT,
+                "start_new_session": True,
+            }
+            if umask is not None:
+                popen_kwargs["umask"] = umask
+            try:
+                proc = subprocess.Popen(stage.argv, **popen_kwargs)
+            except FileNotFoundError as error:
+                code, text = 127, f"[gate] cannot launch {stage.argv[0]}: {error}\n"
+            else:
+                cancelled = False
+                timed_out = False
+                try:
+                    while True:
+                        if cancel_event is not None and cancel_event.is_set():
+                            cancelled = True
+                            _terminate_process_group(proc)
+                            break
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            timed_out = True
+                            _terminate_process_group(proc)
+                            break
+                        wait_slice = min(remaining, 0.05) if cancel_event is not None else remaining
+                        try:
+                            proc.wait(timeout=wait_slice)
+                            break
+                        except subprocess.TimeoutExpired:
+                            continue
+                except BaseException:
+                    _terminate_process_group(proc)
+                    raise
+                output_file.seek(0)
+                raw = output_file.read().decode("utf-8", "replace")
+                if cancelled:
+                    code = 130
+                    text = raw + "\n[gate] stage cancelled after an earlier stage failed\n"
+                elif timed_out:
+                    code = 124
+                    text = raw + f"\n[gate] stage timed out after {int(time.monotonic() - started)}s\n"
+                else:
+                    code = proc.returncode if proc.returncode is not None else 1
+                    text = raw
         lines = text.splitlines()
     if len(lines) > MAX_KEPT_LINES:
         lines = lines[-MAX_KEPT_LINES:]
@@ -816,15 +955,39 @@ def build_stages(
         stages.append(
             Stage(
                 "ci-tests",
-                [sys.executable, "-B", "-m", "unittest", "discover", "-s", "scripts/ci/tests", "-p", "test_*.py"],
-                reproduce="python3 -B -m unittest discover -s scripts/ci/tests -p 'test_*.py'",
+                [
+                    sys.executable,
+                    "-B",
+                    "scripts/ci/tooling_suites.py",
+                    "unittest-parallel",
+                    "--start",
+                    "scripts/ci/tests",
+                    "--pattern",
+                    "test_*.py",
+                    "--workers",
+                    "3",
+                ],
+                reproduce="python3 -B scripts/ci/tooling_suites.py unittest-parallel --start scripts/ci/tests --pattern 'test_*.py' --workers 3",
             )
         )
         stages.append(
             Stage(
                 "native-qa-tests",
-                [sys.executable, "-B", "-m", "unittest", "discover", "-s", "scripts/native_qa", "-t", "scripts", "-p", "test_*.py"],
-                reproduce="python3 -B -m unittest discover -s scripts/native_qa -t scripts -p 'test_*.py'",
+                [
+                    sys.executable,
+                    "-B",
+                    "scripts/ci/tooling_suites.py",
+                    "unittest-parallel",
+                    "--start",
+                    "scripts/native_qa",
+                    "--top",
+                    "scripts",
+                    "--pattern",
+                    "test_*.py",
+                    "--workers",
+                    "3",
+                ],
+                reproduce="python3 -B scripts/ci/tooling_suites.py unittest-parallel --start scripts/native_qa --top scripts --pattern 'test_*.py' --workers 3",
             )
         )
         stages.append(
@@ -904,14 +1067,14 @@ def build_stages(
     if tier == "fast":
         return isolate_test_stages(stages, scratch)
 
-    # Match CI's doctest filter: keeping default target selection reuses the
-    # workspace test build instead of recompiling proc-macro deps for `--doc`.
+    # Match CI's doctest step: `--doc` directly targets doctests without
+    # compiling example targets or re-invoking unit/integration test binaries.
     stages.append(
         Stage(
             "doctests",
-            ["cargo", "test", "--locked", "--workspace", "--", "(line "],
+            ["cargo", "test", "--locked", "--workspace", "--doc"],
             kind="cargo-test",
-            reproduce='cargo test --locked --workspace -- "(line "',
+            reproduce="cargo test --locked --workspace --doc",
         )
     )
     stages.append(
@@ -1071,6 +1234,48 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         raise GateUsage("invalid arguments; see --help") from error
 
 
+def _normalize_outcome(stage: Stage, outcome: Outcome, strict: bool) -> Outcome:
+    if outcome.status == "failed" and stage.advisory and not strict:
+        outcome.status = "warn"
+        summary = outcome.first_error or (outcome.filtered[0] if outcome.filtered else f"exit {outcome.returncode}")
+        outcome.message = f"advisory stage red (exit {outcome.returncode}): {summary}"
+    if outcome.status == "failed" and stage.kind == "mutants" and outcome.returncode == 3:
+        outcome.status = "warn"
+        outcome.message = "mutants timed out; rerun with a longer budget"
+    return outcome
+
+
+def _invoke_run_stage(
+    stage: Stage,
+    root: Path,
+    tier: str,
+    cancel_event: threading.Event | None,
+) -> Outcome:
+    if cancel_event is None:
+        return run_stage(stage, root, tier)
+    if "cancel_event" in inspect.signature(run_stage).parameters:
+        return run_stage(stage, root, tier, cancel_event=cancel_event)
+    return run_stage(stage, root, tier)
+
+
+def _stage_execution_groups(stages: list[Stage], tier: str) -> list[tuple[bool, list[Stage]]]:
+    if tier != "full":
+        return [(False, [stage]) for stage in stages]
+    groups: list[tuple[bool, list[Stage]]] = []
+    batch: list[Stage] = []
+    for stage in stages:
+        if stage_is_parallel_safe(stage):
+            batch.append(stage)
+        else:
+            if batch:
+                groups.append((len(batch) > 1, batch))
+                batch = []
+            groups.append((False, [stage]))
+    if batch:
+        groups.append((len(batch) > 1, batch))
+    return groups
+
+
 def main(argv: list[str] | None = None) -> int:
     try:
         args = parse_args(sys.argv[1:] if argv is None else argv)
@@ -1080,9 +1285,16 @@ def main(argv: list[str] | None = None) -> int:
         print(f"gate: usage error: {error}", file=sys.stderr)
         return 4
 
+    progress_lock = threading.Lock()
+
+    def progress_lines(lines: list[str]) -> None:
+        if not args.quiet and lines:
+            with progress_lock:
+                for line in lines:
+                    print(line, file=sys.stderr, flush=True)
+
     def progress(message: str) -> None:
-        if not args.quiet:
-            print(message, file=sys.stderr, flush=True)
+        progress_lines([message])
 
     crates = load_crates(root)
     paths = changed_paths(root, base)
@@ -1103,56 +1315,183 @@ def main(argv: list[str] | None = None) -> int:
     started = time.monotonic()
     outcomes: list[Outcome] = []
     failing: Outcome | None = None
-    def _run_with_optional_slot(stage: Stage) -> Outcome:
-        needs_slot = stage.name in {"clippy", "check", "tests", "gpui-iterations", "doctests", "doc-lint", "mutants", "release"} or stage.name.startswith("tests:")
-        if not needs_slot or args.no_slot or os.environ.get("GITTURTLE_NO_BUILD_SLOT") == "1" or os.environ.get("GITTURTLE_BUILD_SLOT"):
-            return run_stage(stage, root, args.tier)
+
+    def _run_with_optional_slot(
+        stage: Stage,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> Outcome:
+        if (
+            not stage_needs_build_slot(stage.name)
+            or args.no_slot
+            or os.environ.get("GITTURTLE_NO_BUILD_SLOT") == "1"
+            or os.environ.get("GITTURTLE_BUILD_SLOT")
+        ):
+            return _invoke_run_stage(stage, root, args.tier, cancel_event)
         dev_dir = root / "scripts"
         if str(dev_dir) not in sys.path:
             sys.path.insert(0, str(dev_dir))
         try:
             from dev import build_slot
         except ImportError:
-            return run_stage(stage, root, args.tier)
+            return _invoke_run_stage(stage, root, args.tier, cancel_event)
         with build_slot.held_slot():
-            return run_stage(stage, root, args.tier)
+            return _invoke_run_stage(stage, root, args.tier, cancel_event)
+
+    def _report_outcome_progress(stage: Stage, outcome: Outcome) -> None:
+        if outcome.status == "warn":
+            lines = [f"warn: {stage.name} {outcome.message} ({outcome.elapsed:.1f}s)"]
+            lines.extend(f"      {line}" for line in outcome.filtered[:MAX_DIAGNOSTICS])
+            progress_lines(lines)
+        elif outcome.status == "failed":
+            progress(f"FAIL {stage.name} exit {outcome.returncode} ({outcome.elapsed:.1f}s)")
+        else:
+            progress(f"ok   {stage.name} ({outcome.elapsed:.1f}s)")
+
+    def _run_sequential_stage(stage: Stage) -> tuple[Outcome | None, int | None]:
+        if stage.optional_tool and not tools[stage.optional_tool]:
+            binary = OPTIONAL_TOOLS[stage.optional_tool]
+            if args.strict:
+                print(f"gate: required tool {binary} is missing for stage {stage.name}", file=sys.stderr)
+                return None, 3
+            progress(f"warn: {stage.name} skipped; install {binary} (cargo install --locked {binary})")
+            outcomes.append(Outcome(stage, 0, 0.0, [], [], None, (), "missing"))
+            return None, None
+        if stage.argv is None and stage.run is None:
+            outcomes.append(Outcome(stage, 0, 0.0, [], [], None, (), "skipped", stage.note))
+            progress(f"warn: {stage.name} {stage.note}")
+            return None, None
+        progress(f"stage {stage.name}{' (' + stage.note + ')' if stage.note else ''} ...")
+        outcome = _normalize_outcome(stage, _run_with_optional_slot(stage), args.strict)
+        outcomes.append(outcome)
+        _report_outcome_progress(stage, outcome)
+        if outcome.status == "failed":
+            return outcome, None
+        return None, None
+
+    def _run_parallel_batch(batch: list[Stage]) -> tuple[Outcome | None, int | None]:
+        strict_missing_index: int | None = None
+        prefilled: dict[int, Outcome] = {}
+        runnable_indices: list[int] = []
+        for idx, stage in enumerate(batch):
+            if stage.optional_tool and not tools[stage.optional_tool]:
+                if args.strict:
+                    strict_missing_index = idx
+                    break
+                prefilled[idx] = Outcome(stage, 0, 0.0, [], [], None, (), "missing")
+                continue
+            if stage.argv is None and stage.run is None:
+                prefilled[idx] = Outcome(stage, 0, 0.0, [], [], None, (), "skipped", stage.note)
+                continue
+            runnable_indices.append(idx)
+
+        completed: dict[int, Outcome] = {}
+        workers = parallel_worker_limit(len(runnable_indices))
+        if runnable_indices and workers == 1:
+            for idx in runnable_indices:
+                stage = batch[idx]
+                progress(f"stage {stage.name}{' (' + stage.note + ')' if stage.note else ''} ...")
+                outcome = _normalize_outcome(stage, _run_with_optional_slot(stage), args.strict)
+                completed[idx] = outcome
+                _report_outcome_progress(stage, outcome)
+                if outcome.status == "failed":
+                    break
+        elif runnable_indices:
+            progress(f"parallel batch: {len(runnable_indices)} build-free stages ({workers} workers)")
+            state_lock = threading.Lock()
+            earliest_failed: int | None = None
+            cancel_events = {idx: threading.Event() for idx in runnable_indices}
+            futures: dict[int, Future[Outcome | None]] = {}
+
+            def execute_index(idx: int) -> Outcome | None:
+                nonlocal earliest_failed
+                stage = batch[idx]
+                my_cancel = cancel_events[idx]
+                with state_lock:
+                    if earliest_failed is not None and idx > earliest_failed:
+                        return None
+                if my_cancel.is_set():
+                    return None
+                progress(f"stage {stage.name}{' (' + stage.note + ')' if stage.note else ''} ...")
+                outcome = _run_with_optional_slot(stage, cancel_event=my_cancel)
+                if my_cancel.is_set():
+                    return None
+                outcome = _normalize_outcome(stage, outcome, args.strict)
+                with state_lock:
+                    if earliest_failed is not None and idx > earliest_failed:
+                        return None
+                    completed[idx] = outcome
+                    if outcome.status == "failed" and (earliest_failed is None or idx < earliest_failed):
+                        earliest_failed = idx
+                        for other_idx in runnable_indices:
+                            if other_idx > idx:
+                                cancel_events[other_idx].set()
+                                fut = futures.get(other_idx)
+                                if fut is not None:
+                                    fut.cancel()
+                _report_outcome_progress(stage, outcome)
+                return outcome
+
+            executor = ThreadPoolExecutor(max_workers=workers)
+            try:
+                with state_lock:
+                    for idx in runnable_indices:
+                        futures[idx] = executor.submit(execute_index, idx)
+                for idx in runnable_indices:
+                    fut = futures[idx]
+                    try:
+                        fut.result()
+                    except CancelledError:
+                        pass
+            except BaseException:
+                with state_lock:
+                    for event in cancel_events.values():
+                        event.set()
+                    for fut in futures.values():
+                        fut.cancel()
+                executor.shutdown(wait=True, cancel_futures=True)
+                raise
+            else:
+                executor.shutdown(wait=True)
+
+        limit = len(batch) if strict_missing_index is None else strict_missing_index
+        for idx in range(limit):
+            stage = batch[idx]
+            if idx in prefilled:
+                outcome = prefilled[idx]
+                outcomes.append(outcome)
+                if outcome.status == "missing":
+                    assert stage.optional_tool is not None
+                    binary = OPTIONAL_TOOLS[stage.optional_tool]
+                    progress(f"warn: {stage.name} skipped; install {binary} (cargo install --locked {binary})")
+                elif outcome.status == "skipped":
+                    progress(f"warn: {stage.name} {stage.note}")
+                continue
+            outcome = completed[idx]
+            outcomes.append(outcome)
+            if outcome.status == "failed":
+                return outcome, None
+        if strict_missing_index is not None:
+            missing_stage = batch[strict_missing_index]
+            assert missing_stage.optional_tool is not None
+            binary = OPTIONAL_TOOLS[missing_stage.optional_tool]
+            print(f"gate: required tool {binary} is missing for stage {missing_stage.name}", file=sys.stderr)
+            return None, 3
+        return None, None
 
     with tempfile.TemporaryDirectory(prefix="gitturtle-gate-") as scratch_name:
         scratch = Path(scratch_name)
         stages = build_stages(args.tier, scope, root, tools, base, args.strict, crates, scratch)
-        for stage in stages:
-            if stage.optional_tool and not tools[stage.optional_tool]:
-                binary = OPTIONAL_TOOLS[stage.optional_tool]
-                if args.strict:
-                    print(f"gate: required tool {binary} is missing for stage {stage.name}", file=sys.stderr)
-                    return 3
-                progress(f"warn: {stage.name} skipped; install {binary} (cargo install --locked {binary})")
-                outcomes.append(Outcome(stage, 0, 0.0, [], [], None, (), "missing"))
-                continue
-            if stage.argv is None and stage.run is None:
-                outcomes.append(Outcome(stage, 0, 0.0, [], [], None, (), "skipped", stage.note))
-                progress(f"warn: {stage.name} {stage.note}")
-                continue
-            progress(f"stage {stage.name}{' (' + stage.note + ')' if stage.note else ''} ...")
-            outcome = _run_with_optional_slot(stage)
-            if outcome.status == "failed" and stage.advisory and not args.strict:
-                outcome.status = "warn"
-                summary = outcome.first_error or (outcome.filtered[0] if outcome.filtered else f"exit {outcome.returncode}")
-                outcome.message = f"advisory stage red (exit {outcome.returncode}): {summary}"
-            if outcome.status == "failed" and stage.kind == "mutants" and outcome.returncode == 3:
-                outcome.status = "warn"
-                outcome.message = "mutants timed out; rerun with a longer budget"
-            outcomes.append(outcome)
-            if outcome.status == "warn":
-                progress(f"warn: {stage.name} {outcome.message} ({outcome.elapsed:.1f}s)")
-                for line in outcome.filtered[:MAX_DIAGNOSTICS]:
-                    progress(f"      {line}")
-                continue
-            if outcome.status == "failed":
-                progress(f"FAIL {stage.name} exit {outcome.returncode} ({outcome.elapsed:.1f}s)")
-                failing = outcome
+        for is_parallel, group in _stage_execution_groups(stages, args.tier):
+            if is_parallel:
+                batch_failing, exit_code = _run_parallel_batch(group)
+            else:
+                batch_failing, exit_code = _run_sequential_stage(group[0])
+            if exit_code is not None:
+                return exit_code
+            if batch_failing is not None:
+                failing = batch_failing
                 break
-            progress(f"ok   {stage.name} ({outcome.elapsed:.1f}s)")
 
     elapsed = time.monotonic() - started
     report_path = Path(args.report) if args.report else root / DEFAULT_REPORT

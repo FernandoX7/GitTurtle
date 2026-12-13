@@ -1582,6 +1582,10 @@ mod tests {
             std::process::Command::new("git")
                 .args(["-c", "init.templateDir=", "init", "--initial-branch=main"])
                 .arg(fixture.path())
+                .env(
+                    crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+                    crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+                )
                 .output()
                 .unwrap()
                 .status

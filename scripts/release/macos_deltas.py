@@ -25,6 +25,7 @@ secret-free pre-step, strictly BEFORE `SPARKLE_EDDSA_PRIVATE_KEY` is exposed):
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import hashlib
 import importlib.util
@@ -263,7 +264,7 @@ def _run_binary_delta(binary_delta: Path, argv: list[str], cwd: Path) -> None:
         capture_output=True,
         timeout=TOOL_TIMEOUT_SECS,
         check=False,
-        env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "TZ": "UTC"},
+        env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "TZ": "UTC", "TMPDIR": str(cwd)},
     )
     if proc.returncode != 0:
         raise DeltaBuildError(f"BinaryDelta {argv[0]} exited with status {proc.returncode}")
@@ -408,11 +409,14 @@ def generate_macos_deltas(
             _write_manifest(output_dir / "deltas-manifest.json", manifest)
             return manifest
 
-        for item in candidates:
+        allowed_public_keys = {b64 for b64, _ in parsed_keys}
+
+        def _process_candidate(item) -> tuple[dict[str, object] | None, str | None]:
             label = f"v{item.version} (build {item.build})"
             item_dir = work / f"from-{item.version}-b{item.build}"
             item_dir.mkdir(mode=0o700)
             partial_delta = item_dir / "candidate.delta"
+            staged_final: Path | None = None
             try:
                 old_zip_name = item.enclosure_url.rsplit("/", 1)[-1]
                 zip_match = PRIOR_MACOS_ZIP_RE.fullmatch(old_zip_name)
@@ -445,7 +449,7 @@ def generate_macos_deltas(
                     old_app,
                     expected_version=item.version,
                     expected_build=item.build,
-                    allowed_public_keys={b64 for b64, _ in parsed_keys},
+                    allowed_public_keys=allowed_public_keys,
                     verify_native_fn=verify_native_fn,
                 )
                 exec_size, locales = measure_sparkle_delta_metadata(old_app)
@@ -478,9 +482,18 @@ def generate_macos_deltas(
 
                 delta_name = expected_delta_name(version, item.version)
                 final_delta = output_dir / delta_name
-                shutil.copyfile(partial_delta, final_delta)
-                os.chmod(final_delta, 0o644)
-                emitted.append({
+                staged_final = output_dir / f".{delta_name}.partial"
+                staged_fd = os.open(
+                    staged_final,
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+                    0o600,
+                )
+                with os.fdopen(staged_fd, "wb") as out_stream, partial_delta.open("rb") as in_stream:
+                    shutil.copyfileobj(in_stream, out_stream)
+                os.chmod(staged_final, 0o644)
+                staged_final.replace(final_delta)
+                staged_final = None
+                return ({
                     "name": delta_name,
                     "path": str(final_delta),
                     "from_version": item.version,
@@ -491,13 +504,30 @@ def generate_macos_deltas(
                     "sha256": delta_sha,
                     "ratio_of_zip": round(ratio, 4),
                     "cli_spec": f"{final_delta}|{item.build}|{exec_size}|{locales}",
-                })
+                }, None)
             except Exception as error:
                 partial_delta.unlink(missing_ok=True)
+                if staged_final is not None:
+                    staged_final.unlink(missing_ok=True)
                 reason = str(error) if isinstance(error, (DeltaBuildError, update_feed.FeedError)) else type(error).__name__
-                warnings.append(f"Skipped delta from {label}: {reason}; full .zip fallback preserved.")
+                return (None, f"Skipped delta from {label}: {reason}; full .zip fallback preserved.")
             finally:
                 shutil.rmtree(item_dir, ignore_errors=True)
+
+        # Parallelize prior-release downloads and BinaryDelta create/apply across up to
+        # 3 cores while collecting results in deterministic candidate order.
+        if len(candidates) > 1:
+            workers = min(len(candidates), 3)
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                outcomes = list(pool.map(_process_candidate, candidates))
+        else:
+            outcomes = [_process_candidate(candidates[0])]
+
+        for entry, warning in outcomes:
+            if entry is not None:
+                emitted.append(entry)
+            if warning is not None:
+                warnings.append(warning)
 
     manifest = {
         "schema_version": 1,

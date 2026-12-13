@@ -5,13 +5,19 @@ Run with: python3 -m unittest scripts/test_gate.py
 
 from __future__ import annotations
 
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import importlib.util
+import io
 import itertools
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -84,6 +90,34 @@ class ScopeTests(unittest.TestCase):
             self.assertEqual(
                 gate.gpui_test_names(root, ("crates/app/src/views.rs", "missing.rs")),
                 ["first", "fourth_in_sibling", "second", "third"],
+            )
+
+    def test_gpui_test_names_from_sibling_test_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "crates/app/src"
+            tests_dir = src / "views_tests"
+            nested_dir = tests_dir / "nested"
+            nested_dir.mkdir(parents=True)
+            (src / "views.rs").write_text(
+                '#[cfg(test)]\n#[path = "views_tests/mod.rs"]\npub(crate) mod tests;\n'
+            )
+            (tests_dir / "mod.rs").write_text("mod helpers;\nmod layout;\nmod nested;\n")
+            (tests_dir / "helpers.rs").write_text("pub(super) fn helper() {}\n")
+            (tests_dir / "layout.rs").write_text(
+                "#[gpui::test]\nasync fn fifth_in_submodule(cx: &mut TestAppContext) {}\n"
+                "#[test]\nfn unit_only() {}\n"
+            )
+            (nested_dir / "mod.rs").write_text(
+                "#[gpui_kit::test(iterations = 2)]\nfn sixth_in_nested(cx: &mut gpui_kit::TestAppContext) {}\n"
+            )
+            self.assertEqual(
+                gate.gpui_test_names(root, ("crates/app/src/views.rs",)),
+                ["fifth_in_submodule", "sixth_in_nested"],
+            )
+            self.assertEqual(
+                gate.gpui_test_names(root, ("crates/app/src/views_tests/layout.rs",)),
+                ["fifth_in_submodule"],
             )
 
 
@@ -232,7 +266,9 @@ class FilterTests(unittest.TestCase):
         self.assertIn("website-check", by_name)
         self.assertIn("scripts/dev", by_name["dev-tooling-tests"].argv)
         self.assertIn("scripts/test_gate.py", by_name["gate-tests"].argv)
-        self.assertEqual(by_name["doctests"].argv, ["cargo", "test", "--locked", "--workspace", "--", "(line "])
+        self.assertIn("unittest-parallel", by_name["ci-tests"].argv)
+        self.assertIn("unittest-parallel", by_name["native-qa-tests"].argv)
+        self.assertEqual(by_name["doctests"].argv, ["cargo", "test", "--locked", "--workspace", "--doc"])
         with patch.dict(os.environ, {"RUSTUP_TOOLCHAIN": "stable"}):
             self.assertNotIn("RUSTUP_TOOLCHAIN", gate.base_env())
 
@@ -588,6 +624,622 @@ class CliTests(unittest.TestCase):
     def test_shell_quote(self):
         self.assertEqual(gate.shell_quote("cargo"), "cargo")
         self.assertEqual(gate.shell_quote("test(/x$/)"), "'test(/x$/)'")
+
+
+class BuildSlotTests(unittest.TestCase):
+    ALL_TOOLS = {name: True for name in gate.OPTIONAL_TOOLS}
+
+    def _run_main_with_stages(
+        self,
+        argv: list[str],
+        stages: list[gate.Stage],
+        *,
+        tools: dict[str, bool] | None = None,
+        run_stage_fn=None,
+        env_overrides: dict[str, str] | None = None,
+    ) -> tuple[int, Path, list[str], list[str], str, str]:
+        from dev import build_slot
+
+        slot_lock = threading.Lock()
+        held_active = 0
+        slot_stages: list[str] = []
+        unslotted_stages: list[str] = []
+        active_stages: dict[int, bool] = {}
+
+        @contextmanager
+        def fake_held_slot():
+            nonlocal held_active
+            tid = threading.get_ident()
+            with slot_lock:
+                held_active += 1
+                if held_active > 1:
+                    raise AssertionError("build_slot acquired concurrently")
+                active_stages[tid] = True
+            try:
+                yield 1
+            finally:
+                with slot_lock:
+                    active_stages.pop(tid, None)
+                    held_active -= 1
+
+        def default_run(stage: gate.Stage, root: Path, tier: str, *, cancel_event=None) -> gate.Outcome:
+            tid = threading.get_ident()
+            with slot_lock:
+                if active_stages.get(tid):
+                    slot_stages.append(stage.name)
+                else:
+                    unslotted_stages.append(stage.name)
+            return gate.Outcome(stage, 0, 0.01, [], [], None, (), "ok")
+
+        runner = run_stage_fn or default_run
+        tool_map = dict(self.ALL_TOOLS if tools is None else tools)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name) / "repo"
+        root.mkdir()
+        report = Path(tmp.name) / "report.md"
+        env = {k: v for k, v in os.environ.items() if k not in ("GITTURTLE_NO_BUILD_SLOT", "GITTURTLE_BUILD_SLOT")}
+        if env_overrides:
+            env.update(env_overrides)
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch.object(gate, "find_root", return_value=root),
+            patch.object(gate, "resolve_base", return_value="deadbeef" * 5),
+            patch.object(gate, "load_crates", return_value=CRATES),
+            patch.object(gate, "changed_paths", return_value={"crates/git-core/src/lib.rs"}),
+            patch.object(gate, "which_tools", return_value=tool_map),
+            patch.object(gate, "removed_tests", return_value=0),
+            patch.object(gate, "build_stages", return_value=stages),
+            patch.object(gate, "run_stage", side_effect=runner),
+            patch.object(build_slot, "held_slot", fake_held_slot),
+            redirect_stdout(out_buf),
+            redirect_stderr(err_buf),
+        ):
+            code = gate.main([*argv, "--report", str(report)])
+        return code, report, slot_stages, unslotted_stages, out_buf.getvalue(), err_buf.getvalue()
+
+    def test_stage_classification_is_disjoint_and_exhaustive(self):
+        self.assertFalse(gate.BUILD_SLOT_STAGES & gate.PARALLEL_BUILD_FREE_STAGES)
+        self.assertNotIn("doc-lint", gate.BUILD_SLOT_STAGES)
+        self.assertIn("doc", gate.BUILD_SLOT_STAGES)
+        self.assertIn("coverage", gate.BUILD_SLOT_STAGES)
+        self.assertTrue(gate.stage_needs_build_slot("doc"))
+        self.assertTrue(gate.stage_needs_build_slot("coverage"))
+        self.assertTrue(gate.stage_needs_build_slot("tests:gitturtle-core"))
+        self.assertFalse(gate.stage_needs_build_slot("docs-sync"))
+        self.assertFalse(gate.stage_needs_build_slot("format"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True)
+            subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+            base = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+            (root / "crates/app/src").mkdir(parents=True)
+            (root / "crates/app/src/views.rs").write_text("#[gpui::test]\nfn draws() {}\n")
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            cases = (
+                ("fast", gate.Scope(("gitturtle-core",), False, True, ())),
+                ("fast", gate.Scope((), False, False, ())),
+                ("full", gate.Scope(("gitturtle",), True, True, ("crates/app/src/views.rs",))),
+            )
+            with patch.dict(os.environ, {"GITTURTLE_GATE_COVERAGE_MIN": "50"}):
+                for tier, scope in cases:
+                    stages = gate.build_stages(tier, scope, root, self.ALL_TOOLS, base, True, CRATES, root)
+                    for stage in stages:
+                        needs_slot = gate.stage_needs_build_slot(stage.name)
+                        parallel_safe = gate.stage_is_parallel_safe(stage)
+                        self.assertNotEqual(
+                            needs_slot,
+                            parallel_safe,
+                            f"{tier} stage {stage.name!r} must be in exactly one of build_slot or parallel_safe",
+                        )
+
+    def test_doc_and_coverage_and_all_build_stages_acquire_build_slot_only(self):
+        build_free_names = ("format", "typos", "docs-sync", "invariants", "vendor-audit", "deny", "audit", "guidance")
+        build_names = ("clippy", "check", "tests", "gpui-iterations", "doctests", "doc", "coverage", "mutants", "release")
+        stages = [gate.Stage(name, ["true"]) for name in (*build_free_names, *build_names)]
+        code, report, slot_stages, unslotted_stages, _out, _err = self._run_main_with_stages(["full", "--quiet"], stages)
+        self.assertEqual(code, 0)
+        self.assertEqual(slot_stages, list(build_names))
+        self.assertEqual(set(unslotted_stages), set(build_free_names))
+        payload = json.loads(report.with_suffix(".json").read_text())
+        self.assertEqual([item["name"] for item in payload["stages"]], [*build_free_names, *build_names])
+
+    def test_fast_crate_test_stage_acquires_build_slot_and_no_slot_bypasses(self):
+        stages = [
+            gate.Stage("format", ["true"]),
+            gate.Stage("clippy", ["true"]),
+            gate.Stage("tests:gitturtle-core", ["true"]),
+        ]
+        code, _report, slot_stages, unslotted_stages, _out, _err = self._run_main_with_stages(["fast", "--quiet"], stages)
+        self.assertEqual(code, 0)
+        self.assertEqual(slot_stages, ["clippy", "tests:gitturtle-core"])
+        self.assertEqual(unslotted_stages, ["format"])
+
+        code, _report, slot_stages, unslotted_stages, _out, _err = self._run_main_with_stages(["fast", "--quiet", "--no-slot"], stages)
+        self.assertEqual(code, 0)
+        self.assertEqual(slot_stages, [])
+        self.assertEqual(unslotted_stages, ["format", "clippy", "tests:gitturtle-core"])
+
+
+class ParallelFullGateTests(unittest.TestCase):
+    ALL_TOOLS = {name: True for name in gate.OPTIONAL_TOOLS}
+
+    def _run_full(
+        self,
+        stages: list[gate.Stage],
+        *,
+        argv: list[str] | None = None,
+        tools: dict[str, bool] | None = None,
+        run_stage_fn=None,
+        env_overrides: dict[str, str] | None = None,
+    ) -> tuple[int, Path, str, str]:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name) / "repo"
+        root.mkdir()
+        report = Path(tmp.name) / "report.md"
+        tool_map = dict(self.ALL_TOOLS if tools is None else tools)
+        env = {k: v for k, v in os.environ.items() if k not in ("GITTURTLE_GATE_JOBS", "GITTURTLE_NO_BUILD_SLOT", "GITTURTLE_BUILD_SLOT")}
+        env["GITTURTLE_NO_BUILD_SLOT"] = "1"
+        if env_overrides:
+            env.update(env_overrides)
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        patches = [
+            patch.dict(os.environ, env, clear=True),
+            patch.object(gate, "find_root", return_value=root),
+            patch.object(gate, "resolve_base", return_value="deadbeef" * 5),
+            patch.object(gate, "load_crates", return_value=CRATES),
+            patch.object(gate, "changed_paths", return_value={"crates/git-core/src/lib.rs"}),
+            patch.object(gate, "which_tools", return_value=tool_map),
+            patch.object(gate, "removed_tests", return_value=0),
+            patch.object(gate, "build_stages", return_value=stages),
+        ]
+        if run_stage_fn is not None:
+            patches.append(patch.object(gate, "run_stage", side_effect=run_stage_fn))
+        cli = list(argv) if argv is not None else ["full", "--quiet"]
+        with redirect_stdout(out_buf), redirect_stderr(err_buf):
+            stack = contextlib_exit_stack(patches)
+            with stack:
+                code = gate.main([*cli, "--report", str(report)])
+        return code, report, out_buf.getvalue(), err_buf.getvalue()
+
+    def test_build_free_stages_run_concurrently_and_report_in_deterministic_order(self):
+        # Barrier proves genuine concurrent execution: sequential execution would time out.
+        barrier = threading.Barrier(3, timeout=5.0)
+        done_second = threading.Event()
+        done_first = threading.Event()
+        finish_order: list[str] = []
+        order_lock = threading.Lock()
+
+        def fake_run(stage: gate.Stage, root: Path, tier: str, *, cancel_event=None) -> gate.Outcome:
+            if stage.name in ("format", "typos", "docs-sync"):
+                barrier.wait()
+                # Force completion order to be reverse of definition order: docs-sync -> typos -> format.
+                if stage.name == "docs-sync":
+                    with order_lock:
+                        finish_order.append(stage.name)
+                    done_second.set()
+                elif stage.name == "typos":
+                    self.assertTrue(done_second.wait(timeout=5.0))
+                    with order_lock:
+                        finish_order.append(stage.name)
+                    done_first.set()
+                elif stage.name == "format":
+                    self.assertTrue(done_first.wait(timeout=5.0))
+                    with order_lock:
+                        finish_order.append(stage.name)
+            return gate.Outcome(stage, 0, 0.01, [], [], None, (), "ok")
+
+        stages = [
+            gate.Stage("format", ["true"]),
+            gate.Stage("typos", ["true"]),
+            gate.Stage("docs-sync", ["true"]),
+            gate.Stage("clippy", ["true"]),
+        ]
+        code, report, _out, _err = self._run_full(stages, run_stage_fn=fake_run)
+        self.assertEqual(code, 0)
+        self.assertEqual(finish_order, ["docs-sync", "typos", "format"])
+        payload = json.loads(report.with_suffix(".json").read_text())
+        self.assertEqual([item["name"] for item in payload["stages"]], ["format", "typos", "docs-sync", "clippy"])
+
+    def test_cargo_build_stages_run_strictly_serialized_after_parallel_batch(self):
+        lock = threading.Lock()
+        events: list[tuple[str, str]] = []
+        active_builds = 0
+        max_active_builds = 0
+        build_barrier = threading.Barrier(2, timeout=5.0)
+
+        def fake_run(stage: gate.Stage, root: Path, tier: str, *, cancel_event=None) -> gate.Outcome:
+            nonlocal active_builds, max_active_builds
+            if gate.stage_is_parallel_safe(stage):
+                build_barrier.wait()
+                with lock:
+                    events.append(("free-done", stage.name))
+            else:
+                with lock:
+                    active_builds += 1
+                    max_active_builds = max(max_active_builds, active_builds)
+                    events.append(("build-start", stage.name))
+                time.sleep(0.02)
+                with lock:
+                    events.append(("build-end", stage.name))
+                    active_builds -= 1
+            return gate.Outcome(stage, 0, 0.01, [], [], None, (), "ok")
+
+        stages = [
+            gate.Stage("format", ["true"]),
+            gate.Stage("invariants", ["true"]),
+            gate.Stage("clippy", ["true"]),
+            gate.Stage("tests", ["true"]),
+            gate.Stage("doc", ["true"]),
+            gate.Stage("coverage", ["true"]),
+            gate.Stage("release", ["true"]),
+        ]
+        code, report, _out, _err = self._run_full(stages, run_stage_fn=fake_run)
+        self.assertEqual(code, 0)
+        self.assertEqual(max_active_builds, 1)
+        first_build_idx = next(i for i, (kind, _name) in enumerate(events) if kind == "build-start")
+        self.assertTrue(all(kind == "free-done" for kind, _ in events[:first_build_idx]))
+        self.assertEqual(first_build_idx, 2)
+        build_seq = [name for kind, name in events if kind == "build-start"]
+        self.assertEqual(build_seq, ["clippy", "tests", "doc", "coverage", "release"])
+        payload = json.loads(report.with_suffix(".json").read_text())
+        self.assertEqual([item["name"] for item in payload["stages"]], [s.name for s in stages])
+
+    def test_strict_mode_missing_tool_and_advisory_exit_codes(self):
+        executed: list[str] = []
+        lock = threading.Lock()
+
+        def fake_run(stage: gate.Stage, root: Path, tier: str, *, cancel_event=None) -> gate.Outcome:
+            with lock:
+                executed.append(stage.name)
+            if stage.name == "deny":
+                return gate.Outcome(stage, 1, 0.01, ["advisory error"], ["advisory error"], None, (), "failed")
+            return gate.Outcome(stage, 0, 0.01, [], [], None, (), "ok")
+
+        stages = [
+            gate.Stage("format", ["true"]),
+            gate.Stage("deny", ["false"], advisory=True, optional_tool="deny"),
+            gate.Stage("docs-sync", ["true"]),
+            gate.Stage("clippy", ["true"]),
+        ]
+        # Non-strict: advisory failure downgrades to warn and gate exits 0.
+        code, report, _out, _err = self._run_full(stages, argv=["full", "--quiet"], run_stage_fn=fake_run)
+        self.assertEqual(code, 0)
+        payload = json.loads(report.with_suffix(".json").read_text())
+        self.assertEqual([(s["name"], s["status"]) for s in payload["stages"]], [
+            ("format", "ok"), ("deny", "warn"), ("docs-sync", "ok"), ("clippy", "ok"),
+        ])
+
+        # Non-strict with missing optional tool and skipped stage preserves exact definition order.
+        executed.clear()
+        stages_with_skip = [
+            gate.Stage("format", ["true"]),
+            gate.Stage("typos", ["true"], optional_tool="typos"),
+            gate.Stage("privacy", None, note="skipped: no templates"),
+            gate.Stage("docs-sync", ["true"]),
+            gate.Stage("clippy", ["true"]),
+        ]
+        code, report, _out, _err = self._run_full(
+            stages_with_skip,
+            argv=["full", "--quiet"],
+            tools={**self.ALL_TOOLS, "typos": False},
+            run_stage_fn=fake_run,
+        )
+        self.assertEqual(code, 0)
+        payload = json.loads(report.with_suffix(".json").read_text())
+        self.assertEqual([(s["name"], s["status"]) for s in payload["stages"]], [
+            ("format", "ok"), ("typos", "missing"), ("privacy", "skipped"), ("docs-sync", "ok"), ("clippy", "ok"),
+        ])
+
+        # Strict: advisory failure blocks before clippy and exits 1.
+        executed.clear()
+        code, report, _out, _err = self._run_full(stages, argv=["full", "--strict", "--quiet"], run_stage_fn=fake_run)
+        self.assertEqual(code, 1)
+        self.assertNotIn("clippy", executed)
+        payload = json.loads(report.with_suffix(".json").read_text())
+        self.assertEqual(payload["failed_stage"], "deny")
+        self.assertEqual([(s["name"], s["status"]) for s in payload["stages"]], [
+            ("format", "ok"), ("deny", "failed"),
+        ])
+
+        # Strict with missing tool: exits 3 without running stages after the missing tool.
+        executed.clear()
+        tools = {**self.ALL_TOOLS, "deny": False}
+        code, _report, _out, err = self._run_full(stages, argv=["full", "--strict", "--quiet"], tools=tools, run_stage_fn=fake_run)
+        self.assertEqual(code, 3)
+        self.assertIn("cargo-deny", err)
+        self.assertEqual(executed, ["format"])
+
+        # Strict when an earlier stage fails before a missing tool: failure (exit 1) takes precedence.
+        executed.clear()
+        def fail_format(stage: gate.Stage, root: Path, tier: str, *, cancel_event=None) -> gate.Outcome:
+            with lock:
+                executed.append(stage.name)
+            return gate.Outcome(stage, 1, 0.01, ["fmt diff"], ["fmt diff"], None, (), "failed")
+
+        code, report, _out, _err = self._run_full(stages, argv=["full", "--strict", "--quiet"], tools=tools, run_stage_fn=fail_format)
+        self.assertEqual(code, 1)
+        self.assertEqual(executed, ["format"])
+        payload = json.loads(report.with_suffix(".json").read_text())
+        self.assertEqual(payload["failed_stage"], "format")
+
+    def test_blocking_failure_reports_earliest_stage_and_skips_cargo_builds(self):
+        # docs-sync (index 2) fails first, then format (index 0) also fails:
+        # report must deterministically report format as the earliest failing stage
+        # and never run clippy.
+        later_failed = threading.Event()
+        executed: list[str] = []
+        lock = threading.Lock()
+
+        def fake_run(stage: gate.Stage, root: Path, tier: str, *, cancel_event=None) -> gate.Outcome:
+            with lock:
+                executed.append(stage.name)
+            if stage.name == "docs-sync":
+                later_failed.set()
+                return gate.Outcome(stage, 1, 0.01, ["docs failed"], ["docs failed"], None, (), "failed")
+            if stage.name == "format":
+                self.assertTrue(later_failed.wait(timeout=5.0))
+                return gate.Outcome(stage, 1, 0.02, ["fmt failed"], ["fmt failed"], None, (), "failed")
+            return gate.Outcome(stage, 0, 0.01, [], [], None, (), "ok")
+
+        stages = [
+            gate.Stage("format", ["false"]),
+            gate.Stage("typos", ["true"]),
+            gate.Stage("docs-sync", ["false"]),
+            gate.Stage("clippy", ["true"]),
+        ]
+        code, report, _out, _err = self._run_full(stages, run_stage_fn=fake_run)
+        self.assertEqual(code, 1)
+        self.assertNotIn("clippy", executed)
+        payload = json.loads(report.with_suffix(".json").read_text())
+        self.assertEqual(payload["failed_stage"], "format")
+        self.assertEqual([(s["name"], s["status"]) for s in payload["stages"]], [("format", "failed")])
+        self.assertIn("Stages: format=failed", report.read_text())
+
+    def test_blocking_failure_cancels_running_later_subprocess_without_orphans(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file = Path(tmp) / "child.pid"
+            # format waits briefly for docs-sync's grandchild sleeper to spawn, then fails.
+            format_script = (
+                "import pathlib, sys, time\n"
+                "p = pathlib.Path(sys.argv[1])\n"
+                "deadline = time.monotonic() + 5.0\n"
+                "while not p.exists() and time.monotonic() < deadline:\n"
+                "    time.sleep(0.02)\n"
+                "print('format-boom')\n"
+                "raise SystemExit(1)\n"
+            )
+            # docs-sync spawns a long-lived grandchild process, records its PID, and waits.
+            slow_script = (
+                "import pathlib, subprocess, sys\n"
+                "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+                "pathlib.Path(sys.argv[1]).write_text(str(child.pid))\n"
+                "child.wait()\n"
+            )
+            never_run_marker = Path(tmp) / "never_ran"
+            stages = [
+                gate.Stage("format", [sys.executable, "-c", format_script, str(pid_file)]),
+                gate.Stage("docs-sync", [sys.executable, "-c", slow_script, str(pid_file)]),
+                gate.Stage("invariants", [sys.executable, "-c", "import pathlib, sys; pathlib.Path(sys.argv[1]).write_text('ran')", str(never_run_marker)]),
+                gate.Stage("clippy", [sys.executable, "-c", "import pathlib, sys; pathlib.Path(sys.argv[1]).write_text('ran')", str(never_run_marker)]),
+            ]
+            started = time.monotonic()
+            code, report, _out, _err = self._run_full(
+                stages,
+                env_overrides={"GITTURTLE_GATE_JOBS": "2"},
+            )
+            elapsed = time.monotonic() - started
+            self.assertEqual(code, 1)
+            self.assertLess(elapsed, 15.0, "cancellation should terminate slow sibling promptly")
+            self.assertFalse(never_run_marker.exists(), "queued stages and Cargo builds must not run after earlier failure")
+            self.assertTrue(pid_file.exists())
+            grandchild_pid = int(pid_file.read_text().strip())
+            # Give the OS a moment to reap the terminated process group if needed.
+            dead = False
+            for _ in range(40):
+                try:
+                    os.kill(grandchild_pid, 0)
+                except ProcessLookupError:
+                    dead = True
+                    break
+                except PermissionError:
+                    break
+                time.sleep(0.05)
+            self.assertTrue(dead, f"grandchild process {grandchild_pid} leaked after stage cancellation")
+            payload = json.loads(report.with_suffix(".json").read_text())
+            self.assertEqual(payload["failed_stage"], "format")
+            self.assertEqual([(s["name"], s["status"]) for s in payload["stages"]], [("format", "failed")])
+
+
+def contextlib_exit_stack(managers):
+    from contextlib import ExitStack
+
+    stack = ExitStack()
+    for manager in managers:
+        stack.enter_context(manager)
+    return stack
+
+
+class PrePushHookTests(unittest.TestCase):
+    HOOK = Path(__file__).resolve().parents[1] / ".githooks" / "pre-push"
+
+    def _make_synthetic_repo(
+        self,
+        root: Path,
+        *,
+        cargo_body: str = "exit 0\n",
+        typos_body: str = "exit 0\n",
+        guidance_body: str = "raise SystemExit(0)\n",
+        docs_sync_body: str = "raise SystemExit(0)\n",
+        invariants_body: str = "raise SystemExit(0)\n",
+        vendor_audit_body: str = "raise SystemExit(0)\n",
+    ) -> tuple[Path, dict[str, str]]:
+        repo = root / "repo"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.email", "t@example.invalid"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.name", "t"], cwd=repo, check=True)
+        (repo / "scripts/dev").mkdir(parents=True)
+        (repo / "scripts/check-agent-guidance.py").write_text(guidance_body, encoding="utf-8")
+        (repo / "scripts/check-docs-sync.py").write_text(docs_sync_body, encoding="utf-8")
+        (repo / "scripts/dev/check_invariants.py").write_text(invariants_body, encoding="utf-8")
+        (repo / "scripts/dev/vendor_patch_audit.py").write_text(vendor_audit_body, encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+
+        fake_bin = root / "bin"
+        fake_bin.mkdir()
+        for name, body in (("cargo", cargo_body), ("typos", typos_body)):
+            script = fake_bin / name
+            script.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+            script.chmod(0o755)
+        for tool in ("git", "python3"):
+            resolved = shutil.which(tool)
+            self.assertIsNotNone(resolved, f"{tool} must be available")
+            target = fake_bin / tool
+            if not target.exists():
+                target.symlink_to(resolved)
+
+        tmp_dir = root / "tmp"
+        tmp_dir.mkdir()
+        env = {
+            "PATH": f"{fake_bin}:/usr/bin:/bin",
+            "TMPDIR": str(tmp_dir),
+            "HOME": str(root),
+        }
+        return repo, env
+
+    def _bash_binary(self) -> str:
+        # Prefer /bin/bash so macOS exercises system bash 3.2 compatibility directly.
+        return "/bin/bash" if Path("/bin/bash").is_file() else (shutil.which("bash") or "bash")
+
+    def test_pre_push_is_executable_and_bash_3_2_compatible(self):
+        self.assertTrue(self.HOOK.is_file())
+        self.assertTrue(os.access(self.HOOK, os.X_OK), ".githooks/pre-push must be executable")
+        text = self.HOOK.read_text(encoding="utf-8")
+        for forbidden in (r"\bwait\s+-n\b", r"\bdeclare\s+-A\b", r"\bmapfile\b", r"\breadarray\b"):
+            self.assertIsNone(re.search(forbidden, text), f"bash 4+ construct {forbidden!r} found in pre-push")
+        syntax = subprocess.run([self._bash_binary(), "-n", str(self.HOOK)], capture_output=True, text=True, check=False)
+        self.assertEqual(syntax.returncode, 0, syntax.stderr)
+
+    def test_pre_push_runs_checks_in_parallel_and_cleans_tempdir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            marker_a = root / "a.started"
+            marker_b = root / "b.started"
+            rendezvous_a = (
+                f"import pathlib, time\n"
+                f"pathlib.Path({str(marker_a)!r}).write_text('1')\n"
+                f"deadline = time.monotonic() + 5.0\n"
+                f"while not pathlib.Path({str(marker_b)!r}).exists() and time.monotonic() < deadline:\n"
+                f"    time.sleep(0.02)\n"
+                f"raise SystemExit(0 if pathlib.Path({str(marker_b)!r}).exists() else 1)\n"
+            )
+            rendezvous_b = (
+                f"import pathlib, time\n"
+                f"pathlib.Path({str(marker_b)!r}).write_text('1')\n"
+                f"deadline = time.monotonic() + 5.0\n"
+                f"while not pathlib.Path({str(marker_a)!r}).exists() and time.monotonic() < deadline:\n"
+                f"    time.sleep(0.02)\n"
+                f"raise SystemExit(0 if pathlib.Path({str(marker_a)!r}).exists() else 1)\n"
+            )
+            repo, env = self._make_synthetic_repo(root, guidance_body=rendezvous_a, invariants_body=rendezvous_b)
+            completed = subprocess.run(
+                [self._bash_binary(), str(self.HOOK)],
+                cwd=repo,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertIn("pre-push: ok", completed.stdout)
+            self.assertEqual(list((root / "tmp").iterdir()), [], "pre-push must remove its mktemp directory on exit")
+
+    def test_pre_push_propagates_single_and_multiple_check_failures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, env = self._make_synthetic_repo(
+                root,
+                invariants_body="import sys\nprint('INVARIANTS_BOOM', file=sys.stderr)\nraise SystemExit(2)\n",
+            )
+            completed = subprocess.run(
+                [self._bash_binary(), str(self.HOOK)],
+                cwd=repo,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            self.assertNotEqual(completed.returncode, 0)
+            self.assertIn("FAIL invariants (exit 2)", completed.stderr)
+            self.assertIn("INVARIANTS_BOOM", completed.stderr)
+            self.assertIn("1/6 checks failed", completed.stderr)
+            self.assertEqual(list((root / "tmp").iterdir()), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, env = self._make_synthetic_repo(
+                root,
+                cargo_body="echo 'FMT_DIFF_ERROR'\nexit 1\n",
+                docs_sync_body="print('DOCS_SYNC_DRIFT')\nraise SystemExit(1)\n",
+            )
+            completed = subprocess.run(
+                [self._bash_binary(), str(self.HOOK)],
+                cwd=repo,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            self.assertNotEqual(completed.returncode, 0)
+            self.assertIn("FAIL cargo-fmt (exit 1)", completed.stderr)
+            self.assertIn("FMT_DIFF_ERROR", completed.stderr)
+            self.assertIn("FAIL docs-sync (exit 1)", completed.stderr)
+            self.assertIn("DOCS_SYNC_DRIFT", completed.stderr)
+            self.assertIn("2/6 checks failed", completed.stderr)
+            self.assertEqual(list((root / "tmp").iterdir()), [])
+
+    def test_pre_push_runs_workflow_checks_in_parallel_and_propagates_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, env = self._make_synthetic_repo(root)
+            (repo / ".github/workflows").mkdir(parents=True)
+            (repo / ".github/workflows/ci.yml").write_text("name: CI\n", encoding="utf-8")
+            subprocess.run(["git", "add", ".github/workflows/ci.yml"], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "add workflow"], cwd=repo, check=True)
+
+            fake_bin = root / "bin"
+            for name, body in (
+                ("actionlint", "echo 'ACTIONLINT_OK'\nexit 0\n"),
+                ("zizmor", "echo 'ZIZMOR_FINDING' >&2\nexit 1\n"),
+            ):
+                script = fake_bin / name
+                script.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+                script.chmod(0o755)
+
+            completed = subprocess.run(
+                [self._bash_binary(), str(self.HOOK)],
+                cwd=repo,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            self.assertNotEqual(completed.returncode, 0)
+            self.assertIn("FAIL zizmor (exit 1)", completed.stderr)
+            self.assertIn("ZIZMOR_FINDING", completed.stderr)
+            self.assertIn("1/8 checks failed", completed.stderr)
+            self.assertEqual(list((root / "tmp").iterdir()), [])
 
 
 if __name__ == "__main__":

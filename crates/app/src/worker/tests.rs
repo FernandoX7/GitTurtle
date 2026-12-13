@@ -447,6 +447,10 @@ fn search_history_over_128_matches_produces_node_only_rows_with_no_graph_notice(
             .env("GIT_AUTHOR_EMAIL", "tester@example.com")
             .env("GIT_COMMITTER_NAME", "Tester")
             .env("GIT_COMMITTER_EMAIL", "tester@example.com")
+            .env(
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+            )
             .status()
             .unwrap();
         assert!(status.success(), "git {args:?} failed");
@@ -516,6 +520,10 @@ fn lazy_split_defers_allocation_until_requested_and_keeps_cache_bytes_exact() {
             .env("GIT_AUTHOR_EMAIL", "tester@example.invalid")
             .env("GIT_COMMITTER_NAME", "Tester")
             .env("GIT_COMMITTER_EMAIL", "tester@example.invalid")
+            .env(
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+            )
             .status()
             .unwrap();
         assert!(status.success(), "git {args:?} failed");
@@ -654,6 +662,10 @@ fn temp_repo_with_commits(count: usize) -> (tempfile::TempDir, GitRepository) {
             .env("GIT_COMMITTER_EMAIL", "tester@example.invalid")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env(
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+            )
             .status()
             .unwrap();
         assert!(status.success(), "git {args:?} failed");
@@ -861,6 +873,10 @@ fn tracked_path_cache_bounds_entries_validates_fingerprint_and_evicts_repo() {
     let status = std::process::Command::new("git")
         .args(["add", "extra.txt"])
         .current_dir(repo2.path())
+        .env(
+            crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+            crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+        )
         .status()
         .unwrap();
     assert!(status.success());
@@ -912,6 +928,10 @@ fn chronological_history_page_emits_node_only_rows_and_clears_after_commit_graph
     let status = std::process::Command::new("git")
         .args(["commit-graph", "write", "--reachable"])
         .current_dir(repo.path())
+        .env(
+            crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+            crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+        )
         .status()
         .unwrap();
     assert!(status.success());

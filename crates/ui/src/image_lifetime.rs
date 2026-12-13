@@ -1,5 +1,5 @@
 //! Retire uploaded atlas tiles after every ordinary image owner has released them.
-use crate::gpui::{App, Global, ImageId, RenderImage, Window, WindowId};
+use gpui_kit::gpui::{App, Global, ImageId, RenderImage, Window, WindowId};
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -38,9 +38,9 @@ impl Registry {
     }
 }
 
-pub(super) fn init(cx: &mut App) {
+pub fn init(cx: &mut App) {
     cx.set_global(Registry {
-        trace: std::env::var_os("GITTURTLE_TRACE").is_some(),
+        trace: crate::trace_enabled(),
         ..Default::default()
     });
     cx.on_window_closed(|cx, id| {
@@ -67,7 +67,7 @@ pub(super) fn init(cx: &mut App) {
 /// Call during a real workspace render, including Back/Projects with no image.
 /// A callback queued by the preceding frame may run before this render. This
 /// hook then queues the one follow-up needed after its old frame is cleared.
-pub(super) fn after_draw(window: &Window, cx: &mut App) {
+pub fn after_draw(window: &Window, cx: &mut App) {
     let id = window.window_handle().window_id();
     if !cx.global_mut::<Registry>().schedule(id) {
         return;
@@ -83,7 +83,7 @@ pub(super) fn after_draw(window: &Window, cx: &mut App) {
 }
 
 /// Register the whole RenderImage before painting any of its frames.
-pub(super) fn track(image: &Arc<RenderImage>, window: &Window, cx: &mut App) {
+pub fn track(image: &Arc<RenderImage>, window: &Window, cx: &mut App) {
     if !cx.global::<Registry>().images.contains_key(&image.id) {
         cx.global_mut::<Registry>().track(image);
         let registry = cx.global::<Registry>();
@@ -125,7 +125,7 @@ fn retire(window: Option<&mut Window>, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::Registry;
-    use crate::gpui::{RenderImage, WindowId};
+    use gpui_kit::gpui::{RenderImage, WindowId};
     use std::sync::Arc;
 
     fn image(frames: usize) -> Arc<RenderImage> {

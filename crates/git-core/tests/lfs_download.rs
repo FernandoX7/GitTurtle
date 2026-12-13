@@ -45,6 +45,7 @@ impl Fixture {
             Command::new("git")
                 .args(["init", "--bare", "--quiet"])
                 .arg(&remote)
+                .env("GIT_CONFIG_PARAMETERS", "'core.fsync=none'")
                 .status()
                 .unwrap()
                 .success()
@@ -103,6 +104,7 @@ fn git(root: &Path, args: &[&str]) -> String {
         .arg("-C")
         .arg(root)
         .args(args)
+        .env("GIT_CONFIG_PARAMETERS", "'core.fsync=none'")
         .output()
         .unwrap();
     assert!(

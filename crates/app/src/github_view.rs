@@ -6519,5 +6519,5 @@ pub(crate) fn open_offline_fixture_panes(
 }
 
 #[cfg(test)]
-#[path = "github_view_tests.rs"]
+#[path = "github_view_tests/mod.rs"]
 mod tests;
