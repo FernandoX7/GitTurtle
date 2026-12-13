@@ -256,8 +256,10 @@ jobs:
         run: |
           python3 scripts/ci/nextest_targets.py --target-os macos --args-file "$RUNNER_TEMP/nextest-targets.txt"
           NEXTEST_TARGETS=()
-          while IFS= read -r arg; do
-            [ -n "$arg" ] && NEXTEST_TARGETS+=("$arg")
+          while IFS= read -r arg || [ -n "$arg" ]; do
+            if [ -n "$arg" ]; then
+              NEXTEST_TARGETS+=("$arg")
+            fi
           done < "$RUNNER_TEMP/nextest-targets.txt"
           [ "${#NEXTEST_TARGETS[@]}" -gt 0 ] || { echo "::error::nextest_targets.py produced no target flags"; exit 1; }
           python3 scripts/ci/metrics.py measure --name test-build --directory "$RUNNER_TEMP/ci-metrics" -- cargo nextest archive --locked "${NEXTEST_TARGETS[@]}" --timings --archive-format tar-zst --archive-file "$RUNNER_TEMP/nextest-bundle/nextest-archive.tar.zst"

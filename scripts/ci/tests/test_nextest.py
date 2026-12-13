@@ -551,6 +551,9 @@ class WorkflowPolicyTests(unittest.TestCase):
                         'python3 scripts/ci/nextest_targets.py --target-os macos --args-file "$RUNNER_TEMP/nextest-targets.txt"',
                         archive_step,
                     )
+                    self.assertIn('while IFS= read -r arg || [ -n "$arg" ]; do', archive_step)
+                    self.assertIn('if [ -n "$arg" ]; then', archive_step)
+                    self.assertNotIn('[ -n "$arg" ] &&', archive_step)
                     self.assertIn(ARCHIVE_BUILD_MACOS_CMD, archive_step)
                 else:
                     self.assertEqual(

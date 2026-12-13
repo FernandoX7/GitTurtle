@@ -384,11 +384,14 @@ and each platform's archived test shards start as soon as its single build job c
 - `Rust build · macos-15`, `Rust build · ubuntu-24.04`, and `Rust build · archlinux`
   each restore that platform's **debug** cache, install the
   [pinned cargo-nextest](#test-execution-with-nextest), compile the workspace
-  once via `cargo nextest archive --locked --workspace --lib --tests --archive-format tar-zst`,
-  immediately run `cargo test --locked --workspace --doc --timings` while
-  `target/debug` is hot, check Linux `libdav1d` ELF linkage once on Ubuntu and
-  Arch, upload a 1-day ephemeral run bundle (`compression-level: 0`, skipped on
-  `seed-only == 'true'`), and run `setup-rust` `phase: finish` once as the
+  once via `cargo nextest archive --locked --workspace --lib --bins --tests --archive-format tar-zst`
+  on Ubuntu and Arch (and on macOS via
+  [`scripts/ci/nextest_targets.py`](../scripts/ci/nextest_targets.py) `--target-os macos`,
+  emitting `--workspace --lib --bins` plus every non-Linux `[[test]]` target
+  fail-closed), immediately run `cargo test --locked --workspace --doc --timings`
+  while `target/debug` is hot, check Linux `libdav1d` ELF linkage once on Ubuntu
+  and Arch, upload a 1-day ephemeral run bundle (`compression-level: 0`, skipped
+  on `seed-only == 'true'`), and run `setup-rust` `phase: finish` once as the
   platform's single debug cache writer (on `main` only).
 - `Rust tests · macos-15 · 1/4`..`4/4`, `Rust tests · ubuntu-24.04 · 1/4`..`4/4`,
   and `Rust tests · archlinux · 1/4`..`4/4` (four shards per platform) skip
@@ -746,7 +749,7 @@ Reproduce the CI test phase locally with the same isolation as the job:
 
 ```sh
 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
-  cargo nextest run --locked --workspace --lib --tests -P ci --no-fail-fast
+  cargo nextest run --locked --workspace --lib --bins --tests -P ci --no-fail-fast
 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null cargo test --locked --workspace --doc
 ```
 
@@ -877,8 +880,12 @@ and Arch likewise run 4 shards each on 4-core Linux runners.
 - `rust-build-{macos,ubuntu,arch}` restores the platform's debug cache, installs
   pinned `cargo-nextest` (caching the `.tar.gz` in Cargo's cache and copying it
   into the run bundle via `--copy-archive`), compiles the workspace once with
-  `cargo nextest archive --locked --workspace --lib --tests --archive-format tar-zst`,
-  `CARGO_PROFILE_TEST_DEBUG=0`, and `CARGO_PROFILE_TEST_CODEGEN_UNITS=128`,
+  `cargo nextest archive --locked --workspace --lib --bins --tests --archive-format tar-zst`
+  on Ubuntu and Arch or
+  [`scripts/ci/nextest_targets.py`](../scripts/ci/nextest_targets.py) `--target-os macos`
+  (`--workspace --lib --bins` plus every non-Linux `[[test]]` target) on
+  `rust-build-macos`, `CARGO_PROFILE_TEST_DEBUG=0`, and
+  `CARGO_PROFILE_TEST_CODEGEN_UNITS=128`,
   immediately runs `cargo test --locked --workspace --doc --timings`
   while `target/debug` is hot, inspects Linux `libdav1d` ELF linkage once on Ubuntu
   and Arch (`scripts/ci/libdav1d_elf.py`), uploads the 1-day ephemeral run bundle
