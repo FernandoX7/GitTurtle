@@ -570,6 +570,13 @@ pub fn pass_real_time_only(executor: &gpui_kit::BackgroundExecutor) {
 pub struct StandIn(tempfile::TempDir);
 
 #[cfg(all(test, target_os = "linux"))]
+impl Default for StandIn {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
 impl StandIn {
     const SCRIPT: &str = r#"d=$1; shift
 mkdir "$d/running" 2>/dev/null || echo overlap >> "$d/overlap"

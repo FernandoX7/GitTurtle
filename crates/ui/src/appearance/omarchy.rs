@@ -24,7 +24,7 @@ use futures::{StreamExt as _, channel::mpsc, channel::oneshot, future::Either};
 use gpui_kit::{App, AsyncApp, Global, Task};
 #[cfg(test)]
 use palette::MAX_NAME_BYTES;
-use palette::Mapped;
+pub use palette::Mapped;
 use palette::{
     COLORS_FILE, LIGHT_MARKER, MAX_NAME_FILE_BYTES, NAME_FILE, THEME_DIRECTORY, default_root,
     display_name,
@@ -257,7 +257,8 @@ pub type Delivered = std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>;
 pub enum Watch {
     Off,
     Starting,
-    On(#[expect(dead_code, reason = "held so the watch lasts")] notify::RecommendedWatcher),
+    // Held so the watch lasts.
+    On(notify::RecommendedWatcher),
     /// Neither `current/` nor its parent `omarchy/` could be watched; focus return tries again.
     Failed,
 }
@@ -685,7 +686,7 @@ fn watch(
         if let Ok(event) = &event {
             delivered
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .extend(event.paths.iter().cloned());
         }
     })?;
@@ -856,7 +857,7 @@ pub fn card(cx: &App) -> Option<Card> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::{AppContext as _, TestAppContext};
+    use gpui_kit::TestAppContext;
 
     const TOKYO_NIGHT: &[u8] =
         include_bytes!("../../../app/tests/fixtures/omarchy/tokyo-night.toml");

@@ -38,14 +38,6 @@ pub(super) fn pass_real_time_only(executor: &gpui_kit::BackgroundExecutor) {
 }
 
 #[cfg(all(test, target_os = "linux"))]
-pub(super) fn exited_unreaped(pid: libc::pid_t) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
-        stat.rsplit_once(')')
-            .is_some_and(|(_, fields)| fields.trim_start().starts_with('Z'))
-    })
-}
-
-#[cfg(all(test, target_os = "linux"))]
 fn reaped(pid: libc::pid_t) -> bool {
     let Some(pid) = rustix::process::Pid::from_raw(pid) else {
         return true;
@@ -58,6 +50,13 @@ fn reaped(pid: libc::pid_t) -> bool {
 
 #[cfg(all(test, target_os = "linux"))]
 pub(super) struct StandIn(tempfile::TempDir);
+
+#[cfg(all(test, target_os = "linux"))]
+impl Default for StandIn {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 #[cfg(all(test, target_os = "linux"))]
 impl StandIn {
@@ -106,16 +105,6 @@ rmdir "$d/running""#;
             .iter()
             .filter(|(_, pattern)| pattern == "monospace")
             .count()
-    }
-
-    pub(super) fn overlapped(&self) -> bool {
-        self.0.path().join("overlap").exists()
-    }
-
-    pub(super) fn exited(&self, count: usize) -> bool {
-        self.queries()
-            .get(count - 1)
-            .is_some_and(|(pid, _)| exited_unreaped(*pid) || reaped(*pid))
     }
 
     pub(super) fn reaped(&self) -> bool {

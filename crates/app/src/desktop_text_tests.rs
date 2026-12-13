@@ -1,10 +1,6 @@
 //! App-integrated GPUI and file-watch tests for `desktop_text`.
 
 use super::*;
-#[cfg(target_os = "linux")]
-use crate::appearance::ThemeChoiceExt as _;
-#[cfg(target_os = "linux")]
-use crate::views::tests::{draw, history_window_from, settle};
 
 #[cfg(target_os = "linux")]
 #[test]

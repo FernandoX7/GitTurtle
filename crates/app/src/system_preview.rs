@@ -34,6 +34,8 @@ use crate::*;
 use anyhow::Result;
 #[cfg(test)]
 pub(crate) use gitturtle_ui::DRAWN_CONTROLS;
+#[cfg(all(test, target_os = "linux"))]
+use gitturtle_ui::DrawnControl;
 pub(crate) use gitturtle_ui::{Form, HeaderControl};
 use gpui_kit::prelude::FluentBuilder;
 use std::{

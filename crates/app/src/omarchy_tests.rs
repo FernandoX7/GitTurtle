@@ -1,5 +1,5 @@
 use super::omarchy::*;
-use crate::appearance::{ResolvedThemeExt as _, ThemeChoice};
+use crate::appearance::{Palette, ResolvedThemeExt as _, ThemeChoice, custom::ThemeSelection};
 use crate::preferences::AppSettingsExt as _;
 use gpui_kit::{self as gpui, AppContext as _, Entity, TestAppContext, VisualTestContext};
 use palette::{
