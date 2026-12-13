@@ -17,6 +17,8 @@ pub(crate) use crate::recovery::{
     build_amend_dialog, list_key_selection, split_message, spoken_page, stash_row_id,
     stash_row_name,
 };
+#[cfg(target_os = "linux")]
+pub(crate) use crate::test_support::assert_the_canvas_keeps_its_ring;
 pub(crate) use crate::test_support::{
     TestRecoveryHost, TestWindowRoot, assert_no_scroll_cue, assert_scroll_cue,
     decorated_patch_content, draw, git, hovered_tooltips, init_window, open_stash_browser,
@@ -25,7 +27,14 @@ pub(crate) use crate::test_support::{
 };
 pub(crate) use gitturtle_core::{GitRepository, MAX_RECOVERY_MESSAGE_BYTES};
 pub(crate) use gitturtle_prefs::CommitDraft;
+#[cfg(target_os = "linux")]
+pub(crate) use gitturtle_preview_ui::system_preview;
 pub(crate) use gitturtle_preview_ui::{image_compare, pdf_view};
+#[cfg(target_os = "linux")]
+pub(crate) use gitturtle_ui::focus_reveal::{
+    FocusReveal,
+    tests::{Control, control},
+};
 pub(crate) use gitturtle_ui::{
     a11y::written,
     appearance::{self, PaletteExt as _, ThemeChoice, ThemeChoiceExt as _, palette},

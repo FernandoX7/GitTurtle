@@ -1993,12 +1993,12 @@ pub struct Panel {
 /// Calm, one-time informational note displayed on Linux when the user's desktop
 /// keyring uses a passwordless `Default_keyring.keyring` (stock Omarchy default).
 #[cfg(target_os = "linux")]
-const LINUX_PLAINTEXT_KEYRING_NOTE: &str = "Your desktop keyring is currently unlocked without a login password (Default_keyring.keyring), so stored tokens remain readable on disk by processes running as your user. You can set a keyring password in your desktop keyring settings.";
+pub(crate) const LINUX_PLAINTEXT_KEYRING_NOTE: &str = "Your desktop keyring is currently unlocked without a login password (Default_keyring.keyring), so stored tokens remain readable on disk by processes running as your user. You can set a keyring password in your desktop keyring settings.";
 
 /// Returns true when `path` is a regular non-symlink file beginning with `[keyring]`,
 /// the header gnome-keyring writes for passwordless keyrings.
-#[cfg(target_os = "linux")]
-fn is_passwordless_gnome_keyring_file(path: &std::path::Path) -> bool {
+#[cfg(all(target_os = "linux", any(test, not(feature = "test-support"))))]
+pub(crate) fn is_passwordless_gnome_keyring_file(path: &std::path::Path) -> bool {
     use rustix::fs::{Mode, OFlags, open};
     use std::io::Read as _;
     let Ok(fd) = open(

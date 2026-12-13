@@ -15,19 +15,9 @@ pub(crate) mod tests {
 
     #[cfg(target_os = "linux")]
     pub(crate) fn paged(
-        document: &std::sync::Arc<Document>,
-        count: usize,
+        preview: &gitturtle_preview_ui::rich_preview::Comparison,
     ) -> crate::worker::Content {
-        crate::worker::Content::Rich(paged_comparison(document, count))
-    }
-
-    #[cfg(target_os = "linux")]
-    pub(crate) fn paged_at(
-        document: &std::sync::Arc<Document>,
-        count: usize,
-        page: usize,
-    ) -> crate::worker::Content {
-        crate::worker::Content::Rich(paged_comparison_at(document, count, page))
+        crate::worker::Content::Rich(paged_comparison(preview))
     }
 
     #[cfg(all(
@@ -38,16 +28,6 @@ pub(crate) mod tests {
         use super::*;
         use crate::*;
         pub(crate) use gitturtle_preview_ui::pdf_view::test_support::linux::*;
-
-        fn window(
-            cx: &mut gpui_kit::TestAppContext,
-            content: crate::worker::Content,
-        ) -> (gpui_kit::Entity<Pages>, &mut gpui_kit::VisualTestContext) {
-            let crate::worker::Content::Rich(comparison) = content else {
-                panic!("a document comparison");
-            };
-            gitturtle_preview_ui::pdf_view::test_support::linux::window(cx, comparison)
-        }
 
         fn commits(documents: &[&[u8]]) -> Vec<u8> {
             let mut input = Vec::new();
@@ -318,14 +298,14 @@ pub(crate) mod tests {
                 &printing(&error_frame(6, 0)),
                 LONG,
             );
-            let name = Path::new("locked.pdf");
+            let name = std::path::Path::new("locked.pdf");
             let after = rich_preview::Side::prepare(bytes, name, || Ok(())).unwrap();
             assert!(after.pdf.is_none(), "a locked PDF has no pages");
             let locked = "PDF is password protected; use explicit external inspection to unlock it";
-            let content = crate::worker::Content::Rich(rich_preview::Comparison {
+            let content = rich_preview::Comparison {
                 old: Arc::new(rich_preview::Side::unavailable(name, false, None)),
                 new: Arc::new(after),
-            });
+            };
             let (_view, cx) = window(cx, content);
             let found = reached(next_frame(cx));
             for sentence in ["No file on this side", locked] {

@@ -975,7 +975,7 @@ pub fn quick_look(
 }
 /// Sanitizes a repository filename into a safe single-line display title for
 /// Quick Look (never placed on the filesystem).
-#[cfg(any(any(test, feature = "test-support"), not(target_os = "linux")))]
+#[cfg(any(test, not(target_os = "linux")))]
 fn quick_look_display_title(name: &Path) -> String {
     let raw = name
         .file_name()
@@ -993,7 +993,7 @@ fn quick_look_display_title(name: &Path) -> String {
 /// or symlink. Never reuse the worktree filename as a path or executable suffix.
 /// Quick Look's copy; Linux writes its own through `system_preview`, typed by
 /// content alone, and keeps these tests of the macOS copy running.
-#[cfg(any(any(test, feature = "test-support"), not(target_os = "linux")))]
+#[cfg(any(test, not(target_os = "linux")))]
 fn captured_copy(bytes: &[u8], name: &Path) -> anyhow::Result<(tempfile::TempDir, PathBuf)> {
     use std::io::Write;
     anyhow::ensure!(

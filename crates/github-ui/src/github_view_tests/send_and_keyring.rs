@@ -16,6 +16,7 @@ use gpui_kit::component::WindowExt;
 use gpui_kit::*;
 
 #[cfg(target_os = "linux")]
+use crate::test_support::init_test_app;
 #[cfg(target_os = "linux")]
 use std::cell::RefCell;
 #[cfg(target_os = "linux")]
@@ -1138,7 +1139,10 @@ async fn linux_primary_selection_copies_non_masked_and_middle_click_pastes(
 ) {
     use gpui_kit::{
         Modifiers, MouseButton, ParentElement as _, Render, Styled as _,
-        component::input::{Input, InputState},
+        component::{
+            Root,
+            input::{Input, InputState},
+        },
         div, point, px,
     };
 

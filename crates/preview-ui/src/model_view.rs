@@ -1416,6 +1416,8 @@ fn orientation(camera: ModelCamera) -> Div {
 pub mod tests {
     use super::*;
     use core::prelude::v1::test;
+    #[cfg(target_os = "linux")]
+    use gitturtle_ui::appearance::ThemeChoiceExt as _;
     fn document() -> Document {
         Document::new(
             model3d::decode_geometry(b"v 0 0 0\nv 2 0 0\nv 0 3 4\nf 1 2 3\n", "model.obj", || {

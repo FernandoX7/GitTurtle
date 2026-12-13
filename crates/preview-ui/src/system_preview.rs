@@ -1935,6 +1935,8 @@ pub mod tests {
     use super::test_support::*;
     use super::*;
     use ::core::prelude::v1::test;
+    #[cfg(target_os = "linux")]
+    use gitturtle_ui::appearance::ThemeChoiceExt as _;
 
     /// A narrow side, 88 px wide and a scaled `height` tall, whose own header
     /// holds `controls` icon controls padded `padding` rems above and below

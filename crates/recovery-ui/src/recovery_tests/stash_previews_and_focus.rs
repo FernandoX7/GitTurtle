@@ -242,10 +242,7 @@ async fn a_stashed_models_canvas_keeps_its_ring_while_the_pointer_moves(
         (1480., 980., 13),
         (0, "model-canvas-1"),
     );
-    let app = browser
-        .read_with(cx, |browser, _| browser.owner.upgrade())
-        .expect("the window's app");
-    gitturtle_ui::test_support::sweep::prepare(&app, cx);
+    gitturtle_ui::test_support::sweep::prepare_window(cx);
     assert_the_canvas_keeps_its_ring(cx, "model-canvas-1", "Stashes");
 }
 
@@ -280,8 +277,8 @@ async fn a_stashed_pdfs_page_controls_are_the_details(cx: &mut gpui_kit::TestApp
         let Some(crate::host::ReviewContent::Rich(preview)) = browser.content.as_deref() else {
             panic!("a changed PDF is a document comparison");
         };
-        browser.content = Some(Arc::new(pdf_view::test_support::paged_comparison_at(
-            preview, 3, 1,
+        browser.content = Some(Arc::new(Content::Rich(
+            pdf_view::test_support::paged_comparison_at(preview, 3, 1),
         )));
         cx.notify();
     });
@@ -871,7 +868,7 @@ async fn a_stashed_side_header_keeps_its_floor(cx: &mut gpui_kit::TestAppContext
         }
     }
     git(repo.path(), &["stash", "push", "-m", "kept for later"]);
-    let (host, root, cx) = window(cx, &repo);
+    let (host, _root, cx) = window(cx, &repo);
     cx.update(|_, cx| appearance::ThemeChoice::Midnight.apply(None, cx));
     cx.simulate_resize(size(px(1000.), px(560.)));
     draw(cx);
@@ -963,7 +960,9 @@ async fn a_stashed_side_header_keeps_its_floor(cx: &mut gpui_kit::TestAppContext
         let Some(crate::host::ReviewContent::Rich(preview)) = browser.content.as_deref() else {
             panic!("a changed PDF is a document comparison");
         };
-        browser.content = Some(Arc::new(pdf_view::test_support::paged_comparison(preview)));
+        browser.content = Some(Arc::new(Content::Rich(
+            pdf_view::test_support::paged_comparison(preview),
+        )));
         cx.notify();
     });
     draw(cx);
@@ -990,7 +989,7 @@ async fn a_stashed_side_header_keeps_its_floor(cx: &mut gpui_kit::TestAppContext
             };
             assert_eq!(
                 pdf_view::DRAWN_FORMS.with_borrow(|drawn| drawn.get(&side).copied()),
-                Some(crate::pdf_view::HeaderForm::Narrowest),
+                Some(pdf_view::HeaderForm::Narrowest),
                 "the stashed {name} at {text} pt"
             );
             assert_a_header_keeps_its_floor(
@@ -1031,7 +1030,7 @@ async fn a_closed_stash_dialog_takes_its_side_headers(cx: &mut gpui_kit::TestApp
     git(repo.path(), &["commit", "--quiet", "-m", "Add a model"]);
     std::fs::write(&model, b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
     git(repo.path(), &["stash", "push", "-m", "kept for later"]);
-    let (host, root, cx) = window(cx, &repo);
+    let (host, _root, cx) = window(cx, &repo);
     cx.simulate_resize(size(px(1480.), px(980.)));
     draw(cx);
     let browser = open_stash_browser(&host, &repo, cx);

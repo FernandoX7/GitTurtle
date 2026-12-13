@@ -42,7 +42,7 @@ const CACHE_PAGES: usize = 4;
 /// name. The room once said "Page preparation pending…" in the frame that
 /// turned to the page and "Preparing selected page…" once a redraw found it
 /// requested.
-const PREPARING: &str = "Preparing the page…";
+pub const PREPARING: &str = "Preparing the page…";
 
 /// The link's readings, independent and linked.
 const LINK_READINGS: [&str; 2] = ["Independent pages", "Linked pages"];
@@ -2660,10 +2660,10 @@ pub mod test_support {
         pub struct Pages {
             pub content: rich_preview::Comparison,
             /// The comparison's width.
-            width: Pixels,
+            pub width: Pixels,
             /// The comparison's height, 600 px unless a test makes it short
             /// enough for a header to scroll.
-            height: Pixels,
+            pub height: Pixels,
             /// The comparison's showing, which lasts as long as the view,
             /// as Compare's lasts while it shows one file. Made for each
             /// frame, it made each side header's scrolling state again
@@ -2742,6 +2742,74 @@ pub mod test_support {
                 .debug_bounds(selector)
                 .unwrap_or_else(|| panic!("{selector} is drawn"));
             cx.simulate_click(bounds.center(), Modifiers::none());
+        }
+
+        /// Every control of a side's header, by selector, with where it is
+        /// drawn: the page's own control under whichever reading it shows.
+        pub fn page_controls(
+            cx: &mut gpui_kit::VisualTestContext,
+        ) -> Vec<(&'static str, Bounds<Pixels>)> {
+            // Each side's controls in the form it is drawn in: the compact
+            // forms' menus hold the open control, the page's own control and
+            // the link, and the narrowest form's the zooms too.
+            let forms = DRAWN_FORMS.with_borrow(Clone::clone);
+            let mut selectors = Vec::new();
+            for side in 0..2 {
+                let form = forms[&side];
+                let names: &[&str] = match form {
+                    HeaderForm::Full => &[
+                        "pdf-system",
+                        "pdf-back",
+                        "pdf-forward",
+                        "pdf-page-number",
+                        "pdf-link",
+                        "pdf-zoom-level",
+                    ],
+                    HeaderForm::Compact => &[
+                        "pdf-back",
+                        "pdf-forward",
+                        "pdf-page-number",
+                        "pdf-zoom-menu",
+                        "pdf-more",
+                    ],
+                    HeaderForm::Narrowest => {
+                        &["pdf-back", "pdf-forward", "pdf-page-number", "pdf-more"]
+                    }
+                };
+                for name in names {
+                    selectors.push(format!("{name}-{side}"));
+                }
+                if form == HeaderForm::Full {
+                    selectors.extend((0..3).map(|zoom| format!("pdf-zoom-{}", side * 3 + zoom)));
+                }
+            }
+            // The open control is drawn where the bytes establish a PDF; a
+            // control that comes or goes between two readings fails their
+            // comparison.
+            let mut drawn: Vec<_> = selectors
+                .into_iter()
+                .filter_map(|selector| {
+                    let selector: &'static str = selector.leak();
+                    let bounds = cx.debug_bounds(selector);
+                    assert!(
+                        bounds.is_some() || selector.starts_with("pdf-system"),
+                        "{selector} is drawn"
+                    );
+                    Some((selector, bounds?))
+                })
+                .collect();
+            for side in 0..2 {
+                if forms[&side] != HeaderForm::Full {
+                    continue;
+                }
+                let shown = [format!("pdf-read-text-{side}"), format!("pdf-retry-{side}")]
+                    .map(|selector| cx.debug_bounds(selector.leak()));
+                let ([Some(bounds), None] | [None, Some(bounds)]) = shown else {
+                    panic!("side {side} draws one page control: {shown:?}");
+                };
+                drawn.push((["pdf-page-control-0", "pdf-page-control-1"][side], bounds));
+            }
+            drawn
         }
     }
 }
@@ -2901,6 +2969,9 @@ pub mod tests {
     pub mod linux {
         use super::super::test_support::linux::*;
         use super::*;
+        use gitturtle_helper::pdf_helper::Client;
+        use gitturtle_preview::pdf_helper::PROTOCOL_VERSION;
+        use std::{path::Path, time::Duration};
         /// A page that answers after the person moved to another page is
         /// dropped, and its helper is killed then rather than at its
         /// deadline: the page lane's check, which the page change fails,
@@ -2966,7 +3037,7 @@ pub mod tests {
             let (view, cx) = window(cx, content);
             crate::test_support::draw(cx);
             let slow = pid_in(&slow);
-            view.update(cx, |view, _| pause(Some(&view.content)));
+            view.update(cx, |view, _| pause_comparison(&view.content));
             drain_pages();
             // The late answer reaches the view's task, which drops it.
             cx.run_until_parked();
@@ -2987,76 +3058,6 @@ pub mod tests {
             crate::test_support::draw(cx);
             assert!(cx.debug_bounds("pdf-read-text-0").is_some());
             assert!(document.state.lock().unwrap().cache.get(1).is_some());
-        }
-
-        /// A `git fast-import` stream of one commit per document on `main`,
-        /// oldest first, each writing it as `document.pdf`.
-        /// Every control of a side's header, by selector, with where it is
-        /// drawn: the page's own control under whichever reading it shows.
-        fn page_controls(
-            cx: &mut gpui_kit::VisualTestContext,
-        ) -> Vec<(&'static str, Bounds<Pixels>)> {
-            // Each side's controls in the form it is drawn in: the compact
-            // forms' menus hold the open control, the page's own control and
-            // the link, and the narrowest form's the zooms too.
-            let forms = DRAWN_FORMS.with_borrow(Clone::clone);
-            let mut selectors = Vec::new();
-            for side in 0..2 {
-                let form = forms[&side];
-                let names: &[&str] = match form {
-                    HeaderForm::Full => &[
-                        "pdf-system",
-                        "pdf-back",
-                        "pdf-forward",
-                        "pdf-page-number",
-                        "pdf-link",
-                        "pdf-zoom-level",
-                    ],
-                    HeaderForm::Compact => &[
-                        "pdf-back",
-                        "pdf-forward",
-                        "pdf-page-number",
-                        "pdf-zoom-menu",
-                        "pdf-more",
-                    ],
-                    HeaderForm::Narrowest => {
-                        &["pdf-back", "pdf-forward", "pdf-page-number", "pdf-more"]
-                    }
-                };
-                for name in names {
-                    selectors.push(format!("{name}-{side}"));
-                }
-                if form == HeaderForm::Full {
-                    selectors.extend((0..3).map(|zoom| format!("pdf-zoom-{}", side * 3 + zoom)));
-                }
-            }
-            // The open control is drawn where the bytes establish a PDF; a
-            // control that comes or goes between two readings fails their
-            // comparison.
-            let mut drawn: Vec<_> = selectors
-                .into_iter()
-                .filter_map(|selector| {
-                    let selector: &'static str = selector.leak();
-                    let bounds = cx.debug_bounds(selector);
-                    assert!(
-                        bounds.is_some() || selector.starts_with("pdf-system"),
-                        "{selector} is drawn"
-                    );
-                    Some((selector, bounds?))
-                })
-                .collect();
-            for side in 0..2 {
-                if forms[&side] != HeaderForm::Full {
-                    continue;
-                }
-                let shown = [format!("pdf-read-text-{side}"), format!("pdf-retry-{side}")]
-                    .map(|selector| cx.debug_bounds(selector.leak()));
-                let ([Some(bounds), None] | [None, Some(bounds)]) = shown else {
-                    panic!("side {side} draws one page control: {shown:?}");
-                };
-                drawn.push((["pdf-page-control-0", "pdf-page-control-1"][side], bounds));
-            }
-            drawn
         }
 
         /// A page stopped at its deadline says so in the page's room and
@@ -3120,13 +3121,10 @@ pub mod tests {
                     .unwrap();
             assert!(first.pdf.is_none());
             let (later, _) = before_only(&bytes, 3, 1);
-            let content = (rich_preview::Comparison {
+            let content = rich_preview::Comparison {
                 old: Arc::new(first),
-                new: match &later {
-                    (later) => later.old.clone(),
-                    _ => unreachable!(),
-                },
-            });
+                new: later.old.clone(),
+            };
             let (_view, cx) = window(cx, content);
             crate::test_support::draw(cx);
             drain_pages();
@@ -3454,7 +3452,7 @@ pub mod tests {
                 }
                 Arc::new(side)
             });
-            let content = (rich_preview::Comparison { old, new });
+            let content = rich_preview::Comparison { old, new };
             (content, documents)
         }
 
@@ -5075,7 +5073,7 @@ pub mod tests {
                 (rustix::process::Signal::KILL.as_raw(), stopped),
                 (rustix::process::Signal::SEGV.as_raw(), stopped),
                 (rustix::process::Signal::XCPU.as_raw(), timed_out),
-                (rustix::process::Signal::ALRM.as_raw(), timed_out),
+                (rustix::process::Signal::ALARM.as_raw(), timed_out),
             ] {
                 let status = std::process::ExitStatus::from_raw(signal);
                 let Err(failure) = gitturtle_helper::pdf_helper::classify_exit(status, &[], 0)

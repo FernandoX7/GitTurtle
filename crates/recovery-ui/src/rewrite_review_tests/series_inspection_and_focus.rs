@@ -753,7 +753,7 @@ async fn an_inspected_models_canvas_keeps_its_ring_while_the_pointer_moves(
     }
     let head = std::fs::read_to_string(repo.path().join(".git/refs/heads/main")).unwrap();
     let files = repo.changes_with_renames(head.trim(), 0).unwrap();
-    let (host, root, cx) = window(cx, &repo);
+    let (host, _root, cx) = window(cx, &repo);
     cx.simulate_resize(size(px(1480.), px(980.)));
     draw(cx);
     let browser = cx.update(|window, cx| {
@@ -788,7 +788,7 @@ async fn an_inspected_models_canvas_keeps_its_ring_while_the_pointer_moves(
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    gitturtle_ui::focus_ring::cx.update(|window, cx| ThemeChoice::Midnight.apply(Some(window), cx));
+    cx.update(|window, cx| ThemeChoice::Midnight.apply(Some(window), cx));
     assert_the_canvas_keeps_its_ring(cx, "model-canvas-1", "the series review");
 }
 
@@ -817,7 +817,7 @@ async fn an_inspected_comparison_takes_its_form_in_the_frame_it_is_drawn(
     }
     let head = std::fs::read_to_string(repo.path().join(".git/refs/heads/main")).unwrap();
     let files = repo.changes_with_renames(head.trim(), 0).unwrap();
-    let (host, root, cx) = window(cx, &repo);
+    let (host, _root, cx) = window(cx, &repo);
     cx.simulate_resize(size(px(1481.), px(980.)));
     draw(cx);
     let browser = cx.update(|window, cx| {
@@ -852,7 +852,7 @@ async fn an_inspected_comparison_takes_its_form_in_the_frame_it_is_drawn(
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    let met = system_preview::tests::open_controls_take_their_form_in_the_frame(
+    let met = system_preview::test_support::open_controls_take_their_form_in_the_frame(
         cx,
         "the series review",
         "rewrite-comparison",
@@ -880,8 +880,8 @@ async fn an_inspected_comparison_takes_its_form_in_the_frame_it_is_drawn(
 async fn an_inspected_side_header_keeps_its_floor_in_the_file_box(
     cx: &mut gpui_kit::TestAppContext,
 ) {
-    use crate::focus_reveal::tests::control;
-    use system_preview::tests::{Shown, assert_a_header_keeps_its_floor};
+    use gitturtle_ui::focus_reveal::tests::control;
+    use system_preview::test_support::{Shown, assert_a_header_keeps_its_floor};
     use {draw, git, tagged_repository, window};
     let fixture = tempfile::tempdir().unwrap();
     let repo = tagged_repository(fixture.path());
@@ -909,7 +909,7 @@ async fn an_inspected_side_header_keeps_its_floor_in_the_file_box(
             .expect("the commit changes it")
     };
     let (document, model) = (index("document.pdf"), index("shape.obj"));
-    let (host, root, cx) = window(cx, &repo);
+    let (host, _root, cx) = window(cx, &repo);
     cx.update(|_, cx| appearance::ThemeChoice::Midnight.apply(None, cx));
     cx.simulate_resize(size(px(461.), px(490.)));
     draw(cx);
@@ -972,11 +972,13 @@ async fn an_inspected_side_header_keeps_its_floor_in_the_file_box(
         let Some(Content::Rich(preview)) = browser.content.as_deref() else {
             panic!("a changed PDF is a document comparison");
         };
-        browser.content = Some(Arc::new(pdf_view::tests::paged(preview)));
+        browser.content = Some(Arc::new(Content::Rich(
+            pdf_view::test_support::paged_comparison(preview),
+        )));
         cx.notify();
     });
     draw(cx);
-    pdf_view::tests::drain_pages();
+    pdf_view::test_support::drain_pages();
     draw(cx);
     // At 13 pt the narrowest form's run takes a line beneath its
     // heading; at 18 pt it wraps to a second, the "more" menu on its own.
