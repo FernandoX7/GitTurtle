@@ -472,7 +472,7 @@ and each platform's archived test shards start as soon as its single build job c
   locations come from Rust `#[track_caller]` location tables rather than DWARF,
   macOS defaults to `split-debuginfo = "unpacked"` (whose `.rcgu.o` DWARF files
   are not included in nextest archives anyway, saving ~598 MiB of macOS DWARF I/O)
-  while keeping `gitturtle` `--lib --test` `__TEXT.__eh_frame` under macOS `ld`'s
+  while keeping the `gitturtle` unit-test binary's `__TEXT.__eh_frame` under macOS `ld`'s
   16 MiB threshold, Linux archives stay compact, and Clippy keeps the exact same
   debug cache key as `rust-build-*`.
 - Exact Rust cache hits (`CI_RUST_CACHE_HIT=true` exported by

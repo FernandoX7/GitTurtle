@@ -100,8 +100,8 @@ accesskit_consumer = "=0.38.0"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # Integration tests under crates/app/tests/ are Linux-only and exercise test-support
-# helpers on gitturtle-helper; keeping this out of production dependencies ensures
-# libgitturtle compiles once across the workspace test invocation.
+# helpers on gitturtle-helper; keeping this out of production dependencies avoids
+# pulling Linux test-support helpers into non-test builds.
 gitturtle-helper = { path = "../helper", features = ["test-support"] }
 # The toolkit's Linux text system, already in the graph through gpui-kit; the
 # bundled code font test loads it without system fonts.
