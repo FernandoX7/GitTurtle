@@ -52,45 +52,11 @@ uninlined_format_args = "warn"
 [profile.dev]
 debug = 1
 
-# Keep `gitturtle` (`crates/app`) at `opt-level = 0` for fast incremental app
-# builds while compiling extracted/foundation workspace library crates at -O1
-# (alongside external dependencies at -O2) so the Mach-O `gitturtle` test
-# binary stays comfortably under 15 MiB __TEXT.__eh_frame with zero linker warnings.
-[profile.dev.package.gitturtle-core]
-opt-level = 1
-[profile.dev.package.gitturtle-diff-model]
-opt-level = 1
-[profile.dev.package.gitturtle-diff-ui]
-opt-level = 1
-[profile.dev.package.gitturtle-github]
-opt-level = 1
-[profile.dev.package.gitturtle-github-ui]
-opt-level = 1
-[profile.dev.package.gitturtle-helper]
-opt-level = 1
-[profile.dev.package.gitturtle-history-ui]
-opt-level = 1
-[profile.dev.package.gitturtle-prefs]
-opt-level = 1
-[profile.dev.package.gitturtle-preview]
-opt-level = 1
-[profile.dev.package.gitturtle-preview-ui]
-opt-level = 1
-[profile.dev.package.gitturtle-projects-ui]
-opt-level = 1
-[profile.dev.package.gitturtle-recovery-ui]
-opt-level = 1
-[profile.dev.package.gitturtle-settings-ui]
-opt-level = 1
-[profile.dev.package.gitturtle-theme]
-opt-level = 1
-[profile.dev.package.gitturtle-ui]
-opt-level = 1
-[profile.dev.package.gitturtle-updater]
-opt-level = 1
-[profile.dev.package.gitturtle-updater-ui]
-opt-level = 1
-[profile.dev.package.gitturtle-worker]
+# Keep all 18 workspace library crates at `opt-level = 0` for fast test and
+# incremental builds while compiling `gitturtle` (`crates/app`) at -O1 so its
+# Mach-O test binary stays comfortably under Apple ld64's 16 MiB __eh_frame
+# ceiling (~12.1 MiB) with zero linker warnings.
+[profile.dev.package.gitturtle]
 opt-level = 1
 
 [profile.dev.package."*"]
