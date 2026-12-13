@@ -6,7 +6,7 @@ use crate::settings_widgets::{
 use gitturtle_ui::appearance::PaletteExt as _;
 use gitturtle_ui::{
     a11y::written,
-    appearance::{ResolvedThemeExt as _, ThemeChoiceExt as _},
+    appearance::{AppSettingsExt as _, ResolvedThemeExt as _, ThemeChoiceExt as _},
     test_support::draw,
 };
 
@@ -165,15 +165,12 @@ impl TestSettingsHost {
                 is_light: preview.is_light(),
             };
         }
-        let system_is_dark = matches!(
-            cx.window_appearance(),
-            WindowAppearance::Dark | WindowAppearance::VibrantDark
-        );
-        self.settings
-            .resolved_theme(!system_is_dark, &self.custom_themes)
+        self.settings.effective_theme(cx, &self.custom_themes)
     }
 
     fn apply_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        appearance::omarchy::follow(self.settings.theme == ThemeSelection::Omarchy, cx);
         let resolved = self.effective_theme(cx);
         resolved.apply(Some(window), cx);
         appearance::apply_text_sizes(
@@ -1958,8 +1955,6 @@ mod picker_tests {
         use gitturtle_ui::desktop_text::{self, SystemCodeFont};
 
         let (app, cx) = open_app(cx);
-        cx.update(|_, cx| drop(desktop_text::start(false, cx)));
-        settle(cx);
         let state = |cx: &mut VisualTestContext| {
             cx.read(|cx| {
                 (
@@ -1990,8 +1985,6 @@ mod picker_tests {
         use gitturtle_ui::desktop_text;
 
         let (_app, cx) = open_app(cx);
-        cx.update(|_, cx| drop(desktop_text::start(false, cx)));
-        settle(cx);
         let describes = |cx: &mut VisualTestContext, description: &str| {
             assert!(page_shows(cx, "code-font-switch"));
             let built = switch_built("settings-system-code-font").map(|(_, built)| built);
@@ -2128,8 +2121,6 @@ rmdir "$d/running""#;
         use std::time::Duration;
 
         let (_app, cx) = open_app(cx);
-        cx.update(|_, cx| drop(desktop_text::start(false, cx)));
-        settle(cx);
         let describes = |cx: &mut VisualTestContext, description: &str| {
             assert!(page_shows(cx, "code-font-switch"));
             let built = switch_built("settings-system-code-font").map(|(_, built)| built);
