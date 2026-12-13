@@ -988,12 +988,12 @@ The first command should print `arm64`. The packager builds for Apple Silicon on
 
 ### Clone the project
 
-**Clone repository & check Rust 1.100.1 toolchain**
+**Clone repository & install Rust 1.100.1 toolchain**
 
 ```
 git clone https://github.com/FernandoX7/GitTurtle.git
 cd GitTurtle
-rustup show active-toolchain
+rustup toolchain install
 ```
 
 Run these commands from your development folder. Inside the clone, rustup selects the project’s Rust 1.100.1 toolchain. Keep the checkout and its lockfile together.
@@ -1076,7 +1076,7 @@ sudo pacman -S --needed git base-devel clang pkgconf curl desktop-file-utils \
 ```
 git clone https://github.com/FernandoX7/GitTurtle.git
 cd GitTurtle
-rustup show active-toolchain
+rustup toolchain install
 ./scripts/package-linux.sh
 ```
 
@@ -1215,7 +1215,7 @@ Install [Rust through rustup](https://rustup.rs/) if needed. The checkout select
 ```
 git clone https://github.com/FernandoX7/GitTurtle.git
 cd GitTurtle
-rustup show active-toolchain
+rustup toolchain install
 ./scripts/package-linux.sh
 python3 dist/gitturtle-linux-$(uname -m)/install.py
 ```
