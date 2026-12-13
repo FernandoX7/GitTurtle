@@ -25,9 +25,11 @@ import sys
 
 MAX_METADATA_BYTES = 16 * 1024 * 1024
 MAX_SOURCE_BYTES = 256 * 1024
+MAX_CFG_DEPTH = 64
 APP_PACKAGE_NAME = "gitturtle"
 APP_TESTS_REL_DIR = ("crates", "app", "tests")
 SUPPORTED_TARGET_OS = ("macos", "linux")
+LIBRARY_KINDS = ("lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro")
 
 TARGET_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}\Z")
 ALLOWED_ARG_RE = re.compile(r"^(?:--workspace|--lib|--bins|--tests|--test|[A-Za-z0-9][A-Za-z0-9_-]{0,127})\Z")
@@ -42,9 +44,9 @@ CFG_TOKEN_RE = re.compile(
     r")"
 )
 CHAR_LITERAL_RE = re.compile(
-    r"b?'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]{1,6}\}|[nrt\\'\"0])|[^'\\\n\r])'"
+    r"b?'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|[nrt\\'\"0])|[^'\\\n\r])'"
 )
-RAW_STRING_START_RE = re.compile(r'b?r(#*)"')
+RAW_STRING_START_RE = re.compile(r'[bc]?r(#*)"')
 
 
 class TargetSelectionError(ValueError):
@@ -61,6 +63,7 @@ class TargetRecord:
     name: str
     src_path: str
     rel_path: str | None
+    required_features: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -71,6 +74,7 @@ class SelectionPlan:
     included_tests: tuple[TargetRecord, ...]
     skipped_tests: tuple[TargetRecord, ...]
     name_collisions: tuple[str, ...]
+    required_feature_tests: tuple[str, ...]
     cargo_args: tuple[str, ...]
 
 
@@ -83,10 +87,17 @@ def detect_target_os(platform: str | None = None) -> str:
     return "other"
 
 
-def _skip_ws_and_comments(text: str, pos: int) -> int | None:
+def _is_ident_continue(ch: str) -> bool:
+    return ch == "_" or ch.isalnum()
+
+
+def _skip_ws_and_comments(text: str, pos: int, *, allow_outer_doc: bool = True) -> int | None:
     """Advance past whitespace, `//` line comments, and nested `/* ... */` block comments.
 
-    Returns None on an unterminated block comment (fail closed).
+    When `allow_outer_doc` is False, stops before Rust outer doc comments (`///`
+    not followed by `/` and `/**` not followed by `*` or `/`), which begin an
+    item and cannot precede crate-level inner attributes. Returns None on an
+    unterminated block comment (fail closed).
     """
     n = len(text)
     while pos < n:
@@ -97,10 +108,16 @@ def _skip_ws_and_comments(text: str, pos: int) -> int | None:
         if ch == "/" and pos + 1 < n:
             nxt = text[pos + 1]
             if nxt == "/":
+                if not allow_outer_doc and pos + 2 < n and text[pos + 2] == "/":
+                    if pos + 3 >= n or text[pos + 3] != "/":
+                        break
                 nl = text.find("\n", pos + 2)
                 pos = n if nl == -1 else nl + 1
                 continue
             if nxt == "*":
+                if not allow_outer_doc and pos + 2 < n and text[pos + 2] == "*":
+                    if pos + 3 >= n or text[pos + 3] not in ("*", "/"):
+                        break
                 depth = 1
                 pos += 2
                 while pos < n and depth > 0:
@@ -140,7 +157,8 @@ def _scan_bracketed_body(text: str, open_bracket: int) -> tuple[str, int] | None
             parts.append(" ")
             pos = after
             continue
-        if ch in ("r", "b"):
+        at_token_start = pos == open_bracket + 1 or not _is_ident_continue(text[pos - 1])
+        if at_token_start and ch in ("r", "b", "c"):
             raw_match = RAW_STRING_START_RE.match(text, pos)
             if raw_match:
                 closing = '"' + raw_match.group(1)
@@ -158,8 +176,8 @@ def _scan_bracketed_body(text: str, open_bracket: int) -> tuple[str, int] | None
                     pos = char_match.end()
                     continue
                 return None
-            if ch == "b" and pos + 1 < n and text[pos + 1] == '"':
-                parts.append("b")
+            if ch in ("b", "c") and pos + 1 < n and text[pos + 1] == '"':
+                parts.append(ch)
                 pos += 1
                 continue
         if ch == '"':
@@ -217,19 +235,19 @@ def extract_crate_inner_attributes(source: str) -> list[str] | None:
     attrs: list[str] = []
     n = len(source)
     while pos < n:
-        nxt = _skip_ws_and_comments(source, pos)
+        nxt = _skip_ws_and_comments(source, pos, allow_outer_doc=False)
         if nxt is None:
             return None
         pos = nxt
         if pos >= n or source[pos] != "#":
             break
-        after_hash = _skip_ws_and_comments(source, pos + 1)
+        after_hash = _skip_ws_and_comments(source, pos + 1, allow_outer_doc=False)
         if after_hash is None:
             return None
         if after_hash >= n or source[after_hash] != "!":
             # Outer attribute `#[...]` or non-inner `#` starts an item.
             break
-        after_bang = _skip_ws_and_comments(source, after_hash + 1)
+        after_bang = _skip_ws_and_comments(source, after_hash + 1, allow_outer_doc=False)
         if after_bang is None:
             return None
         if after_bang >= n or source[after_bang] != "[":
@@ -265,8 +283,9 @@ def is_linux_only_cfg_attr(attr_body: str) -> bool:
     """Return True ONLY when `attr_body` is `cfg(...)` guaranteed false when target_os != linux.
 
     Uses sound 3-valued Kleene logic where `target_os = "linux"` is False (`F`),
-    every other predicate is Unknown (`U`), empty `any()` is conservatively `U`,
-    and any syntax/token anomaly fails closed to False (include the test).
+    every other predicate is Unknown (`U`), empty `all()`/`any()` are
+    conservatively `U`, and any syntax/token/depth anomaly fails closed to False
+    (include the test).
     """
     tokens = _tokenize_cfg(attr_body)
     if not tokens or len(tokens) < 4:
@@ -276,8 +295,10 @@ def is_linux_only_cfg_attr(attr_body: str) -> bool:
     inner = tokens[2:-1]
     idx = 0
 
-    def parse_predicate() -> str:
+    def parse_predicate(depth: int = 0) -> str:
         nonlocal idx
+        if depth > MAX_CFG_DEPTH:
+            raise _CfgParseError("cfg predicate nesting depth exceeded")
         if idx >= len(inner):
             raise _CfgParseError("unexpected end of cfg predicate")
         kind, val = inner[idx]
@@ -290,7 +311,7 @@ def is_linux_only_cfg_attr(attr_body: str) -> bool:
             idx += 1
             args: list[str] = []
             while idx < len(inner) and inner[idx][0] != "rparen":
-                args.append(parse_predicate())
+                args.append(parse_predicate(depth + 1))
                 if idx < len(inner) and inner[idx][0] == "comma":
                     idx += 1
                     continue
@@ -303,6 +324,9 @@ def is_linux_only_cfg_attr(attr_body: str) -> bool:
                     raise _CfgParseError("not(...) requires exactly one predicate")
                 return {"T": "F", "F": "T", "U": "U"}[args[0]]
             if val == "all":
+                # Empty `all()` stays Unknown so `not(all())` is never treated as Linux-only.
+                if not args:
+                    return "U"
                 if any(a == "F" for a in args):
                     return "F"
                 return "T" if all(a == "T" for a in args) else "U"
@@ -460,20 +484,39 @@ def select_targets(metadata: dict, *, target_os: str) -> SelectionPlan:
                 raise TargetSelectionError(f"target in {pkg_name} missing src_path")
             rel = _relative_in_workspace(workspace_root, Path(src_path))
             rel_posix = rel.as_posix() if rel is not None else None
-            if "lib" in kinds and target.get("test", True) is not False:
+            raw_req = target.get("required-features")
+            if raw_req is None:
+                req_features: tuple[str, ...] = ()
+            elif isinstance(raw_req, list) and all(isinstance(item, str) for item in raw_req):
+                req_features = tuple(raw_req)
+            else:
+                raise TargetSelectionError(f"malformed required-features in {pkg_name}")
+            if any(kind in LIBRARY_KINDS for kind in kinds) and target.get("test", True) is not False:
                 name = _validate_target_name(target.get("name"))
                 libs.append(TargetRecord(package=pkg_name, name=name, src_path=src_path, rel_path=rel_posix))
             elif "bin" in kinds and target.get("test", True) is not False:
                 name = _validate_target_name(target.get("name"))
                 bins.append(TargetRecord(package=pkg_name, name=name, src_path=src_path, rel_path=rel_posix))
-            elif "test" in kinds:
+            elif "test" in kinds and target.get("test", True) is not False:
                 name = _validate_target_name(target.get("name"))
-                record = TargetRecord(package=pkg_name, name=name, src_path=src_path, rel_path=rel_posix)
+                record = TargetRecord(
+                    package=pkg_name,
+                    name=name,
+                    src_path=src_path,
+                    rel_path=rel_posix,
+                    required_features=req_features,
+                )
                 if target_os == "macos" and pkg_name == APP_PACKAGE_NAME:
                     source, checked_rel = _read_regular_app_test_source(workspace_root, Path(src_path))
                     if source is not None and is_linux_only_source(source):
                         skipped_tests.append(
-                            TargetRecord(package=pkg_name, name=name, src_path=src_path, rel_path=checked_rel)
+                            TargetRecord(
+                                package=pkg_name,
+                                name=name,
+                                src_path=src_path,
+                                rel_path=checked_rel,
+                                required_features=req_features,
+                            )
                         )
                         continue
                 included_tests.append(record)
@@ -484,13 +527,16 @@ def select_targets(metadata: dict, *, target_os: str) -> SelectionPlan:
     included_names = sorted({item.name for item in included_tests})
     skipped_names = {item.name for item in skipped_tests}
     collisions = tuple(sorted(skipped_names.intersection(included_names)))
+    required_feature_tests = tuple(
+        f"{item.package}::{item.name}" for item in included_tests if item.required_features
+    )
 
     args: list[str] = ["--workspace"]
     if libs:
         args.append("--lib")
     if bins:
         args.append("--bins")
-    if skipped_tests:
+    if skipped_tests and not required_feature_tests:
         for name in included_names:
             args.extend(["--test", name])
     else:
@@ -507,6 +553,7 @@ def select_targets(metadata: dict, *, target_os: str) -> SelectionPlan:
         included_tests=tuple(included_tests),
         skipped_tests=tuple(skipped_tests),
         name_collisions=collisions,
+        required_feature_tests=required_feature_tests,
         cargo_args=tuple(args),
     )
 
@@ -574,6 +621,11 @@ def format_audit_report(plan: SelectionPlan) -> str:
             or "(none)"
         ),
     ]
+    if plan.required_feature_tests and plan.skipped_tests:
+        lines.append(
+            "nextest-targets: warning: included [[test]] target(s) declare required-features; falling back to --tests "
+            "(fail-closed): " + ", ".join(plan.required_feature_tests)
+        )
     if plan.name_collisions:
         lines.append(
             "nextest-targets: warning: skipped test name(s) also exist in included crates and will still compile "

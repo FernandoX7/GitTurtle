@@ -81,6 +81,8 @@ class CfgParserTests(unittest.TestCase):
             '#![cfg(any(target_os = "linux", target_os = "linux"))]\n',
             '#![cfg(all(/* inline */ target_os = "linux", target_arch = "aarch64"))]\n',
             '#![cfg(not(any(not(target_os = "linux"), target_arch = "wasm32")))]\n',
+            '/*! inner block doc */\n//// normal 4-slash comment\n/**/\n/*** normal block comment */\n#![cfg(target_os = "linux")]\n',
+            '#![doc = c"c-string ]"]\n#![doc = cr#"raw c-string ]"#]\n#![cfg(target_os = "linux")]\n',
         ]
         for source in linux_only_cases:
             with self.subTest(source=source):
@@ -100,6 +102,18 @@ class CfgParserTests(unittest.TestCase):
             '#![cfg(target_os = "windows")]\n',
             "#![cfg(any())]\n",
             "#![cfg(all())]\n",
+            "#![cfg(not(all()))]\n",
+            "#![cfg(not(any()))]\n",
+            # Deeply nested cfg predicates fail closed without RecursionError.
+            '#![cfg(' + 'all(' * 1500 + 'target_os = "linux"' + ')' * 1500 + ')]\n',
+            # Outer doc comments begin an item and cannot precede crate-level inner attrs.
+            '/// outer doc comment\n#![cfg(target_os = "linux")]\n',
+            '/** outer block doc comment */\n#![cfg(target_os = "linux")]\n',
+            # Identifiers ending in r/br before a regular string MUST NOT trigger raw-string lexing.
+            '#![custom(bar"\\" ] #![cfg(target_os = "linux")]")]\n#[test]\nfn runs_on_macos() {}\n',
+            '#![custom(foo_br"\\" ] #![cfg(target_os = "linux")]")]\n#[test]\nfn runs_on_macos() {}\n',
+            '#![doc = c"\\" ] #![cfg(target_os = "linux")]"]\n#[test]\nfn runs_on_macos() {}\n',
+            '#![doc = cr#"] #![cfg(target_os = "linux")]"#]\n#[test]\nfn runs_on_macos() {}\n',
             # cfg_attr is not crate-disabling cfg.
             '#![cfg_attr(target_os = "linux", allow(dead_code))]\n',
             # Commented-out attributes MUST NOT match.
@@ -282,6 +296,66 @@ class TargetSelectionTests(unittest.TestCase):
                 good_out.read_text(encoding="utf-8").splitlines(),
                 ["--workspace", "--lib", "--bins", "--test", "history"],
             )
+
+            real_dir = ws / "real_dir"
+            real_dir.mkdir()
+            sym_dir = ws / "sym_dir"
+            sym_dir.symlink_to(real_dir)
+            with self.assertRaises(nextest_targets.TargetSelectionError):
+                nextest_targets.write_args_file(sym_dir / "args.txt", ("--workspace", "--lib"))
+
+    def test_test_false_required_features_and_proc_macro_targets_are_handled_fail_closed(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / "scripts/ci/tests") as td:
+            ws = Path(td)
+            tests_dir = ws / "crates/app/tests"
+            tests_dir.mkdir(parents=True)
+            linux_file = tests_dir / "linux_only.rs"
+            linux_file.write_text('#![cfg(target_os = "linux")]\n', encoding="utf-8")
+            core_dir = ws / "crates/git-core/tests"
+            core_dir.mkdir(parents=True)
+            normal_test = core_dir / "history.rs"
+            normal_test.write_text("#[test]\nfn ok() {}\n", encoding="utf-8")
+            disabled_test = core_dir / "manual_only.rs"
+            disabled_test.write_text("#[test]\nfn manual() {}\n", encoding="utf-8")
+            req_test = core_dir / "opt_feat.rs"
+            req_test.write_text("#[test]\nfn opt() {}\n", encoding="utf-8")
+
+            # 1) test = false integration test is omitted; proc-macro lib is recognized.
+            meta = synthetic_metadata(
+                ws,
+                app_tests=[("linux_only", linux_file)],
+                other_tests=[("gitturtle-core", "history", normal_test)],
+            )
+            meta["packages"][1]["targets"][0]["kind"] = ["proc-macro"]
+            meta["packages"][1]["targets"].append(
+                {
+                    "kind": ["test"],
+                    "name": "manual_only",
+                    "src_path": str(disabled_test),
+                    "test": False,
+                }
+            )
+            plan = nextest_targets.select_targets(meta, target_os="macos")
+            self.assertEqual(len(plan.libs), 1)
+            self.assertEqual([t.name for t in plan.included_tests], ["history"])
+            self.assertEqual(plan.cargo_args, ("--workspace", "--lib", "--bins", "--test", "history"))
+
+            # 2) Any non-skipped [[test]] declaring required-features falls back to --tests
+            #    so Cargo never fails with `target requires the features`.
+            meta["packages"][1]["targets"].append(
+                {
+                    "kind": ["test"],
+                    "name": "opt_feat",
+                    "src_path": str(req_test),
+                    "test": True,
+                    "required-features": ["opt"],
+                }
+            )
+            fallback_plan = nextest_targets.select_targets(meta, target_os="macos")
+            self.assertEqual(fallback_plan.required_feature_tests, ("gitturtle-core::opt_feat",))
+            self.assertEqual(fallback_plan.cargo_args, ("--workspace", "--lib", "--bins", "--tests"))
+            report = nextest_targets.format_audit_report(fallback_plan)
+            self.assertIn("declare required-features; falling back to --tests", report)
 
     def test_cli_writes_args_file_and_prints_audit_report(self):
         with tempfile.TemporaryDirectory(dir=ROOT / "scripts/ci/tests") as td:
