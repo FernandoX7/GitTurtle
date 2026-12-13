@@ -77,7 +77,7 @@ For pull requests:
   `scripts/release/prepare-post-release.py`) route to `tooling` and `website`.
   `packaging/flatpak/**`, `scripts/release/updater-config.json`,
   `scripts/release/workflow.py`, `scripts/release/macos_bundle.py`, and
-  `scripts/package-*.sh` remain in the full plan. Five CI helpers are run by
+  `scripts/package-*.sh` remain in the full plan. Six CI helpers are run by
   the product jobs themselves and select **all** lanes instead, so a change of
   one exercises the jobs that run it before it reaches main:
   `scripts/ci/packages.py` (package delivery),
@@ -86,8 +86,10 @@ For pull requests:
   ([package installation on Ubuntu](#package-installation-on-ubuntu), which only
   the Rust jobs' setup, the `Image privacy` job and the package transfer job run),
   `scripts/ci/metrics.py` (the CI collector, under which every Rust job runs its
-  commands and with which the Rust cache action writes its records), and
-  `scripts/ci/libdav1d_elf.py` (the Linux ELF linkage and initializer inspector).
+  commands and with which the Rust cache action writes its records),
+  `scripts/ci/libdav1d_elf.py` (the Linux ELF linkage and initializer inspector),
+  and `scripts/ci/nextest_targets.py` (the fail-closed macOS nextest target
+  selector).
 - Claude Code configuration (`.claude/**` and any file named `CLAUDE.md`) routes
   like `AGENTS.md` and `.agents/`. No build or package reads it: the guidance check
   validates its agents, skills, settings structure, hook paths and syntax and links,
@@ -566,15 +568,23 @@ its own thread pool: in warm main run
 [36164627195](https://github.com/FernandoX7/GitTurtle/actions/runs/36164627195)
 libtest reported 146 s of summed test execution on macOS against 59 s on Linux. The local gate already ran
 [cargo-nextest](https://nexte.st/) with `-P ci`, so CI and local results could
-differ. Each platform's build job (`rust-build-{macos,ubuntu,arch}`) compiles once
-with `cargo nextest archive --locked --workspace --lib --tests --timings --archive-format tar-zst`
-and runs `cargo test --locked --workspace --doc --timings` while `target/debug` is
-hot; each of the four downstream test shards then runs
+differ. Each Linux build job (`rust-build-{ubuntu,arch}`) compiles once
+with `cargo nextest archive --locked --workspace --lib --bins --tests --timings --archive-format tar-zst`;
+`rust-build-macos` invokes [`scripts/ci/nextest_targets.py`](../scripts/ci/nextest_targets.py)
+with `--target-os macos` to emit `--workspace --lib --bins` plus every
+non-Linux `[[test]]` target, failing closed so any `crates/app/tests/*.rs`
+without an unambiguous crate-level `#![cfg(...)]` requiring
+`target_os = "linux"` is automatically included on macOS. Because `crates/app`
+is a binary-only crate (`[[bin]]` only, no vestigial `[lib]`), skipping the
+five Linux-only seccomp integration tests on macOS avoids compiling the
+non-test `gitturtle` binary on macOS while `cargo test --locked --workspace --doc --timings`
+runs across all 10 library crates with zero extra compilation units (and
+Linux still compiles the non-test `gitturtle` binary for `CARGO_BIN_EXE_gitturtle`
+and `libdav1d_elf.py`). Each of the four downstream test shards then runs
 `cargo-nextest nextest run --archive-file ... --workspace-remap "$GITHUB_WORKSPACE" -P ci --no-fail-fast --partition "hash:$SHARD/4"`
-without recompiling. Passing `--lib --tests`
-builds the workspace's unit and integration test targets (skipping unused example
-targets and the 0-test `gitturtle` binary harness, which sets `test = false` while
-still building the executable for Linux integration tests), and each shard runs
+without recompiling. Passing `--lib --bins` plus the selected integration tests
+builds every workspace unit and integration test target (skipping unused example
+targets), and each shard runs
 each test in its own process across the runner's CPUs. Nextest cannot run
 doctests, so `Locked workspace doctests` runs `cargo test --locked
 --workspace --doc --timings` once in `rust-build-*` and records its own `doctests`

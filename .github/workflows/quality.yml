@@ -253,7 +253,14 @@ jobs:
         run: python3 scripts/ci/metrics.py measure --name nextest-install --directory "$RUNNER_TEMP/ci-metrics" -- python3 scripts/ci/tools.py install-nextest --directory "$RUNNER_TEMP/cargo-nextest" --path-file "$GITHUB_PATH" --archive-cache "$CI_RUST_CACHE_TOOL_ARCHIVES" --copy-archive "$RUNNER_TEMP/nextest-bundle"
       - name: Build and archive locked workspace tests with nextest
         if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
-        run: python3 scripts/ci/metrics.py measure --name test-build --directory "$RUNNER_TEMP/ci-metrics" -- cargo nextest archive --locked --workspace --lib --tests --timings --archive-format tar-zst --archive-file "$RUNNER_TEMP/nextest-bundle/nextest-archive.tar.zst"
+        run: |
+          python3 scripts/ci/nextest_targets.py --target-os macos --args-file "$RUNNER_TEMP/nextest-targets.txt"
+          NEXTEST_TARGETS=()
+          while IFS= read -r arg; do
+            [ -n "$arg" ] && NEXTEST_TARGETS+=("$arg")
+          done < "$RUNNER_TEMP/nextest-targets.txt"
+          [ "${#NEXTEST_TARGETS[@]}" -gt 0 ] || { echo "::error::nextest_targets.py produced no target flags"; exit 1; }
+          python3 scripts/ci/metrics.py measure --name test-build --directory "$RUNNER_TEMP/ci-metrics" -- cargo nextest archive --locked "${NEXTEST_TARGETS[@]}" --timings --archive-format tar-zst --archive-file "$RUNNER_TEMP/nextest-bundle/nextest-archive.tar.zst"
       - name: Locked workspace doctests
         if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
         run: python3 scripts/ci/metrics.py measure --name doctests --directory "$RUNNER_TEMP/ci-metrics" -- cargo test --locked --workspace --doc --timings
@@ -380,7 +387,7 @@ jobs:
         run: python3 scripts/ci/metrics.py measure --name nextest-install --directory "$RUNNER_TEMP/ci-metrics" -- python3 scripts/ci/tools.py install-nextest --directory "$RUNNER_TEMP/cargo-nextest" --path-file "$GITHUB_PATH" --archive-cache "$CI_RUST_CACHE_TOOL_ARCHIVES" --copy-archive "$RUNNER_TEMP/nextest-bundle"
       - name: Build and archive locked workspace tests with nextest
         if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
-        run: python3 scripts/ci/metrics.py measure --name test-build --directory "$RUNNER_TEMP/ci-metrics" -- cargo nextest archive --locked --workspace --lib --tests --timings --archive-format tar-zst --archive-file "$RUNNER_TEMP/nextest-bundle/nextest-archive.tar.zst"
+        run: python3 scripts/ci/metrics.py measure --name test-build --directory "$RUNNER_TEMP/ci-metrics" -- cargo nextest archive --locked --workspace --lib --bins --tests --timings --archive-format tar-zst --archive-file "$RUNNER_TEMP/nextest-bundle/nextest-archive.tar.zst"
       - name: Print the libdav1d link and initializers
         # Requirement 15 of the AVIF and JPEG 2000 security review on Linux:
         # reads ELF dynamic tags, dav1d_* dynsym entries, and libdav1d's
@@ -916,7 +923,6 @@ jobs:
       - name: Install pinned workspace Rust toolchain
         run: |
           python3 scripts/ci/metrics.py measure --name rust-toolchain --directory "$RUNNER_TEMP/ci-metrics" -- rustup toolchain install
-          rustup show active-toolchain
           rustc --version
           cargo --version
       - name: Prepare Rust and restore bounded dependencies
@@ -932,7 +938,7 @@ jobs:
         run: python3 scripts/ci/metrics.py measure --name nextest-install --directory "$RUNNER_TEMP/ci-metrics" -- python3 scripts/ci/tools.py install-nextest --directory "$RUNNER_TEMP/cargo-nextest" --path-file "$GITHUB_PATH" --archive-cache "$CI_RUST_CACHE_TOOL_ARCHIVES" --copy-archive "$RUNNER_TEMP/nextest-bundle"
       - name: Build and archive locked workspace tests with nextest
         if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
-        run: python3 scripts/ci/metrics.py measure --name test-build --directory "$RUNNER_TEMP/ci-metrics" -- cargo nextest archive --locked --workspace --lib --tests --timings --archive-format tar-zst --archive-file "$RUNNER_TEMP/nextest-bundle/nextest-archive.tar.zst"
+        run: python3 scripts/ci/metrics.py measure --name test-build --directory "$RUNNER_TEMP/ci-metrics" -- cargo nextest archive --locked --workspace --lib --bins --tests --timings --archive-format tar-zst --archive-file "$RUNNER_TEMP/nextest-bundle/nextest-archive.tar.zst"
       - name: Print the libdav1d link and initializers
         if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
         run: python3 scripts/ci/libdav1d_elf.py

@@ -110,12 +110,7 @@ gpui-pre-wgpu = "=0.3.12"
 # the graph and patched in vendor/; the state-set test maps nodes through it.
 accesskit_atspi_common = "=0.19.1"
 
-[lib]
-name = "gitturtle"
-path = "src/lib.rs"
-
 [[bin]]
 name = "gitturtle"
 path = "src/main.rs"
 doc = false
-test = false

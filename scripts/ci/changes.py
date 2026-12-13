@@ -173,9 +173,12 @@ def classify_paths(paths: list[bytes], *, has_images: bool | None = None,
         # it reaches main.
         if path == "scripts/ci/metrics.py":
             return full_plan("ci-collector", has_images=images, image_count=count)
-        # Linux Rust test shards run this ELF inspector directly.
+        # Linux Rust build jobs run this ELF inspector directly.
         if path == "scripts/ci/libdav1d_elf.py":
             return full_plan("elf-link-check", has_images=images, image_count=count)
+        # macOS Rust build job invokes this fail-closed target selector directly.
+        if path == "scripts/ci/nextest_targets.py":
+            return full_plan("nextest-target-selection", has_images=images, image_count=count)
         if path in (".github/copilot-instructions.md", ".github/workflows/release.yml"):
             selected.add("tooling")
             continue
@@ -341,10 +344,12 @@ def classify_checkout(repository: Path, event_name: str, event: dict, checkout_s
             non_deleted = compared_paths(repository, comparisons, "d")
             classified = classify_paths(paths, image_count=paths_image_count(non_deleted))
             # Preserve classified lanes on main pushes so pure product merges
-            # stay within GitHub's 5-macOS concurrency cap (3 debug shards +
-            # Clippy + release-macos) instead of adding an unrelated macOS
-            # agent-tooling job. Workflows, packaging scripts, and unknown
-            # inputs already fail closed to full_plan() in classify_paths().
+            # stay within GitHub's 5-macOS concurrency cap (Wave 1:
+            # rust-build-macos + Clippy + release-macos = 3/5; Wave 2: 4
+            # macos-15 archived test shards + release-macos = 5/5) instead of
+            # adding an unrelated macOS agent-tooling job. Workflows,
+            # packaging scripts, and unknown inputs already fail closed to
+            # full_plan() in classify_paths().
             return classified
         else:
             raise PolicyError("unsupported-event")
