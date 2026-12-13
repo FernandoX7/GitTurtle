@@ -285,7 +285,6 @@ mod render_tests {
     use crate::views::tests::{draw, history_window_from, settle};
     use crate::*;
     use core::prelude::v1::test;
-    use std::rc::Rc;
 
     /// The text sizes and windows each comparison is drawn at.
     const SIZES: [(u8, f32, f32); 4] = [

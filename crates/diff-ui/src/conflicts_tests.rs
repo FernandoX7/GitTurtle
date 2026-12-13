@@ -1562,7 +1562,10 @@ fn the_advertised_block_keys_step_between_blocks() {
     {
         // Super belongs to the desktop on Linux; the tooltip names Ctrl.
         assert_eq!(block_step(&parse("cmd-alt-down")), None);
-        assert_eq!(key_label(NEXT_BLOCK), "Ctrl+Alt+Down");
+        assert_eq!(
+            gitturtle_ui::shortcuts::key_label(NEXT_BLOCK),
+            "Ctrl+Alt+Down"
+        );
     }
 }
 
