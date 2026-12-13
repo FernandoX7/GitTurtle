@@ -204,7 +204,7 @@ impl GitTurtle {
             // too. Only a repository still at its path gets the watcher's
             // warning; that warning once won the race.
             let setup = || {
-                let (private_git, common_git) = repo.git_directories()?;
+                let (private_git, common_git) = resolve_git_directories(&repo)?;
                 let roots = WatchRoots {
                     worktree: repo.path().to_owned(),
                     private_git,
@@ -235,7 +235,16 @@ impl GitTurtle {
                             this.listen_for_local_changes(path, changes, window, cx);
                             // Close the small interval between the preceding
                             // snapshot and completed watcher registration.
-                            this.queue_automatic_refresh(LocalChange { rescan: true, ..Default::default() }, window, cx);
+                            if this.automatic.backend.rescan_on_subscribe() {
+                                this.queue_automatic_refresh(
+                                    LocalChange {
+                                        rescan: true,
+                                        ..Default::default()
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            }
                         }
                     },
                     // Gone from its root, the repository is read as Refresh
@@ -958,6 +967,31 @@ pub(super) fn reanchor_offset(offset: f32, previous: usize, next: usize, row_hei
     (offset + (previous as f32 - next as f32) * row_height).min(0.)
 }
 
+fn resolve_git_directories(repo: &GitRepository) -> anyhow::Result<(PathBuf, PathBuf)> {
+    if !repo.is_bare() && repo.git_dir() == repo.common_dir() {
+        let dot_git = repo.path().join(".git");
+        if std::fs::symlink_metadata(&dot_git).is_ok_and(|meta| meta.file_type().is_dir())
+            && dot_git
+                .canonicalize()
+                .is_ok_and(|canonical| canonical == repo.git_dir())
+            && std::fs::metadata(dot_git.join("HEAD")).is_ok_and(|meta| meta.is_file())
+            && std::fs::metadata(dot_git.join("objects")).is_ok_and(|meta| meta.is_dir())
+            && std::fs::metadata(dot_git.join("refs")).is_ok_and(|meta| meta.is_dir())
+            && matches!(
+                std::fs::symlink_metadata(dot_git.join("commondir")),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound
+            )
+            && matches!(repo.verify_at_path(), Ok(gitturtle_core::FoundAtPath::Same))
+        {
+            return Ok((
+                repo.git_dir().to_path_buf(),
+                repo.common_dir().to_path_buf(),
+            ));
+        }
+    }
+    repo.git_directories()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1046,11 +1080,244 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    async fn inert_skips_registration_rescan_while_inert_with_rescan_queues_it(
+        cx: &mut TestAppContext,
+    ) {
+        let (_fixture, app, cx) = crate::views::tests::history_window(cx).await;
+        crate::views::tests::settle(&app, cx).await;
+
+        let wait_watched = |cx: &mut VisualTestContext| {
+            for _ in 0..400 {
+                app.read_with(cx, |app, _| app.operations.drain());
+                cx.run_until_parked();
+                if app.read_with(cx, |app, _| {
+                    app.automatic.watcher.is_some() && app.automatic.replies_landed()
+                }) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("watcher subscription never landed");
+        };
+
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.automatic.hold_quiet_reads(true);
+                app.watch_through(local_refresh::Backend::Inert, window, cx);
+            });
+        });
+        wait_watched(cx);
+        app.read_with(cx, |app, _| {
+            assert!(
+                app.automatic
+                    .watcher
+                    .as_ref()
+                    .is_some_and(LocalWatcher::is_inert)
+            );
+            assert!(!app.automatic.rescan_queued());
+        });
+
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.watch_through(local_refresh::Backend::InertWithRescan, window, cx);
+            });
+        });
+        wait_watched(cx);
+        app.read_with(cx, |app, _| {
+            assert!(
+                app.automatic
+                    .watcher
+                    .as_ref()
+                    .is_some_and(LocalWatcher::is_inert)
+            );
+            assert!(app.automatic.rescan_queued());
+        });
+
+        app.update(cx, |app, _| app.automatic.hold_quiet_reads(false));
+        crate::views::tests::settle(&app, cx).await;
+    }
+
     #[::core::prelude::v1::test]
     fn rows_inserted_above_keep_the_same_fractional_scroll_anchor() {
         assert_eq!(reanchor_offset(-345., 10, 12, 34.), -413.);
         assert_eq!(reanchor_offset(-345., 10, 8, 34.), -277.);
         assert_eq!(reanchor_offset(-5., 0, 0, 34.), -5.);
         assert_eq!(reanchor_offset(-5., 10, 0, 34.), 0.);
+    }
+
+    #[::core::prelude::v1::test]
+    fn resolve_git_directories_matches_git_across_plain_bare_worktree_and_fallbacks() {
+        let git = |path: &std::path::Path, args: &[&str]| {
+            let mut command = std::process::Command::new("git");
+            command
+                .arg("-C")
+                .arg(path)
+                .args(args)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_TERMINAL_PROMPT", "0");
+            for name in [
+                "GIT_DIR",
+                "GIT_WORK_TREE",
+                "GIT_COMMON_DIR",
+                "GIT_INDEX_FILE",
+                "GIT_OBJECT_DIRECTORY",
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                "GIT_CONFIG_COUNT",
+                "GIT_CONFIG_PARAMETERS",
+                "GIT_ASKPASS",
+                "SSH_ASKPASS",
+            ] {
+                command.env_remove(name);
+            }
+            command.env(
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+            );
+            let output = command.output().unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Plain `.git` repository uses the fast path and matches `git_directories`.
+        let plain_path = dir.path().join("plain");
+        crate::test_support::git_fixture::import_fast_import_repo(
+            &plain_path,
+            b"commit refs/heads/main\ncommitter Fixture <fixture@example.invalid> 1700000000 +0000\ndata 4\ninit\nM 100644 inline a.txt\ndata 2\na\n\ndone\n",
+        )
+        .unwrap();
+        let plain_repo = GitRepository::open(&plain_path).unwrap();
+        assert_eq!(
+            resolve_git_directories(&plain_repo).unwrap(),
+            plain_repo.git_directories().unwrap()
+        );
+
+        // 2. Bare repository falls back and matches `git_directories`.
+        let bare_path = dir.path().join("bare.git");
+        std::fs::create_dir_all(&bare_path).unwrap();
+        git(&bare_path, &["init", "--bare", "-b", "main"]);
+        let bare_repo = GitRepository::open(&bare_path).unwrap();
+        assert!(bare_repo.is_bare());
+        assert_eq!(
+            resolve_git_directories(&bare_repo).unwrap(),
+            bare_repo.git_directories().unwrap()
+        );
+
+        // 3. Linked worktree (`git_dir != common_dir`) falls back and matches.
+        let linked_path = dir.path().join("linked");
+        git(
+            &plain_path,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "topic",
+                linked_path.to_str().unwrap(),
+            ],
+        );
+        let linked_repo = GitRepository::open(&linked_path).unwrap();
+        assert_ne!(linked_repo.git_dir(), linked_repo.common_dir());
+        assert_eq!(
+            resolve_git_directories(&linked_repo).unwrap(),
+            linked_repo.git_directories().unwrap()
+        );
+
+        // 4. Missing `HEAD`, `objects`, or `refs` falls back and returns Err like `git_directories`.
+        for entry in ["HEAD", "objects", "refs"] {
+            let dot_git = plain_repo.git_dir();
+            let target = dot_git.join(entry);
+            let backup = dir.path().join(format!("backup-{entry}"));
+            std::fs::rename(&target, &backup).unwrap();
+            assert!(
+                resolve_git_directories(&plain_repo).is_err(),
+                "missing {entry} must fall back and fail"
+            );
+            assert!(plain_repo.git_directories().is_err());
+            std::fs::rename(&backup, &target).unwrap();
+        }
+
+        // 5. Added `commondir` falls back and resolves the new common dir.
+        let extra_common = dir.path().join("extra_common.git");
+        std::fs::create_dir_all(extra_common.join("objects/info")).unwrap();
+        std::fs::create_dir_all(extra_common.join("refs/heads")).unwrap();
+        let commondir_file = plain_repo.git_dir().join("commondir");
+        std::fs::write(&commondir_file, format!("{}\n", extra_common.display())).unwrap();
+        assert_eq!(
+            resolve_git_directories(&plain_repo).unwrap(),
+            plain_repo.git_directories().unwrap()
+        );
+        assert_eq!(
+            resolve_git_directories(&plain_repo).unwrap().1,
+            extra_common.canonicalize().unwrap()
+        );
+        std::fs::remove_file(&commondir_file).unwrap();
+
+        // 6. Mutated `.git/config` (`core.worktree` added) triggers `verify_at_path` fallback.
+        let other_wt = dir.path().join("other_wt");
+        std::fs::create_dir_all(&other_wt).unwrap();
+        let config_path = plain_repo.git_dir().join("config");
+        let orig_config = std::fs::read_to_string(&config_path).unwrap();
+        git(
+            &plain_path,
+            &["config", "core.worktree", other_wt.to_str().unwrap()],
+        );
+        assert_ne!(
+            plain_repo.verify_at_path().unwrap(),
+            gitturtle_core::FoundAtPath::Same
+        );
+        assert_eq!(
+            resolve_git_directories(&plain_repo).unwrap(),
+            plain_repo.git_directories().unwrap()
+        );
+        std::fs::write(&config_path, orig_config).unwrap();
+
+        // 7. Symlinked `.git` (pre-open and post-open swap) falls back and matches.
+        #[cfg(unix)]
+        {
+            let sym_repo_dir = dir.path().join("sym_repo");
+            let real_git_dir = dir.path().join("real_git_dir");
+            crate::test_support::git_fixture::init_fixture_repo(&sym_repo_dir).unwrap();
+            std::fs::rename(sym_repo_dir.join(".git"), &real_git_dir).unwrap();
+            std::os::unix::fs::symlink(&real_git_dir, sym_repo_dir.join(".git")).unwrap();
+            let sym_repo = GitRepository::open(&sym_repo_dir).unwrap();
+            assert_eq!(
+                resolve_git_directories(&sym_repo).unwrap(),
+                sym_repo.git_directories().unwrap()
+            );
+
+            // Post-open swap of a plain `.git` into a symlink.
+            let swapped_dir = dir.path().join("swapped_to_symlink");
+            let swapped_target = dir.path().join("swapped_target_git");
+            crate::test_support::git_fixture::init_fixture_repo(&swapped_dir).unwrap();
+            let swapped_repo = GitRepository::open(&swapped_dir).unwrap();
+            std::fs::rename(swapped_dir.join(".git"), &swapped_target).unwrap();
+            std::os::unix::fs::symlink(&swapped_target, swapped_dir.join(".git")).unwrap();
+            assert_eq!(
+                resolve_git_directories(&swapped_repo).unwrap(),
+                swapped_repo.git_directories().unwrap()
+            );
+        }
+
+        // 8. Gitfile `.git` pointing to an external gitdir falls back and matches.
+        let gitfile_dir = dir.path().join("gitfile_repo");
+        let external_git = dir.path().join("external_git_dir");
+        crate::test_support::git_fixture::init_fixture_repo(&gitfile_dir).unwrap();
+        std::fs::rename(gitfile_dir.join(".git"), &external_git).unwrap();
+        std::fs::write(
+            gitfile_dir.join(".git"),
+            format!("gitdir: {}\n", external_git.display()),
+        )
+        .unwrap();
+        let gitfile_repo = GitRepository::open(&gitfile_dir).unwrap();
+        assert_eq!(
+            resolve_git_directories(&gitfile_repo).unwrap(),
+            gitfile_repo.git_directories().unwrap()
+        );
     }
 }

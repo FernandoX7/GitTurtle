@@ -104,6 +104,10 @@ impl Fixture {
         ] {
             command.env_remove(name);
         }
+        command.env(
+            crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+            crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+        );
         command
     }
 

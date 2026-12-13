@@ -3661,6 +3661,10 @@ mod tests {
             .current_dir(path)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env(
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+            )
             .output()
             .unwrap();
         assert!(

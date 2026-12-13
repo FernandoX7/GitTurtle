@@ -7968,6 +7968,10 @@ pub(crate) mod phrase_tests {
                 .env("GIT_AUTHOR_EMAIL", "tester@example.invalid")
                 .env("GIT_COMMITTER_NAME", "Tester")
                 .env("GIT_COMMITTER_EMAIL", "tester@example.invalid")
+                .env(
+                    crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+                    crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+                )
                 .status()
                 .unwrap();
             assert!(status.success(), "git {args:?} failed");
@@ -8072,6 +8076,10 @@ pub(crate) mod phrase_tests {
                 .env("GIT_AUTHOR_EMAIL", "tester@example.invalid")
                 .env("GIT_COMMITTER_NAME", "Tester")
                 .env("GIT_COMMITTER_EMAIL", "tester@example.invalid")
+                .env(
+                    crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+                    crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+                )
                 .status()
                 .unwrap();
             assert!(status.success(), "git {args:?} failed");
@@ -8196,6 +8204,10 @@ pub(crate) mod phrase_tests {
                     std::process::Command::new("git")
                         .args(args)
                         .current_dir(path)
+                        .env(
+                            crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+                            crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+                        )
                         .status()
                         .unwrap()
                         .success()
@@ -8210,6 +8222,10 @@ pub(crate) mod phrase_tests {
                     std::process::Command::new("git")
                         .args(args)
                         .current_dir(path)
+                        .env(
+                            crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+                            crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+                        )
                         .status()
                         .unwrap()
                         .success()

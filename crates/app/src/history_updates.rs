@@ -893,6 +893,10 @@ mod tests {
                 .env_remove("GIT_DIR")
                 .env_remove("GIT_WORK_TREE")
                 .env_remove("GIT_INDEX_FILE")
+                .env(
+                    crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+                    crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+                )
                 .args(args)
                 .output()
                 .unwrap();

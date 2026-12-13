@@ -4471,6 +4471,10 @@ async fn a_failed_read_left_before_it_shows_is_never_said(cx: &mut gpui::TestApp
         .arg("-C")
         .arg(&repository)
         .args(["rev-parse", &format!("{commit}^{{tree}}")])
+        .env(
+            crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+            crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+        )
         .output()
         .unwrap();
     let oid = String::from_utf8(tree.stdout).unwrap().trim().to_owned();
@@ -7631,6 +7635,10 @@ async fn reset_dialog_guards_hard_enter_and_executes_soft_reset(cx: &mut gpui_ki
             .arg("-C")
             .arg(repo.path())
             .args(["rev-parse", "HEAD"])
+            .env(
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+            )
             .output()
             .unwrap()
             .stdout,

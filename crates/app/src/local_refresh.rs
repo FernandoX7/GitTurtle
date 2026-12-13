@@ -293,14 +293,35 @@ pub(crate) enum Backend {
         expect(dead_code, reason = "tests about watching call `watch` themselves")
     )]
     Native,
-    /// A subscription that never reports a change and starts no watch.
+    /// A subscription that never reports a change and starts no watch,
+    /// skipping the initial post-registration `rescan: true` read.
     #[cfg(test)]
     #[default]
     Inert,
+    /// An inert subscription (`is_inert() == true`) that still queues the
+    /// initial post-registration `rescan: true` read for watcher tests that
+    /// explicitly opt into it.
+    #[cfg(test)]
+    InertWithRescan,
     /// Fails as creating a native watcher does when the per-user inotify
     /// instances (`fs.inotify.max_user_instances`) are exhausted.
     #[cfg(test)]
     Unavailable,
+}
+
+impl Backend {
+    /// Whether watcher registration queues an initial `rescan: true` quiet
+    /// refresh. Production (`Native`) and failure/opt-in watcher tests do;
+    /// ordinary tests (`Inert`) skip the redundant post-open rescan.
+    pub(crate) fn rescan_on_subscribe(self) -> bool {
+        match self {
+            #[cfg(test)]
+            Self::Inert => false,
+            #[cfg(test)]
+            Self::InertWithRescan | Self::Unavailable => true,
+            Self::Native => true,
+        }
+    }
 }
 
 /// Subscribes to `roots` through `backend`. Like [`watch`], it must run off
@@ -312,7 +333,7 @@ pub(crate) fn subscribe(
     match backend {
         Backend::Native => watch(roots),
         #[cfg(test)]
-        Backend::Inert => {
+        Backend::Inert | Backend::InertWithRescan => {
             // Its changes stay pending while the watcher holds the sender.
             let (delivery, changes) = Delivery::channel();
             let (sender, _) = mpsc::sync_channel(1);
@@ -1478,6 +1499,10 @@ mod tests {
             ])
             .args(args);
         isolate_fixture_git(&mut command);
+        command.env(
+            crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+            crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+        );
         command
     }
 

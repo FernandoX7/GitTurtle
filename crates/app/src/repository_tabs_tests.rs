@@ -9886,6 +9886,10 @@ fn linear_history_fixture(path: PathBuf, commits: u32) -> GitRepository {
     ] {
         command.env_remove(name);
     }
+    command.env(
+        crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+        crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+    );
     let mut import = command.spawn().unwrap();
     import
         .stdin
@@ -12801,6 +12805,10 @@ async fn cold_legacy_quick_source_restores_history_without_inventing_a_file_chan
         ])
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env(
+            crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+            crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+        )
         .output()
         .unwrap();
     assert!(
@@ -12925,6 +12933,10 @@ async fn startup_installs_root_before_restoring_six_tabs_and_respects_initial_pa
             ])
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env(
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+                crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+            )
             .output()
             .unwrap();
         assert!(
@@ -14203,6 +14215,10 @@ async fn a_tab_whose_restore_is_replaced_or_fails_is_left_warm(cx: &mut TestAppC
             let output = std::process::Command::new("git")
                 .args(["rev-parse", "HEAD^{tree}"])
                 .current_dir(repo.path())
+                .env(
+                    crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+                    crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+                )
                 .output()
                 .unwrap();
             let tree = String::from_utf8(output.stdout).unwrap();
@@ -14806,6 +14822,10 @@ async fn a_search_asked_for_while_a_compare_restore_ends_in_history_opens_there(
             let output = std::process::Command::new("git")
                 .args(["rev-parse", "HEAD^{tree}"])
                 .current_dir(repo.path())
+                .env(
+                    crate::test_support::git_fixture::FSYNC_NONE_ENV.0,
+                    crate::test_support::git_fixture::FSYNC_NONE_ENV.1,
+                )
                 .output()
                 .unwrap();
             let tree = String::from_utf8(output.stdout).unwrap();
