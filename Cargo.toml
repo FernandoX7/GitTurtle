@@ -42,8 +42,10 @@ redundant_clone = "warn"
 uninlined_format_args = "warn"
 
 [profile.dev]
-opt-level = 1
 debug = 1
+
+[profile.dev.package.gitturtle]
+opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 2

@@ -219,6 +219,7 @@ jobs:
       RUST_BACKTRACE: 1
       GIT_CONFIG_NOSYSTEM: 1
       CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_TEST_CODEGEN_UNITS: '128'
     steps:
       - name: Isolate CI Git configuration
         run: printf 'GIT_CONFIG_GLOBAL=%s/gitturtle-ci-gitconfig\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
@@ -351,6 +352,7 @@ jobs:
       RUST_BACKTRACE: 1
       GIT_CONFIG_NOSYSTEM: 1
       CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_TEST_CODEGEN_UNITS: '128'
     steps:
       - name: Isolate CI Git configuration
         run: printf 'GIT_CONFIG_GLOBAL=%s/gitturtle-ci-gitconfig\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
@@ -520,6 +522,7 @@ jobs:
       RUST_BACKTRACE: 1
       GIT_CONFIG_NOSYSTEM: 1
       CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_TEST_CODEGEN_UNITS: '128'
     steps:
       - name: Isolate CI Git configuration
         run: printf 'GIT_CONFIG_GLOBAL=%s/gitturtle-ci-gitconfig\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
@@ -791,6 +794,7 @@ jobs:
       RUST_BACKTRACE: 1
       GIT_CONFIG_NOSYSTEM: 1
       CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_TEST_CODEGEN_UNITS: '128'
       # rust-cache also exports this after its restore; set here, it holds for
       # the toolchain step and when that restore step fails.
       CARGO_INCREMENTAL: 0
