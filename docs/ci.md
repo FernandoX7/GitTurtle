@@ -461,11 +461,18 @@ and each platform's archived test shards start as soon as its single build job c
   (`--offline --min-severity medium .github/workflows .github/actions`) on
   every workflow even for documentation-only changes.
 - Debug build and Clippy jobs (`rust-build-{macos,ubuntu,arch}` and `rust-clippy`)
-  share `CARGO_PROFILE_TEST_DEBUG=0`. Panic `file:line` locations come from Rust
-  `#[track_caller]` location tables rather than DWARF, macOS defaults to
-  `split-debuginfo = "unpacked"` (whose `.rcgu.o` DWARF files are not included in
-  nextest archives anyway, saving ~598 MiB of macOS DWARF I/O), Linux archives
-  stay compact, and Clippy keeps the exact same debug cache key as `rust-build-*`.
+  share `CARGO_PROFILE_TEST_DEBUG=0` and `CARGO_PROFILE_TEST_CODEGEN_UNITS=128`,
+  paired in root `Cargo.toml` with `[profile.dev] debug = 1`,
+  `[profile.dev.package.gitturtle] opt-level = 1`, and
+  `[profile.dev.package."*"] opt-level = 2, debug = false` (plus the
+  `crates/helper`, `crates/ui`, and `crates/diff-ui` split and `views_tests/`,
+  `github_view_tests/`, `motion_tests/` submodule CGUs). Panic `file:line`
+  locations come from Rust `#[track_caller]` location tables rather than DWARF,
+  macOS defaults to `split-debuginfo = "unpacked"` (whose `.rcgu.o` DWARF files
+  are not included in nextest archives anyway, saving ~598 MiB of macOS DWARF I/O)
+  while keeping `gitturtle` `--lib --test` `__TEXT.__eh_frame` under macOS `ld`'s
+  16 MiB threshold, Linux archives stay compact, and Clippy keeps the exact same
+  debug cache key as `rust-build-*`.
 - Exact Rust cache hits (`CI_RUST_CACHE_HIT=true` exported by
   `.github/actions/setup-rust/cache.py` during restore) skip the `finish`
   cache bound/save step so repeated warm runs avoid redundant cache churn.
@@ -520,10 +527,12 @@ an OS condition in each job, and standard hosted runners cost nothing for this
 public repository. The cost is runner time off the critical path: each Clippy job
 sets up its own runner and, since the test job no longer runs Clippy, the debug
 entry no longer holds Clippy's checked (metadata-only) dependency outputs, so each
-run checks the dependencies again; build-script and procedural-macro outputs that
-match the test build's are restored rather than rebuilt. A separate cache family
-for the checked outputs would need a new setup-action profile; the next hosted runs
-show whether that time warrants one.
+run checks the dependencies again; build-script, procedural-macro, and `.rmeta`
+outputs (preserved via `LIBRARY_SUFFIXES` in
+[cache.py](../.github/actions/setup-rust/cache.py)) that match the test build's
+are restored rather than rebuilt. In Run 3 (`49075032453`), Wave 1 Clippy ran in
+parallel (`7m39s` on `macos-15`, `6m07s` on `ubuntu-24.04`) well off the critical
+path.
 
 ### Why two compilation lanes per platform
 
@@ -858,8 +867,9 @@ and Arch likewise run 4 shards each on 4-core Linux runners.
 - `rust-build-{macos,ubuntu,arch}` restores the platform's debug cache, installs
   pinned `cargo-nextest` (caching the `.tar.gz` in Cargo's cache and copying it
   into the run bundle via `--copy-archive`), compiles the workspace once with
-  `cargo nextest archive --locked --workspace --lib --tests --archive-format tar-zst`
-  and `CARGO_PROFILE_TEST_DEBUG=0`, immediately runs `cargo test --locked --workspace --doc --timings`
+  `cargo nextest archive --locked --workspace --lib --tests --archive-format tar-zst`,
+  `CARGO_PROFILE_TEST_DEBUG=0`, and `CARGO_PROFILE_TEST_CODEGEN_UNITS=128`,
+  immediately runs `cargo test --locked --workspace --doc --timings`
   while `target/debug` is hot, inspects Linux `libdav1d` ELF linkage once on Ubuntu
   and Arch (`scripts/ci/libdav1d_elf.py`), uploads the 1-day ephemeral run bundle
   with `compression-level: 0` (the archive is already zstd-compressed; uploads are
@@ -892,7 +902,8 @@ keys an entry on the profile, the container name, the tracked build inputs
 lockfile, build scripts, the toolchain file and Cargo configuration), the
 platform's native inputs (on Ubuntu the packages a build reads, not the image's
 inventory: [Ubuntu native key](#ubuntu-native-key)), `rustc -vV` and the
-compiler-flag environment (`CARGO_PROFILE_TEST_DEBUG=0`). `rust-build-*` and
+compiler-flag environment (`CARGO_PROFILE_TEST_DEBUG=0`,
+`CARGO_PROFILE_TEST_CODEGEN_UNITS=128`). `rust-build-*` and
 `rust-clippy` therefore compute the exact same debug key per platform, and
 `rust-build-*` is the sole cache writer on `main`.
 
@@ -904,7 +915,8 @@ shard fails the gate. None of the jobs has `continue-on-error`, and
 `fail-fast: false` lets surviving shards finish and retain diagnostics. Policy
 tests in [`test_nextest.py`](../scripts/ci/tests/test_nextest.py) enforce the
 build/test job topology, `digest-mismatch: error`, offline nextest verification,
-hardened Arch offline installation, `CARGO_PROFILE_TEST_DEBUG=0`, sparse checkout,
+hardened Arch offline installation, `CARGO_PROFILE_TEST_DEBUG=0`,
+`CARGO_PROFILE_TEST_CODEGEN_UNITS=128`, sparse checkout,
 and timeout limits. The [release preflight](releases.md#source-package-and-privilege-boundaries)
 requires both macOS/Ubuntu build jobs and all eight macOS/Ubuntu test shards by name.
 
@@ -944,8 +956,11 @@ Steps in `rust-build-arch`:
      ca-certificates fontconfig freetype2 wayland libxkbcommon libxkbcommon-x11
      libx11 libxcb vulkan-icd-loader openssl zstd dav1d shared-mime-info`),
      verifying 1:1 `.pkg.tar.zst`/`.sig` pairing, recording
-     `pacman -Q > runtime-packages.txt`, and snapshotting every
-     downloaded `.pkg.tar.zst` and its sibling `.sig` from `/var/cache/pacman/pkg/`.
+     `pacman -Q > runtime-packages.txt`, and packing every downloaded
+     `.pkg.tar.zst`, sibling `.sig`, and `runtime-packages.txt` into
+     `nextest-bundle/arch-pkgs.tar` (so pacman epoch colons such as
+     `fontconfig-2:2.18.4-1` never appear in `actions/upload-artifact` path
+     names while preserving exact package filenames).
    - Second, install build-only packages (`clang cmake rustup vulkan-headers`),
      which automatically leaves all ~14 build-only packages (`clang`, `clang-libs`,
      `cmake`, `compiler-rt`, `cppdap`, `hicolor-icon-theme`, `jsoncpp`, `libuv`,
@@ -966,8 +981,10 @@ Steps in `rust-build-arch`:
 
 Steps in `rust-test-arch` (4 shards, zero network calls, zero rolling-ABI drift):
 
-1. Download the run's Arch bundle with `digest-mismatch: error`.
-2. As root, fail closed on the offline package directory (installing `git` before
+1. Download the run's Arch bundle with `digest-mismatch: error`, then extract
+   `nextest-bundle/arch-pkgs.tar` with
+   `tar --no-same-owner --no-same-permissions -xf` into `$RUNNER_TEMP/nextest-bundle/arch-pkgs`.
+2. As root, fail closed on the extracted offline package directory (installing `git` before
    checkout):
    - Assert every `.pkg.tar.zst` has a sibling `.sig` file, every `.sig` matches
      a `.pkg.tar.zst`, and no unexpected files exist.
@@ -1329,9 +1346,9 @@ or total runner cost.
 
 Quality wraps guidance checks, development-tooling tests, CI measurement fixtures,
 formatting, the nextest installation, workspace tests, doctests, Clippy, release
-compilation and Linux package checks with `measure`. The wrapper preserves the command's result while recording timing
-and a bounded, sanitized log. The summary step runs after failures and lists the
-available measurements. Each command produces `<name>.json` and `<name>.log`.
+compilation and Linux package checks with `measure`. The wrapper preserves the command's result while recording timing,
+POSIX peak RSS (`peak_rss_bytes`, taking `max(wait4 ru_maxrss, 0.25s process-group ps rss sample)`, formatted as `Peak RSS MiB` in `summary`),
+and a bounded, sanitized log. Each command produces `<name>.json` and `<name>.log`.
 Logs retain at most 1 MiB, with a truncation marker when older output is dropped;
 individual lines over 16 KiB are omitted. Tests (nextest passes the flag to its
 Cargo build), doctests, Clippy and release builds request Cargo `--timings`. The helper copies a newly produced timing report of up to 2 MiB
@@ -1960,7 +1977,7 @@ every warm run and held the critical path: on the warm runs recorded in
 The action therefore roots upstream at `crates -> ../target`. Cargo metadata run
 from `crates/` still resolves the root workspace and the same `target`, but now
 every registry, Git and `vendor/` package lies outside the root and keeps its
-outputs, while the three members under `crates/` are still pruned.
+outputs, while the workspace members under `crates/` are still pruned.
 `cache-workspace-crates` stays false: member sources are not part of the key and
 change on ordinary pull requests, so their outputs would only cost space. The
 finish helper cleans local path packages with Cargo's whole-package cleanup, except
@@ -2930,6 +2947,56 @@ entries, cold/warm PR/main samples on each platform, fork read-only behavior,
 lock/toolchain/vendor/native invalidation, stale/corrupt cache refusal, post-save
 cost, actual retained subset/eviction and all required tests executing on warm runs.
 Manual branch repeats alone cannot establish a trusted-main warm cache.
+
+### Phase 6 Run 3 hosted telemetry (PR #292, run 49075032453)
+
+Hosted Quality run
+[49075032453](https://github.com/FernandoX7/GitTurtle/actions/runs/49075032453)
+on PR #292 exercised the Phase 6 modularized workspace (`crates/helper`,
+`crates/ui`, `crates/diff-ui`), split `crates/app` test CGUs (`views_tests/`,
+`github_view_tests/`, `motion_tests/`), `CARGO_PROFILE_TEST_CODEGEN_UNITS=128`,
+`[profile.dev.package.gitturtle] opt-level = 1`, `arch-pkgs.tar` wrapping, and
+`metrics.py` `Peak RSS MiB` collection cold against a newly restructured dependency
+key, passing 100% across all platforms:
+
+- **End-to-end baseline vs. cold Run 3:** Pre-overhaul warm `main`
+  (`48600081447`) ran `33m45s` (`macos-15` shard `2/3` queued `1m58s` and shards
+  ran `27m27s–30m56s`, or `27m30s–32m54s` from `Changes` completion including
+  queue; `archlinux` `22m41s–23m52s`; `ubuntu-24.04` `19m49s–22m36s`). Cold-key
+  Run 3 (`49075032453`) had **zero macOS 5-slot queueing** (`2s` queue): Wave 1
+  peaked at `4/5` macOS slots during the first `87s` because `Development
+  tooling · macos-15` ran alongside `rust-build-macos`, `rust-clippy ·
+  macos-15`, and `rust-release · macos-26` on that CI/docs PR (pure-product runs
+  use `3/5` in Wave 1), `rust-release · macos-26` finished before Wave 2
+  started, and Wave 2 used `4/5` slots for the four `macos-15` test shards.
+- **Build legs & peak RSS (cold key):** `Rust build · macos-15` `26m08s`
+  (`test-build` `1508.71s`, `peak_rss` `3.56 GiB <= 7 GB`), `Rust build ·
+  ubuntu-24.04` `20m47s` (`test-build` `1193.59s`, `8.19 GiB` RSS), `Rust build ·
+  archlinux` `16m29s` (`test-build` `931.65s`, `8.20 GiB` RSS).
+- **Ephemeral nextest archives & transfer:** `macos-15` `188.5 MiB` (`3s` upload /
+  `15s` max download), `ubuntu-24.04` `260.4 MiB` (`3s` upload / `12s` max
+  download), `archlinux` `294 MiB` including `arch-pkgs.tar` (`7s` upload /
+  `33s` max download; `6s–33s` across shards 1..4: `28s`, `8s`, `33s`, `6s`).
+- **Test shards (`1/4`..`4/4`):** `macos-15` `3m20s–6m12s` (`174.1s–331.5s`
+  nextest harness, `450–457 MiB` RSS), `ubuntu-24.04` `4m29s–5m23s`
+  (`235.1s–274.2s` harness, `436–724 MiB` RSS), `archlinux` `3m41s–4m19s`
+  (`155.1s–219.7s` harness, `437–713 MiB` RSS).
+- **Clippy & Linux `libdav1d` checks:** `Rust Clippy` ran off the critical path
+  in Wave 1 (`macos-15` `7m39s` at `3.00 GiB` RSS, `ubuntu-24.04` `6m07s` at
+  `4.45 GiB` RSS; `.rmeta` outputs preserved via `LIBRARY_SUFFIXES` in
+  `cache.py`). `scripts/ci/libdav1d_elf.py` and
+  `avif::tests::libdav1d_layouts_match_the_binding` passed on both Ubuntu and
+  Arch.
+- **Actions cache baseline:** The existing pre-overhaul `refs/heads/main`
+  6-entry generation baseline (`debug-{macos,ubuntu,arch}` and
+  `release-{macos,ubuntu-x64,ubuntu-arm64}`) occupies **`4.29 GiB`**
+  (`4,388.75 MiB` for the 6 newest `refs/heads/main` entries;
+  `4,388.54–4,391.99 MiB` across all 6-entry min..max combinations), comfortably
+  under the `6.5 / 10 GiB` ceiling. PR run `49075032453` had `cache.hit = false`
+  on all lanes and wrote no cache; pre-overhaul superseded `main` caches (`15`
+  total entries / `10.59 GiB` observed via `gh cache list --limit 100`) are
+  pruned post-merge via `gh cache delete`, and Phase 6 warm `main` cache
+  sizes/timings remain pending the first `main` merge seed.
 
 ## Security review and historical scanning
 

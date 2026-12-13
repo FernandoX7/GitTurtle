@@ -323,6 +323,8 @@
       "docs": [
         "README.md",
         "CONTRIBUTING.md",
+        "docs/architecture.md",
+        "docs/ci.md",
         "docs/linux.md",
         "docs/user-guide.md",
         "docs/authentication.md",
@@ -339,7 +341,7 @@
       ]
     },
     {
-      "code_prefixes": ["crates/ui/", "crates/diff-ui/"],
+      "code_prefixes": ["crates/ui/", "crates/diff-ui/", "crates/app/src/views_tests/", "crates/app/src/motion_tests/"],
       "docs": [
         "docs/architecture.md",
         "crates/app/AGENTS.md",
@@ -365,7 +367,7 @@
       ]
     },
     {
-      "code_prefixes": ["crates/github/", "crates/app/src/github_view.rs", "crates/app/src/github_view/"],
+      "code_prefixes": ["crates/github/", "crates/app/src/github_view.rs", "crates/app/src/github_view/", "crates/app/src/github_view_tests/"],
       "docs": [
         "docs/github-collaboration.md",
         "docs/architecture.md",
@@ -420,7 +422,7 @@
       ]
     },
     {
-      "code_prefixes": [".github/workflows/", "scripts/ci/", "scripts/release/"],
+      "code_prefixes": [".github/workflows/", ".github/actions/", "scripts/ci/", "scripts/release/"],
       "docs": [
         "docs/ci.md",
         "docs/ci-artifacts.md",
