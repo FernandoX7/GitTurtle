@@ -466,7 +466,7 @@ and each platform's archived test shards start as soon as its single build job c
   (`--offline --min-severity medium .github/workflows .github/actions`) on
   every workflow even for documentation-only changes.
 - Debug build and Clippy jobs (`rust-build-{macos,ubuntu,arch}` and `rust-clippy`)
-  share `CARGO_PROFILE_TEST_DEBUG=0` and `CARGO_PROFILE_TEST_CODEGEN_UNITS=128`,
+  share `CARGO_PROFILE_TEST_DEBUG=0` and `CARGO_PROFILE_TEST_CODEGEN_UNITS=64`,
   paired in root `Cargo.toml` with `[profile.dev] debug = 1`,
   `[profile.dev.package.gitturtle] opt-level = 1`, and
   `[profile.dev.package."*"] opt-level = 2, debug = false` (plus the
@@ -885,7 +885,7 @@ and Arch likewise run 4 shards each on 4-core Linux runners.
   [`scripts/ci/nextest_targets.py`](../scripts/ci/nextest_targets.py) `--target-os macos`
   (`--workspace --lib --bins` plus every non-Linux `[[test]]` target) on
   `rust-build-macos`, `CARGO_PROFILE_TEST_DEBUG=0`, and
-  `CARGO_PROFILE_TEST_CODEGEN_UNITS=128`,
+  `CARGO_PROFILE_TEST_CODEGEN_UNITS=64`,
   immediately runs `cargo test --locked --workspace --doc --timings`
   while `target/debug` is hot, inspects Linux `libdav1d` ELF linkage once on Ubuntu
   and Arch (`scripts/ci/libdav1d_elf.py`), uploads the 1-day ephemeral run bundle
@@ -920,20 +920,22 @@ lockfile, build scripts, the toolchain file and Cargo configuration), the
 platform's native inputs (on Ubuntu the packages a build reads, not the image's
 inventory: [Ubuntu native key](#ubuntu-native-key)), `rustc -vV` and the
 compiler-flag environment (`CARGO_PROFILE_TEST_DEBUG=0`,
-`CARGO_PROFILE_TEST_CODEGEN_UNITS=128`). `rust-build-*` and
+`CARGO_PROFILE_TEST_CODEGEN_UNITS=64`). `rust-build-*` and
 `rust-clippy` therefore compute the exact same debug key per platform, and
 `rust-build-*` is the sole cache writer on `main`.
 
 **Results.** `Quality gate` needs `rust-build-{macos,ubuntu,arch}` and
 `rust-test-{macos,ubuntu,arch}` and reads one result for each
-([`gate`](../scripts/ci/changes.py)). A matrix's result is `success` only when
+([`gate`](../scripts/ci/changes.py)), emitting a unified CI health dashboard
+table (classification, Wave 1/Wave 2 status, cache hit/miss, timings, and peak
+RSS) to `$GITHUB_STEP_SUMMARY`. A matrix's result is `success` only when
 every shard succeeded, so a failed, cancelled or timed-out build job or test
 shard fails the gate. None of the jobs has `continue-on-error`, and
 `fail-fast: false` lets surviving shards finish and retain diagnostics. Policy
 tests in [`test_nextest.py`](../scripts/ci/tests/test_nextest.py) enforce the
 build/test job topology, `digest-mismatch: error`, offline nextest verification,
 hardened Arch offline installation, `CARGO_PROFILE_TEST_DEBUG=0`,
-`CARGO_PROFILE_TEST_CODEGEN_UNITS=128`, sparse checkout,
+`CARGO_PROFILE_TEST_CODEGEN_UNITS=64`, sparse checkout,
 and timeout limits. The [release preflight](releases.md#source-package-and-privilege-boundaries)
 requires both macOS/Ubuntu build jobs and all eight macOS/Ubuntu test shards by name.
 
