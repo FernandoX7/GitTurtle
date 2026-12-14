@@ -4619,5 +4619,5 @@ impl Render for LibraryView {
 }
 
 #[cfg(test)]
-#[path = "repository_tabs_tests.rs"]
+#[path = "repository_tabs_tests/mod.rs"]
 pub(crate) mod tests;

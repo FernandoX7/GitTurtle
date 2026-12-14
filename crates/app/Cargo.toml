@@ -42,12 +42,20 @@ gitturtle-core = { path = "../git-core" }
 gitturtle-diff-model = { path = "../diff-model" }
 gitturtle-diff-ui = { path = "../diff-ui" }
 gitturtle-github = { path = "../github" }
+gitturtle-github-ui = { path = "../github-ui" }
 gitturtle-helper = { path = "../helper" }
+gitturtle-history-ui = { path = "../history-ui" }
 gitturtle-prefs = { path = "../prefs" }
 gitturtle-preview = { path = "../preview" }
+gitturtle-preview-ui = { path = "../preview-ui" }
+gitturtle-projects-ui = { path = "../projects-ui" }
+gitturtle-recovery-ui = { path = "../recovery-ui" }
+gitturtle-settings-ui = { path = "../settings-ui" }
 gitturtle-theme = { path = "../theme" }
 gitturtle-ui = { path = "../ui" }
 gitturtle-updater = { path = "../updater" }
+gitturtle-updater-ui = { path = "../updater-ui" }
+gitturtle-worker = { path = "../worker" }
 anyhow = "1"
 jiff = "1.0"
 image = { version = "0.25", default-features = false }
@@ -90,18 +98,26 @@ gpui-kit = { version = "=0.10.0", features = ["test-support"] }
 gitturtle-core = { path = "../git-core", features = ["test-support"] }
 gitturtle-diff-ui = { path = "../diff-ui", features = ["test-support"] }
 gitturtle-github = { path = "../github", features = ["test-support"] }
+gitturtle-github-ui = { path = "../github-ui", features = ["test-support"] }
+gitturtle-history-ui = { path = "../history-ui", features = ["test-support"] }
 gitturtle-prefs = { path = "../prefs", features = ["test-support"] }
+gitturtle-preview-ui = { path = "../preview-ui", features = ["test-support"] }
+gitturtle-projects-ui = { path = "../projects-ui", features = ["test-support"] }
+gitturtle-recovery-ui = { path = "../recovery-ui", features = ["test-support"] }
+gitturtle-settings-ui = { path = "../settings-ui", features = ["test-support"] }
 gitturtle-theme = { path = "../theme", features = ["test-support"] }
 gitturtle-ui = { path = "../ui", features = ["test-support"] }
 gitturtle-updater = { path = "../updater", features = ["test-support"] }
+gitturtle-updater-ui = { path = "../updater-ui", features = ["test-support"] }
+gitturtle-worker = { path = "../worker", features = ["test-support"] }
 # The tree model and filter under every AccessKit platform adapter, already in
 # the graph on each platform; the accessibility tests walk a tree through it.
 accesskit_consumer = "=0.38.0"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # Integration tests under crates/app/tests/ are Linux-only and exercise test-support
-# helpers on gitturtle-helper; keeping this out of production dependencies ensures
-# libgitturtle compiles once across the workspace test invocation.
+# helpers on gitturtle-helper; keeping this out of production dependencies avoids
+# pulling Linux test-support helpers into non-test builds.
 gitturtle-helper = { path = "../helper", features = ["test-support"] }
 # The toolkit's Linux text system, already in the graph through gpui-kit; the
 # bundled code font test loads it without system fonts.
@@ -110,12 +126,7 @@ gpui-pre-wgpu = "=0.3.12"
 # the graph and patched in vendor/; the state-set test maps nodes through it.
 accesskit_atspi_common = "=0.19.1"
 
-[lib]
-name = "gitturtle"
-path = "src/lib.rs"
-
 [[bin]]
 name = "gitturtle"
 path = "src/main.rs"
 doc = false
-test = false

@@ -5,12 +5,20 @@ members = [
     "crates/diff-ui",
     "crates/git-core",
     "crates/github",
+    "crates/github-ui",
     "crates/helper",
+    "crates/history-ui",
     "crates/prefs",
     "crates/preview",
+    "crates/preview-ui",
+    "crates/projects-ui",
+    "crates/recovery-ui",
+    "crates/settings-ui",
     "crates/theme",
     "crates/ui",
     "crates/updater",
+    "crates/updater-ui",
+    "crates/worker",
 ]
 default-members = ["crates/app"]
 exclude = ["fuzz", "vendor/gpui-pre-linux", "vendor/gpui-pre-macos", "vendor/gpui-pre-macros", "vendor/gpui-pre-wgpu", "vendor/mermaid-rs-renderer", "vendor/gpui-base", "vendor/gpui-component", "vendor/accesskit_atspi_common", "vendor/accesskit_macos", "vendor/accesskit_unix"]
@@ -44,6 +52,10 @@ uninlined_format_args = "warn"
 [profile.dev]
 debug = 1
 
+# Keep all 18 workspace library crates at `opt-level = 0` for fast test and
+# incremental builds while compiling `gitturtle` (`crates/app`) at -O1 so its
+# Mach-O test binary stays comfortably under Apple ld64's 16 MiB __eh_frame
+# ceiling (~12.1 MiB) with zero linker warnings.
 [profile.dev.package.gitturtle]
 opt-level = 1
 
@@ -58,8 +70,8 @@ codegen-units = 1
 strip = "debuginfo"
 
 # Keep UI framework, app, Git, diff, text-shaping, syntax-runtime, and raster/image
-# hot paths at -O3 while cold D-Bus, shader-compiler, component-library, and grammar
-# crates optimize for size (-Os).
+# hot paths at -O3 while cold D-Bus, shader-compiler, component-library, grammar,
+# and extracted cold UI crates (github-ui, history-ui, preview-ui, projects-ui, recovery-ui, settings-ui, updater-ui, worker) optimize for size (-Os).
 [profile.release.package.gitturtle]
 opt-level = 3
 [profile.release.package.gitturtle-core]

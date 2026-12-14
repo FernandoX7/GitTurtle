@@ -1,15 +1,8 @@
 use super::super::*;
 
 pub(crate) fn draw(cx: &mut VisualTestContext) {
-    crate::tags::settling::reset();
     crate::commit_message::State::forget_laid_out_toolbars();
-    for _ in 0..3 {
-        cx.update(|window, cx| {
-            window.simulate_next_frame(cx);
-            window.draw(cx).clear(cx);
-        });
-        cx.executor().run_until_parked();
-    }
+    gitturtle_ui::test_support::draw(cx);
 }
 
 /// Waits for the window's active repository-reader (`app.task`) and
@@ -1606,37 +1599,7 @@ pub(crate) fn interface_lines(
         .collect()
 }
 
-/// The edge colors of the quads the last frame painted exactly at
-/// `selector`'s bounds with a border on all four sides, each color once:
-/// GPUI paints a border once per side.
-pub(crate) fn painted_edges(
-    cx: &mut VisualTestContext,
-    selector: &'static str,
-) -> Vec<gpui_kit::Hsla> {
-    let bounds = cx.debug_bounds(selector).expect(selector);
-    cx.update(|window, _| {
-        let scale = window.scale_factor();
-        let near = |device: gpui_kit::ScaledPixels, logical: Pixels| {
-            (device.as_f32() - logical.as_f32() * scale).abs() < 0.5
-        };
-        let mut edges = Vec::new();
-        for quad in window.painted_quads() {
-            let widths = quad.border_widths;
-            if [widths.top, widths.right, widths.bottom, widths.left]
-                .into_iter()
-                .all(|width| width.as_f32() > 0.)
-                && near(quad.bounds.left(), bounds.left())
-                && near(quad.bounds.top(), bounds.top())
-                && near(quad.bounds.right(), bounds.right())
-                && near(quad.bounds.bottom(), bounds.bottom())
-                && !edges.contains(&quad.border_color)
-            {
-                edges.push(quad.border_color);
-            }
-        }
-        edges
-    })
-}
+pub(crate) use gitturtle_ui::test_support::painted_edges;
 
 /// The boundaries of History's visible column headers, left to right, and
 /// the width History last recorded.

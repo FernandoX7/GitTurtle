@@ -16,7 +16,7 @@ Fork the repository, clone your fork, and create a branch for your change. Insta
 From the repository root:
 
 ```sh
-rustup show active-toolchain
+rustup toolchain install
 cargo check --locked -p gitturtle
 cargo run --locked -p gitturtle -- /absolute/path/to/repository
 ```

@@ -70,18 +70,34 @@ fn main() {
         "../git-core/Cargo.toml",
         "../github/src",
         "../github/Cargo.toml",
+        "../github-ui/src",
+        "../github-ui/Cargo.toml",
         "../helper/src",
         "../helper/Cargo.toml",
+        "../history-ui/src",
+        "../history-ui/Cargo.toml",
         "../prefs/src",
         "../prefs/Cargo.toml",
         "../preview/src",
         "../preview/Cargo.toml",
+        "../preview-ui/src",
+        "../preview-ui/Cargo.toml",
+        "../projects-ui/src",
+        "../projects-ui/Cargo.toml",
+        "../recovery-ui/src",
+        "../recovery-ui/Cargo.toml",
+        "../settings-ui/src",
+        "../settings-ui/Cargo.toml",
         "../theme/src",
         "../theme/Cargo.toml",
         "../ui/src",
         "../ui/Cargo.toml",
         "../updater/src",
         "../updater/Cargo.toml",
+        "../updater-ui/src",
+        "../updater-ui/Cargo.toml",
+        "../worker/src",
+        "../worker/Cargo.toml",
         "../../Cargo.toml",
         "../../Cargo.lock",
         "../../scripts/release/updater-config.json",
@@ -144,6 +160,12 @@ fn main() {
         // global/weak symbols intact for `scripts/package-linux.sh`'s
         // static-dav1d audit and release crash diagnostics.
         println!("cargo:rustc-link-arg-bin=gitturtle=-Wl,-x");
+    }
+    if profile == "release" && target_os == "macos" {
+        // Internalize cross-crate Rust symbols from extracted workspace `.rlib`s
+        // on Mach-O and dead-strip unreferenced code so `__LINKEDIT` stays compact.
+        println!("cargo:rustc-link-arg-bin=gitturtle=-Wl,-exported_symbol,_main");
+        println!("cargo:rustc-link-arg-bin=gitturtle=-Wl,-dead_strip");
     }
     if target_os == "macos" {
         // Resolve embedded Contents/Frameworks/Sparkle.framework cleanly on macOS

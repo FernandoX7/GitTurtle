@@ -372,7 +372,12 @@ pub mod line_key_reads {
         } else {
             (kept, read + 1)
         });
-        if shared && caller.file().ends_with("views.rs") {
+        if shared
+            && (caller.file().ends_with("views.rs")
+                || WATCHED
+                    .get()
+                    .is_some_and(|file| caller.file().ends_with(file)))
+        {
             let mut callers = SHARED_CALLERS.get();
             if let Some(slot) = callers
                 .iter_mut()
@@ -1095,3 +1100,221 @@ fn fitted_placeholder(
         }
     })
 }
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// The client-decorated frame, its decorations and paddings, a test lays
+    /// its window out in, for what is decided from the body's size
+    /// ([`window_frame`]), as no test window has client decorations.
+    pub static TEST_FRAME: std::cell::Cell<Option<(Decorations, Edges<Pixels>)>> =
+        const { std::cell::Cell::new(None) };
+    /// How many times this thread counted a text's lines as one wrapping text.
+    pub static WRAPPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The window's decorations and the toolkit's `window_paddings` for them,
+/// which inset the window's body. A test window has only the platform's own
+/// decorations, so a test that lays its window out in a copy of the
+/// client-decorated frame sets that frame here ([`TEST_FRAME`]).
+pub fn window_frame(window: &Window) -> (Decorations, Edges<Pixels>) {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(frame) = TEST_FRAME.with(std::cell::Cell::get) {
+        return frame;
+    }
+    (
+        window.window_decorations(),
+        gpui_kit::component::window_paddings(window),
+    )
+}
+
+/// The size of the window's body as it is laid out
+/// ([`laid_out_size`]). The header, the tab strip and the status bar span
+/// this width; overlays fit inside this box.
+pub fn body_size(window: &Window) -> Size<Pixels> {
+    body_bounds(window).size
+}
+
+/// Where the window's body is laid out in this window ([`laid_out_bounds`]):
+/// its origin and its size.
+pub fn body_bounds(window: &Window) -> Bounds<Pixels> {
+    let (decorations, paddings) = window_frame(window);
+    laid_out_bounds(
+        window.viewport_size(),
+        window.scale_factor(),
+        decorations,
+        paddings,
+    )
+}
+
+/// The size the window's content is laid out at, as the layout rounds it:
+/// on each axis the viewport, less, inside a client-decorated frame, the
+/// toolkit's `window_paddings` and its 1 px border on each untiled side,
+/// each rounded to device pixels as the layout rounds it (a padding to the
+/// nearest, the border as a stroke, never under one), and the far edge at
+/// the device pixel it is snapped to. At scale factor 1.5 an untiled
+/// frame's 20 px padding is 30 device pixels and its border 1, not 1.5, so
+/// in a 1,061 px window the body is laid out 1,529 device pixels wide where
+/// the window less the insets unrounded, snapped, would be 1,528.
+pub fn laid_out_size(
+    viewport: Size<Pixels>,
+    scale: f32,
+    decorations: Decorations,
+    paddings: Edges<Pixels>,
+) -> Size<Pixels> {
+    laid_out_bounds(viewport, scale, decorations, paddings).size
+}
+
+/// Where the window's content is laid out, as the layout rounds it: its
+/// near edges at the frame's insets, each a whole number of device pixels,
+/// and its size as [`laid_out_size`] gives it. At scale factor 1.5 an
+/// untiled frame's foot is 31 device pixels, so in a 980 px tall window the
+/// content ends at 959⅓ px, where the window less the frame's 21 px
+/// unrounded ends at 959.
+pub fn laid_out_bounds(
+    viewport: Size<Pixels>,
+    scale: f32,
+    decorations: Decorations,
+    paddings: Edges<Pixels>,
+) -> Bounds<Pixels> {
+    // To the nearest device pixel, halves toward zero, as the layout rounds.
+    let device = |length: f32| (length.abs() - 0.5).ceil().copysign(length);
+    // Each side's inset in device pixels: inside a client-decorated frame,
+    // its padding and, unless the frame is tiled against that side, its
+    // border.
+    let insets = match decorations {
+        Decorations::Server => Edges::default(),
+        Decorations::Client { tiling } => {
+            let inset = |padding: Pixels, tiled: bool| {
+                let border = if tiled { 0. } else { device(scale).max(1.) };
+                device(f32::from(padding) * scale) + border
+            };
+            Edges {
+                top: inset(paddings.top, tiling.top),
+                right: inset(paddings.right, tiling.right),
+                bottom: inset(paddings.bottom, tiling.bottom),
+                left: inset(paddings.left, tiling.left),
+            }
+        }
+    };
+    // Each inset is a whole number of device pixels, so the content's near
+    // edge lies on one, and its far edge is snapped where the layout snaps
+    // it.
+    let length = |viewport: Pixels, near: f32, far: f32| {
+        let far = device(f32::from(viewport) * scale - far);
+        px((far - near).max(0.) / scale)
+    };
+    Bounds::new(
+        point(px(insets.left / scale), px(insets.top / scale)),
+        size(
+            length(viewport.width, insets.left, insets.right),
+            length(viewport.height, insets.top, insets.bottom),
+        ),
+    )
+}
+
+pub const STATUS_BAR_HEIGHT: f32 = 26.;
+
+/// The status bar's top edge in `window`, as the layout snaps it: the
+/// window body's bottom edge in `window` rounded to whole device pixels as
+/// the layout rounds it (`body_bounds`), less the bar, snapped to a whole
+/// device pixel, so overlays placed above it sit cleanly on its border.
+pub fn status_bar_top(window: &Window) -> Pixels {
+    window.pixel_snap(
+        body_bounds(window).bottom() - window.pixel_snap(appearance::ui_size(STATUS_BAR_HEIGHT)),
+    )
+}
+
+/// The lines `text` wraps to at `size` in `room`, as its text element lays
+/// it out in the inherited interface font. The text system takes `text` as
+/// it comes: a shared or static text is handed over without a copy.
+pub fn wrapped_lines(
+    text: impl Into<SharedString>,
+    size: Pixels,
+    room: Pixels,
+    window: &Window,
+) -> usize {
+    #[cfg(any(test, feature = "test-support"))]
+    WRAPPED.with(|count| count.set(count.get() + 1));
+    let text = text.into();
+    let style = window.text_style();
+    let run = style.to_run(text.len());
+    window
+        .text_system()
+        .shape_text(text, size, &[run], Some(room), None)
+        .map_or(usize::MAX, |lines| {
+            lines
+                .iter()
+                .map(|line| line.wrap_boundaries().len() + 1)
+                .sum()
+        })
+}
+
+/// What introduces the service's own error in a failure.
+pub const DETAIL: &str = "\nDetails: ";
+
+/// Where a failure's quoted service error starts: the line after the
+/// guidance. Any other message has none.
+pub fn detail_start(message: &str) -> Option<usize> {
+    message.find(DETAIL).map(|line_break| line_break + 1)
+}
+
+/// `message` as one text in its element's color, except a failure's quoted
+/// service error, which is `muted`: secondary to the guidance above it. One
+/// text keeps a line clamp and the accessible name on the whole message.
+pub fn styled_message(message: &str, muted: u32) -> StyledText {
+    let color = Some(rgb(muted).into());
+    StyledText::new(message.to_owned()).with_highlights(detail_start(message).map(|start| {
+        let style = HighlightStyle {
+            color,
+            ..Default::default()
+        };
+        (start..message.len(), style)
+    }))
+}
+
+/// The first line of a multi-line answer that says anything; `None` where no
+/// line does.
+pub fn first_line(answer: &str) -> Option<&str> {
+    answer.lines().map(str::trim).find(|line| !line.is_empty())
+}
+
+/// The code editor's line height, as a multiple of its text size (the
+/// kit's `EDITOR_LINE_HEIGHT`), which GPUI rounds to a whole pixel.
+const COMPARE_CODE_LINE_HEIGHT: f32 = 1.5;
+
+/// The code editor's padding above and below its lines, which no line is
+/// drawn in (the kit's medium field's `input_py`, at every text size), and
+/// which layout draws on its whole device pixel, halves toward zero.
+const COMPARE_CODE_PADDING: Pixels = px(8.);
+
+/// The fewest whole rows of Split's text Compare's footer leaves in view
+/// beneath an open Find bar before it gives way.
+const SPLIT_FIND_ROWS: f32 = 3.;
+
+/// The shrink factor of a failing Git LFS side's line, which gives up its
+/// height before Split's room beside it, whose factor is 1.
+pub const GIVES_FIRST: f32 = 1e6;
+
+/// The height of [`SPLIT_FIND_ROWS`] whole rows of the comparison's text and
+/// its padding: what a comparison keeps beneath a line above it that gives
+/// way first, as a failing Git LFS side's does.
+pub fn comparison_rows_floor(window: &Window) -> Pixels {
+    comparison_floor(SPLIT_FIND_ROWS, window)
+}
+
+/// The height of `rows` whole rows of the comparison's text and its padding.
+pub fn comparison_floor(rows: f32, window: &Window) -> Pixels {
+    let line = (appearance::code_text() * COMPARE_CODE_LINE_HEIGHT).round();
+    line * rows + window.pixel_snap(COMPARE_CODE_PADDING) * 2.
+}
+
+/// Compare's footer beneath the preview and its whole line.
+pub struct CompareFooter {
+    pub element: AnyElement,
+    /// What the footer says, whole, which an image comparison keeps in its
+    /// accessible description once the footer has given way.
+    pub line: SharedString,
+}
+
+/// The footer's height before scaling, its top rule included.
+pub const COMPARE_FOOTER_HEIGHT: f32 = 24.;

@@ -10,9 +10,11 @@ workspace = true
 
 [features]
 # Enables test-readback probes and counters for crates/app and crates/diff-ui test suites; off in production builds.
-test-support = ["gpui-kit/test-support", "gitturtle-theme/test-support"]
+test-support = ["gpui-kit/test-support", "gitturtle-theme/test-support", "gitturtle-prefs/test-support"]
 
 [dependencies]
+anyhow = "1"
+futures = "0.3"
 gpui-kit = "=0.10.0"
 gitturtle-core = { path = "../git-core" }
 gitturtle-prefs = { path = "../prefs" }
@@ -27,7 +29,6 @@ objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSW
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "=0.13.13", default-features = false, features = ["async-io", "settings", "open_uri", "wayland"] }
-futures = "0.3"
 gpui_linux = { package = "gpui-pre-linux", version = "=0.3.12" }
 libc = "0.2"
 notify = "=8.2.0"
@@ -35,9 +36,10 @@ rustix = { version = "1.1", features = ["fs", "process"] }
 
 [dev-dependencies]
 gpui-kit = { version = "=0.10.0", features = ["test-support"] }
+gitturtle-prefs = { path = "../prefs", features = ["test-support"] }
 gitturtle-theme = { path = "../theme", features = ["test-support"] }
 image = { version = "0.25", default-features = false }
+tempfile = "3"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 gpui-pre-wgpu = "=0.3.12"
-tempfile = "3"

@@ -18,6 +18,8 @@ mod local_watch;
 mod platform_path;
 mod preview_assets;
 mod process_io;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_fixture;
 mod work;
 pub use blame::*;
 pub use conflict_blocks::*;

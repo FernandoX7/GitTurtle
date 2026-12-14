@@ -26,7 +26,7 @@ python3 "GitTurtle-0.1.5-3e5c0be49198-linux-${ARCH}-release/install.py"
 <h2 id="clone">Clone and build</h2>
 <pre data-label="Clone &amp; package from source"><code>git clone https://github.com/FernandoX7/GitTurtle.git
 cd GitTurtle
-rustup show active-toolchain
+rustup toolchain install
 ./scripts/package-linux.sh</code></pre>
 <p>The checkout selects Rust 1.100.1. The packager builds the optimized app for the architecture of this machine. AV1 image decoding loads <code>libdav1d.so.7</code> dynamically inside a confined helper when <code>dav1d</code> is installed, so it is not required to launch GitTurtle.</p>
 <h2 id="install">Install and launch a local build</h2>

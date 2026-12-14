@@ -546,22 +546,6 @@ async fn targeted_removal_refreshes_guards_and_disabled_control_cannot_confirm(
     }
 }
 
-#[test]
-fn force_review_distinguishes_preserved_branch_from_detached_commit() {
-    let fixture = Fixture::new();
-    let mut details = fixture.repo.worktree_details(&fixture.second).unwrap();
-    let text = removal_review::kept_history(&details);
-    assert!(text.contains("Branch ‘second’"), "{text}");
-    assert!(
-        text.contains("stays available to check out again"),
-        "{text}"
-    );
-    details.tree.branch = None;
-    let text = removal_review::kept_history(&details);
-    assert!(text.contains("Create a branch or tag first"), "{text}");
-    assert!(text.contains("not a permanent backup"), "{text}");
-}
-
 #[gpui::test]
 async fn force_removal_confirms_dirty_target_that_ordinary_removal_refuses(
     cx: &mut TestAppContext,

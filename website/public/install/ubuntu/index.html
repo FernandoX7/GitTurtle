@@ -108,7 +108,7 @@ sudo apt-get install -y --no-install-recommends \
 <h2 id="build">Clone, package and install from source</h2>
 <pre data-label="Clone, package &amp; install locally"><code>git clone https://github.com/FernandoX7/GitTurtle.git
 cd GitTurtle
-rustup show active-toolchain
+rustup toolchain install
 ./scripts/package-linux.sh
 python3 dist/gitturtle-linux-$(uname -m)/install.py</code></pre>
 <p>Run the installer as your regular user. It verifies the bundle and installs the executable under <code>~/.local/bin</code> with a desktop launcher.</p>

@@ -171,9 +171,16 @@ TEST_BUILD_PARENT = {
     "rust-test-ubuntu": "rust-build-ubuntu",
     "rust-test-arch": "rust-build-arch",
 }
-ARCHIVE_BUILD = ('python3 scripts/ci/metrics.py measure --name test-build --directory "$RUNNER_TEMP/ci-metrics" -- '
-                 'cargo nextest archive --locked --workspace --lib --tests --timings --archive-format tar-zst '
-                 '--archive-file "$RUNNER_TEMP/nextest-bundle/nextest-archive.tar.zst"')
+ARCHIVE_BUILD_LINUX = (
+    'python3 scripts/ci/metrics.py measure --name test-build --directory "$RUNNER_TEMP/ci-metrics" -- '
+    'cargo nextest archive --locked --workspace --lib --bins --tests --timings --archive-format tar-zst '
+    '--archive-file "$RUNNER_TEMP/nextest-bundle/nextest-archive.tar.zst"'
+)
+ARCHIVE_BUILD_MACOS_CMD = (
+    'python3 scripts/ci/metrics.py measure --name test-build --directory "$RUNNER_TEMP/ci-metrics" -- '
+    'cargo nextest archive --locked "${NEXTEST_TARGETS[@]}" --timings --archive-format tar-zst '
+    '--archive-file "$RUNNER_TEMP/nextest-bundle/nextest-archive.tar.zst"'
+)
 PARTITIONED_TESTS = ('python3 scripts/ci/metrics.py measure --name tests --directory "$RUNNER_TEMP/ci-metrics" -- '
                      'cargo-nextest nextest run --archive-file "$RUNNER_TEMP/nextest-bundle/nextest-archive.tar.zst" '
                      '--workspace-remap "$GITHUB_WORKSPACE" -P ci --no-fail-fast --partition "hash:$SHARD/4"')
@@ -538,7 +545,21 @@ class WorkflowPolicyTests(unittest.TestCase):
                 self.assertEqual(sorted(index, key=index.get), expected_order)
                 self.assertNotIn("cargo clippy", job)
                 self.assertNotIn("cargo nextest run", job)
-                self.assertEqual(re.findall(r"^        run: (.*)$", steps[index["archive"]], re.M), [ARCHIVE_BUILD])
+                if name == "rust-build-macos":
+                    archive_step = uncommented(steps[index["archive"]])
+                    self.assertIn(
+                        'python3 scripts/ci/nextest_targets.py --target-os macos --args-file "$RUNNER_TEMP/nextest-targets.txt"',
+                        archive_step,
+                    )
+                    self.assertIn('while IFS= read -r arg || [ -n "$arg" ]; do', archive_step)
+                    self.assertIn('if [ -n "$arg" ]; then', archive_step)
+                    self.assertNotIn('[ -n "$arg" ] &&', archive_step)
+                    self.assertIn(ARCHIVE_BUILD_MACOS_CMD, archive_step)
+                else:
+                    self.assertEqual(
+                        re.findall(r"^        run: (.*)$", steps[index["archive"]], re.M),
+                        [ARCHIVE_BUILD_LINUX],
+                    )
                 self.assertTrue(steps[index["doctests"]].rstrip().endswith(
                     '-- cargo test --locked --workspace --doc --timings'))
                 self.assertEqual(job.count("cargo test "), 1)
@@ -562,7 +583,16 @@ class WorkflowPolicyTests(unittest.TestCase):
         )
         self.assertEqual(job_header(job, "env"), job_header(macos_build, "env"), "macos env")
         self.assertEqual(job_header(job, "env"), job_header(ubuntu_build, "env"), "ubuntu env")
-        self.assertIn("CARGO_PROFILE_TEST_DEBUG: '0'", job_header(job, "env"))
+        arch_build, _ = quality_job_steps("rust-build-arch")
+        for env_name, env_block in (
+            ("rust-clippy", job_header(job, "env")),
+            ("rust-build-macos", job_header(macos_build, "env")),
+            ("rust-build-ubuntu", job_header(ubuntu_build, "env")),
+            ("rust-build-arch", job_header(arch_build, "env")),
+        ):
+            with self.subTest(env_job=env_name):
+                self.assertIn("CARGO_PROFILE_TEST_DEBUG: '0'", env_block)
+                self.assertIn("CARGO_PROFILE_TEST_CODEGEN_UNITS: '64'", env_block)
         self.assertEqual(job_header(job, "strategy"),
                          "    strategy:\n      fail-fast: false\n      max-parallel: 2\n      matrix:\n"
                          "        os: [macos-15, ubuntu-24.04]\n")
@@ -665,6 +695,9 @@ class WorkflowPolicyTests(unittest.TestCase):
         self.assertIn("pacman-key --populate archlinux", build_upgrade)
         self.assertIn('if [ ! -f "${pkg}.sig" ]; then', build_upgrade)
         self.assertIn("arch-pkgs.tar", build_upgrade)
+        # Arch toolchain setup relies on `rustup toolchain install` without deprecated `rustup show active-toolchain`.
+        self.assertIn("rustup toolchain install", uncommented(build_job))
+        self.assertNotIn("rustup show active-toolchain", uncommented(build_job))
         # Offline Arch test shards MUST enforce LocalFileSigLevel = PackageRequired PackageTrustedOnly,
         # verify it via pacman-conf, verify 1:1 .pkg.tar.zst/.sig pairing, initialize pacman-key and
         # populate archlinux when installing archlinux-keyring first, install offline via pacman -U

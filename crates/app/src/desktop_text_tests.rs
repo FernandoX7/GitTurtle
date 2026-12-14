@@ -1,52 +1,6 @@
-//! App-integrated GPUI and file-watch tests for `desktop_text`.
+//! App-integrated GPUI tests for `desktop_text`.
 
 use super::*;
-
-#[cfg(target_os = "linux")]
-#[test]
-fn a_created_directory_is_followed_through_later_rewrites() {
-    use futures::channel::mpsc;
-    use std::time::Duration;
-
-    crate::local_refresh::require_native_watch();
-    let home = tempfile::tempdir().unwrap();
-    let (events, mut changes) = mpsc::unbounded();
-    let mut watch = UserFontconfigWatch::start(home.path(), events).unwrap();
-    assert!(!watch.watching);
-    let next = |changes: &mut mpsc::UnboundedReceiver<()>| {
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            if changes.try_recv().is_ok() {
-                return true;
-            }
-            if std::time::Instant::now() >= deadline {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    };
-    let settle_watch = |changes: &mut mpsc::UnboundedReceiver<()>| {
-        std::thread::sleep(USER_FONTCONFIG_QUIET_PERIOD);
-        while changes.try_recv().is_ok() {}
-    };
-
-    let fonts = home.path().join("fontconfig/fonts.conf");
-    std::fs::create_dir(home.path().join("fontconfig")).unwrap();
-    std::fs::write(&fonts, "<fontconfig/>").unwrap();
-    assert!(next(&mut changes), "creating fontconfig/ is a change");
-    settle_watch(&mut changes);
-    watch.arm();
-    assert!(watch.watching);
-
-    std::fs::write(&fonts, "<fontconfig></fontconfig>").unwrap();
-    assert!(next(&mut changes), "rewriting fonts.conf is a change");
-    settle_watch(&mut changes);
-    watch.arm();
-
-    std::fs::read(&fonts).unwrap();
-    std::thread::sleep(USER_FONTCONFIG_QUIET_PERIOD);
-    assert!(changes.try_recv().is_err(), "a read is not");
-}
 
 /// A `git fast-import` stream of one commit adding `animation.gif`: two
 /// 4 × 4 frames of 10 s each.

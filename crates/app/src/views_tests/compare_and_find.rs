@@ -2763,14 +2763,19 @@ async fn the_header_reads_the_line_height_once_a_frame(cx: &mut TestAppContext) 
     settle(&app, cx).await;
     // Each layout function's lines in this file, after its signature to
     // the brace that closes it, where its line height is taken.
-    let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/views.rs"))
-        .expect("the view's source");
+    let source =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/views/chrome.rs"))
+            .expect("the view chrome source");
     let lines = source.lines().collect::<Vec<_>>();
     let body = |function: &str| {
         let signature = format!("fn {function}(");
+        let pub_signature = format!("pub(super) fn {function}(");
         let start = (lines.iter())
-            .position(|line| line.trim_start().starts_with(&signature))
-            .unwrap_or_else(|| panic!("{function} is in views.rs"));
+            .position(|line| {
+                let trimmed = line.trim_start();
+                trimmed.starts_with(&signature) || trimmed.starts_with(&pub_signature)
+            })
+            .unwrap_or_else(|| panic!("{function} is in views/chrome.rs"));
         let end = start
             + (lines[start..].iter())
                 .position(|line| *line == "    }")
@@ -2791,7 +2796,7 @@ async fn the_header_reads_the_line_height_once_a_frame(cx: &mut TestAppContext) 
             compact,
             "{width} × {height}: the chrome's form"
         );
-        line_key_reads::watch("views.rs");
+        line_key_reads::watch("views/chrome.rs");
         let _ = line_key_reads::take_line_heights();
         let _ = line_key_reads::take_shared_callers();
         cx.update(|window, cx| {

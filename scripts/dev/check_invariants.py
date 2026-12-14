@@ -440,6 +440,14 @@ def check_repo(root: Path) -> list[Violation]:
         ("crates/updater", "#![forbid(unsafe_code)]"),
         ("crates/ui", "#![forbid(unsafe_code)]"),
         ("crates/diff-ui", "#![forbid(unsafe_code)]"),
+        ("crates/github-ui", "#![forbid(unsafe_code)]"),
+        ("crates/history-ui", "#![forbid(unsafe_code)]"),
+        ("crates/preview-ui", "#![deny(unsafe_code)]"),
+        ("crates/projects-ui", "#![forbid(unsafe_code)]"),
+        ("crates/recovery-ui", "#![forbid(unsafe_code)]"),
+        ("crates/settings-ui", "#![forbid(unsafe_code)]"),
+        ("crates/updater-ui", "#![deny(unsafe_code)]"),
+        ("crates/worker", "#![forbid(unsafe_code)]"),
         ("crates/preview", None),
         ("crates/helper", None),
     ):
@@ -461,20 +469,39 @@ def check_repo(root: Path) -> list[Violation]:
                     )
                 )
 
-    violations.extend(_check_cargo_toml(root, "crates/git-core", ("gitturtle-preview", "gitturtle-helper", "gitturtle-theme", "gitturtle-diff-model", "gitturtle-prefs", "gitturtle-github", "gitturtle-updater", "gitturtle-ui", "gitturtle-diff-ui", "gitturtle")))
-    violations.extend(_check_cargo_toml(root, "crates/preview", ("gitturtle-core", "gitturtle-helper", "gitturtle-theme", "gitturtle-diff-model", "gitturtle-prefs", "gitturtle-github", "gitturtle-updater", "gitturtle-ui", "gitturtle-diff-ui", "gitturtle")))
-    violations.extend(_check_cargo_toml(root, "crates/theme", ("gitturtle-core", "gitturtle-preview", "gitturtle-helper", "gitturtle-diff-model", "gitturtle-prefs", "gitturtle-github", "gitturtle-updater", "gitturtle-ui", "gitturtle-diff-ui", "gitturtle")))
-    violations.extend(_check_cargo_toml(root, "crates/diff-model", ("gitturtle-theme", "gitturtle-prefs", "gitturtle-github", "gitturtle-preview", "gitturtle-helper", "gitturtle-updater", "gitturtle-ui", "gitturtle-diff-ui", "gitturtle")))
-    violations.extend(_check_cargo_toml(root, "crates/prefs", ("gitturtle-github", "gitturtle-preview", "gitturtle-helper", "gitturtle-updater", "gitturtle-ui", "gitturtle-diff-ui", "gitturtle")))
-    violations.extend(_check_cargo_toml(root, "crates/github", ("gitturtle-preview", "gitturtle-helper", "gitturtle-updater", "gitturtle-ui", "gitturtle-diff-ui", "gitturtle")))
-    violations.extend(_check_cargo_toml(root, "crates/updater", ("gitturtle-core", "gitturtle-preview", "gitturtle-helper", "gitturtle-theme", "gitturtle-diff-model", "gitturtle-prefs", "gitturtle-github", "gitturtle-ui", "gitturtle-diff-ui", "gitturtle")))
-    violations.extend(_check_cargo_toml(root, "crates/helper", ("gitturtle-core", "gitturtle-theme", "gitturtle-diff-model", "gitturtle-prefs", "gitturtle-github", "gitturtle-updater", "gitturtle-ui", "gitturtle-diff-ui", "gitturtle")))
-    violations.extend(_check_cargo_toml(root, "crates/ui", ("gitturtle-diff-ui", "gitturtle"), forbidden_prefixes=()))
-    violations.extend(_check_cargo_toml(root, "crates/diff-ui", ("gitturtle",), forbidden_prefixes=()))
+    cold_forbidden_higher = (
+        "gitturtle-github-ui",
+        "gitturtle-history-ui",
+        "gitturtle-preview-ui",
+        "gitturtle-projects-ui",
+        "gitturtle-recovery-ui",
+        "gitturtle-settings-ui",
+        "gitturtle-updater-ui",
+        "gitturtle-worker",
+        "gitturtle",
+    )
+    violations.extend(_check_cargo_toml(root, "crates/git-core", ("gitturtle-preview", "gitturtle-helper", "gitturtle-theme", "gitturtle-diff-model", "gitturtle-prefs", "gitturtle-github", "gitturtle-updater", "gitturtle-ui", "gitturtle-diff-ui") + cold_forbidden_higher))
+    violations.extend(_check_cargo_toml(root, "crates/preview", ("gitturtle-core", "gitturtle-helper", "gitturtle-theme", "gitturtle-diff-model", "gitturtle-prefs", "gitturtle-github", "gitturtle-updater", "gitturtle-ui", "gitturtle-diff-ui") + cold_forbidden_higher))
+    violations.extend(_check_cargo_toml(root, "crates/theme", ("gitturtle-core", "gitturtle-preview", "gitturtle-helper", "gitturtle-diff-model", "gitturtle-prefs", "gitturtle-github", "gitturtle-updater", "gitturtle-ui", "gitturtle-diff-ui") + cold_forbidden_higher))
+    violations.extend(_check_cargo_toml(root, "crates/diff-model", ("gitturtle-theme", "gitturtle-prefs", "gitturtle-github", "gitturtle-preview", "gitturtle-helper", "gitturtle-updater", "gitturtle-ui", "gitturtle-diff-ui") + cold_forbidden_higher))
+    violations.extend(_check_cargo_toml(root, "crates/prefs", ("gitturtle-github", "gitturtle-preview", "gitturtle-helper", "gitturtle-updater", "gitturtle-ui", "gitturtle-diff-ui") + cold_forbidden_higher))
+    violations.extend(_check_cargo_toml(root, "crates/github", ("gitturtle-preview", "gitturtle-helper", "gitturtle-updater", "gitturtle-ui", "gitturtle-diff-ui") + cold_forbidden_higher))
+    violations.extend(_check_cargo_toml(root, "crates/updater", ("gitturtle-core", "gitturtle-preview", "gitturtle-helper", "gitturtle-theme", "gitturtle-diff-model", "gitturtle-prefs", "gitturtle-github", "gitturtle-ui", "gitturtle-diff-ui") + cold_forbidden_higher))
+    violations.extend(_check_cargo_toml(root, "crates/helper", ("gitturtle-core", "gitturtle-theme", "gitturtle-diff-model", "gitturtle-prefs", "gitturtle-github", "gitturtle-updater", "gitturtle-ui", "gitturtle-diff-ui") + cold_forbidden_higher))
+    violations.extend(_check_cargo_toml(root, "crates/ui", ("gitturtle-diff-ui", "gitturtle-github", "gitturtle-updater", "gitturtle-helper") + cold_forbidden_higher, forbidden_prefixes=()))
+    violations.extend(_check_cargo_toml(root, "crates/diff-ui", cold_forbidden_higher, forbidden_prefixes=()))
+    violations.extend(_check_cargo_toml(root, "crates/preview-ui", ("gitturtle-github-ui", "gitturtle-history-ui", "gitturtle-projects-ui", "gitturtle-recovery-ui", "gitturtle-settings-ui", "gitturtle-updater-ui", "gitturtle-worker", "gitturtle"), forbidden_prefixes=()))
+    violations.extend(_check_cargo_toml(root, "crates/github-ui", ("gitturtle-history-ui", "gitturtle-preview-ui", "gitturtle-projects-ui", "gitturtle-recovery-ui", "gitturtle-settings-ui", "gitturtle-updater-ui", "gitturtle-worker", "gitturtle"), forbidden_prefixes=()))
+    violations.extend(_check_cargo_toml(root, "crates/settings-ui", ("gitturtle-github-ui", "gitturtle-history-ui", "gitturtle-preview-ui", "gitturtle-projects-ui", "gitturtle-recovery-ui", "gitturtle-updater-ui", "gitturtle-worker", "gitturtle-diff-ui", "gitturtle"), forbidden_prefixes=()))
+    violations.extend(_check_cargo_toml(root, "crates/updater-ui", ("gitturtle-github-ui", "gitturtle-history-ui", "gitturtle-preview-ui", "gitturtle-projects-ui", "gitturtle-recovery-ui", "gitturtle-settings-ui", "gitturtle-worker", "gitturtle-diff-ui", "gitturtle"), forbidden_prefixes=()))
+    violations.extend(_check_cargo_toml(root, "crates/projects-ui", ("gitturtle-github-ui", "gitturtle-history-ui", "gitturtle-preview-ui", "gitturtle-recovery-ui", "gitturtle-settings-ui", "gitturtle-updater-ui", "gitturtle-worker", "gitturtle-diff-ui", "gitturtle"), forbidden_prefixes=()))
+    violations.extend(_check_cargo_toml(root, "crates/recovery-ui", ("gitturtle-github-ui", "gitturtle-history-ui", "gitturtle-projects-ui", "gitturtle-settings-ui", "gitturtle-updater-ui", "gitturtle-worker", "gitturtle"), forbidden_prefixes=()))
+    violations.extend(_check_cargo_toml(root, "crates/history-ui", ("gitturtle-github-ui", "gitturtle-projects-ui", "gitturtle-recovery-ui", "gitturtle-settings-ui", "gitturtle-updater-ui", "gitturtle-worker", "gitturtle"), forbidden_prefixes=()))
+    violations.extend(_check_cargo_toml(root, "crates/worker", ("gitturtle-github-ui", "gitturtle-history-ui", "gitturtle-projects-ui", "gitturtle-recovery-ui", "gitturtle-settings-ui", "gitturtle-updater-ui", "gitturtle"), forbidden_prefixes=()))
     violations.extend(_check_cargo_toml(root, "crates/app", (), forbidden_prefixes=()))
 
     # 2–4. Source scans across all workspace crates.
-    for crate_name in ("git-core", "preview", "theme", "diff-model", "prefs", "github", "updater", "helper", "ui", "diff-ui", "app"):
+    for crate_name in ("git-core", "preview", "theme", "diff-model", "prefs", "github", "updater", "helper", "ui", "diff-ui", "preview-ui", "github-ui", "settings-ui", "updater-ui", "projects-ui", "recovery-ui", "history-ui", "worker", "app"):
         src_root = root / "crates" / crate_name / "src"
         if not src_root.is_dir():
             continue
@@ -493,11 +520,24 @@ def check_repo(root: Path) -> list[Violation]:
             need_git = rel not in ALLOWED_GIT_COMMAND_FILES and bool(GIT_COMMAND_RE.search(raw))
             need_preview = crate_name == "preview" and bool(PREVIEW_FORBIDDEN_RE.search(raw))
             need_render = (
-                crate_name in ("ui", "diff-ui", "app")
+                crate_name in (
+                    "ui",
+                    "diff-ui",
+                    "preview-ui",
+                    "github-ui",
+                    "settings-ui",
+                    "updater-ui",
+                    "projects-ui",
+                    "recovery-ui",
+                    "history-ui",
+                    "app",
+                )
                 and bool(RENDER_FN_RE.search(raw))
                 and bool(RENDER_BLOCKING_RE.search(raw))
             )
-            need_model3d = crate_name == "app" and bool(MODEL3D_UNCONFINED_RE.search(raw))
+            need_model3d = crate_name not in ("preview", "helper") and bool(
+                MODEL3D_UNCONFINED_RE.search(raw)
+            )
             if not (need_git or need_preview or need_render or need_model3d):
                 continue
 
@@ -548,7 +588,7 @@ def check_repo(root: Path) -> list[Violation]:
                             rel,
                             _line_number(no_strings, match.start()),
                             "model3d-confinement",
-                            f"unconfined 3D decoder call `{match.group(0).strip()}` in crates/app/src/; route via gitturtle_helper::mesh_helper::decode_geometry",
+                            f"unconfined 3D decoder call `{match.group(0).strip()}` in {rel}; route via gitturtle_helper::mesh_helper::decode_geometry",
                         )
                     )
 

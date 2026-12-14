@@ -204,6 +204,75 @@ class CheckInvariantsTests(unittest.TestCase):
             self.assertEqual(rules.count("crate-boundary"), 2)
             self.assertIn("ui-render-nonblocking", rules)
 
+    def test_enforces_cold_ui_crate_layering_and_safety(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _make_clean_repo(repo)
+            (repo / "crates/github-ui/src").mkdir(parents=True)
+            (repo / "crates/github-ui/src/lib.rs").write_text("pub fn gh() {}\n", encoding="utf-8")
+            (repo / "crates/github-ui/Cargo.toml").write_text(
+                '[package]\nname = "gitturtle-github-ui"\n[dependencies]\ngitturtle-settings-ui = { path = "../settings-ui" }\n',
+                encoding="utf-8",
+            )
+            (repo / "crates/settings-ui/src").mkdir(parents=True)
+            (repo / "crates/settings-ui/src/lib.rs").write_text(
+                "#![forbid(unsafe_code)]\n#![cfg_attr(not(test), deny(clippy::unwrap_used))]\n"
+                'fn render(&mut self) { let _ = std::fs::write("x", b"y"); }\n',
+                encoding="utf-8",
+            )
+            (repo / "crates/settings-ui/Cargo.toml").write_text(
+                '[package]\nname = "gitturtle-settings-ui"\n[dependencies]\ngitturtle = { path = "../app" }\n',
+                encoding="utf-8",
+            )
+            (repo / "crates/updater-ui/src").mkdir(parents=True)
+            (repo / "crates/updater-ui/src/lib.rs").write_text("pub fn up() {}\n", encoding="utf-8")
+            (repo / "crates/updater-ui/Cargo.toml").write_text(
+                '[package]\nname = "gitturtle-updater-ui"\n[dependencies]\ngitturtle-diff-ui = { path = "../diff-ui" }\n',
+                encoding="utf-8",
+            )
+            rules = [v.rule for v in check_invariants.check_repo(repo)]
+            self.assertEqual(rules.count("crate-safety"), 4)
+            self.assertEqual(rules.count("crate-boundary"), 3)
+            self.assertIn("ui-render-nonblocking", rules)
+
+    def test_enforces_wave3b_wave4_cold_ui_crate_layering_and_safety(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _make_clean_repo(repo)
+            for rel, dep in (
+                ("crates/preview-ui", "gitturtle-worker"),
+                ("crates/recovery-ui", "gitturtle-projects-ui"),
+                ("crates/projects-ui", "gitturtle-history-ui"),
+                ("crates/history-ui", "gitturtle-recovery-ui"),
+                ("crates/worker", "gitturtle"),
+            ):
+                (repo / f"{rel}/src").mkdir(parents=True)
+                (repo / f"{rel}/src/lib.rs").write_text("pub fn f() {}\n", encoding="utf-8")
+                (repo / f"{rel}/Cargo.toml").write_text(
+                    f'[package]\nname = "gitturtle-{rel.split("/")[-1]}"\n[dependencies]\n{dep} = {{ path = "../x" }}\n',
+                    encoding="utf-8",
+                )
+            rules = [v.rule for v in check_invariants.check_repo(repo)]
+            self.assertEqual(rules.count("crate-safety"), 10)
+            self.assertEqual(rules.count("crate-boundary"), 5)
+
+    def test_flags_unconfined_model3d_decoder_in_extracted_ui_crates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _make_clean_repo(repo)
+            (repo / "crates/preview-ui/src").mkdir(parents=True)
+            (repo / "crates/preview-ui/src/lib.rs").write_text(
+                "#![deny(unsafe_code)]\n#![cfg_attr(not(test), deny(clippy::unwrap_used))]\n"
+                "pub fn bad() { let _ = model3d::decode_geometry(&[]); }\n",
+                encoding="utf-8",
+            )
+            (repo / "crates/preview-ui/Cargo.toml").write_text(
+                '[package]\nname = "gitturtle-preview-ui"\n',
+                encoding="utf-8",
+            )
+            rules = [v.rule for v in check_invariants.check_repo(repo)]
+            self.assertIn("model3d-confinement", rules)
+
 
 if __name__ == "__main__":
     unittest.main()

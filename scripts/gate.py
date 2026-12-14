@@ -84,12 +84,20 @@ FALLBACK_CRATES = {
     "crates/diff-ui": "gitturtle-diff-ui",
     "crates/git-core": "gitturtle-core",
     "crates/github": "gitturtle-github",
+    "crates/github-ui": "gitturtle-github-ui",
     "crates/helper": "gitturtle-helper",
+    "crates/history-ui": "gitturtle-history-ui",
     "crates/prefs": "gitturtle-prefs",
     "crates/preview": "gitturtle-preview",
+    "crates/preview-ui": "gitturtle-preview-ui",
+    "crates/projects-ui": "gitturtle-projects-ui",
+    "crates/recovery-ui": "gitturtle-recovery-ui",
+    "crates/settings-ui": "gitturtle-settings-ui",
     "crates/theme": "gitturtle-theme",
     "crates/ui": "gitturtle-ui",
     "crates/updater": "gitturtle-updater",
+    "crates/updater-ui": "gitturtle-updater-ui",
+    "crates/worker": "gitturtle-worker",
 }
 WIDEN_PREFIXES = ("vendor/", ".cargo/", ".config/")
 WIDEN_FILES = {

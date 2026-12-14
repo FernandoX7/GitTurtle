@@ -42,6 +42,16 @@ pub const EDGE_LABEL_PADDING: f32 = 6.;
 /// keeps where a ghost Button takes less.
 const DIALOG_SIDE_PADDING: Pixels = px(16.);
 
+/// Cancel's labels while a write runs and once it is cancelled. The header
+/// keeps room for the wider and the labelled Cancel is drawn that wide, so
+/// Cancel changing its label moves nothing.
+pub const CANCEL_LABELS: [&str; 2] = ["Cancel operation", "Cancelling…"];
+
+/// What a running write's progress reads once its Cancel was pressed, whose
+/// first words, "Cancelling…", the review's footer keeps whole beside its
+/// Cancel download where its line holds them, the rest ending in an ellipsis.
+pub const CANCELLING_PROGRESS: &str = "Cancelling… Inspect the result before retrying.";
+
 /// What the shared helpers draw for an icon's `symbol`, formatted once per
 /// symbol ([`symbol_text`]).
 #[derive(Clone)]

@@ -2380,14 +2380,14 @@ const DIALOG_SITES: &[(&str, &str, Walked)] = {
             Left("needs the local watch's warning, which the fixture does not raise"),
         ),
         (
-            "branch_actions.rs",
-            "show_prepared_branch_action",
+            "../recovery-ui/branch_actions.rs",
+            "show_branch_chooser_dialog",
             Left(BRANCH),
         ),
         (
-            "branch_actions.rs",
-            "show_prepared_branch_action",
-            Left(BRANCH),
+            "../recovery-ui/branch_actions.rs",
+            "show_remote_manager_dialog",
+            As(Dialog::RemoteForm),
         ),
         ("branch_actions.rs", "show_local_branch", Left(BRANCH)),
         (
@@ -2396,17 +2396,17 @@ const DIALOG_SITES: &[(&str, &str, Walked)] = {
             Left("needs a remote branch; the fixture has no remote"),
         ),
         (
-            "branch_actions.rs",
+            "../recovery-ui/branch_actions.rs",
             "show_branch_form",
             Left("opens over a branch's action, which the walk does not reach"),
         ),
         (
-            "branch_actions.rs",
+            "../recovery-ui/branch_actions.rs",
             "show_remote_form",
             As(Dialog::RemoteForm),
         ),
         (
-            "command_palette.rs",
+            "../settings-ui/command_palette.rs",
             "open_command_palette",
             As(Dialog::CommandPalette),
         ),
@@ -2416,8 +2416,8 @@ const DIALOG_SITES: &[(&str, &str, Walked)] = {
             Left("needs working changes; the fixture has none"),
         ),
         (
-            "github_view.rs",
-            "open_github_returning_to",
+            "../github-ui/panel.rs",
+            "open_panel_dialog",
             As(Dialog::GitHub),
         ),
         (
@@ -2451,14 +2451,22 @@ const DIALOG_SITES: &[(&str, &str, Walked)] = {
             Left("needs a Git LFS pointer; the fixture has none"),
         ),
         (
-            "lib.rs",
+            "main.rs",
             "choose_repository",
             Left("opens only when the system's folder picker fails"),
         ),
-        ("markdown_view.rs", "open_local_document", Left(MARKDOWN)),
-        ("markdown_view.rs", "open_link", Left(MARKDOWN)),
-        ("pdf_view.rs", "read_page_text", Left(PDF)),
-        ("pdf_view.rs", "page_picker", Left(PDF)),
+        (
+            "../preview-ui/markdown_view.rs",
+            "open_local_document",
+            Left(MARKDOWN),
+        ),
+        (
+            "../preview-ui/markdown_view.rs",
+            "open_link",
+            Left(MARKDOWN),
+        ),
+        ("../preview-ui/pdf_view.rs", "read_page_text", Left(PDF)),
+        ("../preview-ui/pdf_view.rs", "page_picker", Left(PDF)),
         ("platform_polish.rs", "about", As(Dialog::About)),
         ("profiles.rs", "open_profiles", As(Dialog::Profiles)),
         (
@@ -2493,9 +2501,19 @@ const DIALOG_SITES: &[(&str, &str, Walked)] = {
             Left("needs an amend plan the commit menu prepares, by an opener private to recovery"),
         ),
         (
+            "../recovery-ui/recovery.rs",
+            "show_amend_dialog",
+            Left("opens from recovery's amend plan, delegated from recovery.rs"),
+        ),
+        (
             "recovery.rs",
             "show_stash_form",
             Left("opens by an opener private to recovery"),
+        ),
+        (
+            "../recovery-ui/recovery.rs",
+            "show_stash_form_dialog",
+            Left("opens from recovery's stash form, delegated from recovery.rs"),
         ),
         (
             "recovery_drafts.rs",
@@ -2509,13 +2527,13 @@ const DIALOG_SITES: &[(&str, &str, Walked)] = {
             As(Dialog::RepositoryLibrary),
         ),
         (
-            "revision_inspection.rs",
-            "open_compare_form",
+            "../history-ui/revision_inspection.rs",
+            "open_compare_dialog",
             As(Dialog::RevisionComparison),
         ),
         (
-            "revision_inspection.rs",
-            "open_quick_form",
+            "../history-ui/revision_inspection.rs",
+            "open_quick_dialog",
             As(Dialog::QuickOpen),
         ),
         (
@@ -2523,7 +2541,11 @@ const DIALOG_SITES: &[(&str, &str, Walked)] = {
             "open_series_dialog",
             As(Dialog::RewriteReview),
         ),
-        ("shortcuts.rs", "open_help", As(Dialog::KeyboardShortcuts)),
+        (
+            "../settings-ui/shortcuts.rs",
+            "open_help_with_return",
+            As(Dialog::KeyboardShortcuts),
+        ),
         ("tags.rs", "open_tags", As(Dialog::Tags)),
         (
             "tags.rs",
@@ -2572,13 +2594,13 @@ const DIALOG_SITES: &[(&str, &str, Walked)] = {
             Left("needs a prepared reset plan"),
         ),
         (
-            "theme_editor.rs",
-            "open_theme_editor",
+            "../settings-ui/theme_editor.rs",
+            "open_theme_editor_with",
             As(Dialog::ThemeEditor),
         ),
         (
-            "theme_editor.rs",
-            "confirm_delete_theme",
+            "../settings-ui/theme_editor.rs",
+            "confirm_delete_theme_with",
             As(Dialog::DeleteTheme),
         ),
         (
@@ -2589,32 +2611,37 @@ const DIALOG_SITES: &[(&str, &str, Walked)] = {
             ),
         ),
         (
-            "worktrees.rs",
-            "show_worktree_manager",
+            "../updater-ui/ui.rs",
+            "open_update_review_dialog_body",
+            Left("shared updater review body dialog wrapper used by open_update_review_dialog"),
+        ),
+        (
+            "../projects-ui/worktrees/mod.rs",
+            "open_worktree_manager_dialog",
             As(Dialog::Worktrees),
         ),
         (
-            "worktrees.rs",
-            "finish_worktree_write",
-            Left("needs a finished worktree write"),
+            "../projects-ui/worktrees/mod.rs",
+            "open_worktree_created_dialog",
+            Left("opens after creating a linked worktree"),
         ),
         (
-            "worktrees/removal_review.rs",
-            "confirm_force_worktree_removal",
+            "../projects-ui/worktrees/removal_review.rs",
+            "open_force_removal_dialog",
             Left("needs a linked worktree with changes; the fixture has none"),
         ),
         (
-            "github_view.rs",
+            "../github-ui/panel.rs",
             "checkout_pr_branch",
             Left("needs an open pull request in GitHub panel"),
         ),
         (
-            "github_view.rs",
+            "../github-ui/panel.rs",
             "open_merge_pr_dialog",
             Left("needs an open non-draft pull request in GitHub panel"),
         ),
         (
-            "github_view.rs",
+            "../github-ui/panel.rs",
             "open_pr_csv_dialog",
             Left("needs an open pull request in GitHub panel"),
         ),
@@ -2629,17 +2656,17 @@ const DIALOG_SITES: &[(&str, &str, Walked)] = {
             Left("two-field bisect start dialog; explicit repository write"),
         ),
         (
-            "lib.rs",
+            "main.rs",
             "open_run_custom_command_dialog",
             Left("custom command picker; user-configured commands"),
         ),
         (
-            "lib.rs",
+            "main.rs",
             "run_custom_command",
             Left("confirmation alert for an explicit user-configured custom command"),
         ),
         (
-            "pdf_view.rs",
+            "../preview-ui/pdf_view.rs",
             "search_document_dialog_with_focus",
             Left("needs an open PDF preview document"),
         ),
@@ -2649,27 +2676,27 @@ const DIALOG_SITES: &[(&str, &str, Walked)] = {
             Left("needs an inspected stash selected in Stashes"),
         ),
         (
-            "revision_inspection.rs",
-            "export_range_as_patch_dialog",
+            "../history-ui/revision_inspection.rs",
+            "open_export_range_patch_dialog",
             Left("needs an active commit range comparison"),
         ),
         (
-            "revision_inspection.rs",
-            "apply_patch_dialog",
+            "../history-ui/revision_inspection.rs",
+            "open_apply_patch_dialog",
             Left("explicit patch application dialog with preflight check"),
         ),
         (
-            "settings.rs",
+            "../settings-ui/settings.rs",
             "open_custom_command_editor_dialog",
             Left("custom command configuration editor opened from Settings"),
         ),
         (
-            "workspace.rs",
+            "workspace/working_view.rs",
             "open_recent_commit_messages",
             Left("picker listing recent local branch commit messages"),
         ),
         (
-            "workspace.rs",
+            "workspace/working_view.rs",
             "open_pull_options_dialog",
             Left("needs a configured remote and remote branch target"),
         ),
@@ -2788,7 +2815,10 @@ fn test_only_lines(code: &str, raw: &str) -> (Vec<bool>, Vec<(Option<String>, St
     let mut line = 0;
     while line < lines.len() {
         let attribute = lines[line].trim_start();
-        if !(attribute.starts_with("#[cfg(test)]") || attribute.starts_with("#[cfg(all(test")) {
+        if !(attribute.starts_with("#[cfg(test)]")
+            || attribute.starts_with("#[cfg(all(test")
+            || attribute.starts_with("#[cfg(any(test,"))
+        {
             line += 1;
             continue;
         }
@@ -2882,81 +2912,99 @@ fn dialog_sites() -> Vec<(String, String)> {
             }
         }
     }
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut paths = Vec::new();
-    files(&src, &mut paths);
-    paths.sort();
-    let sources: Vec<(PathBuf, String, String)> = paths
-        .into_iter()
-        .map(|path| {
-            let raw = std::fs::read_to_string(&path).expect("a source file");
-            let code = code_only(&raw);
-            (path, raw, code)
-        })
-        .collect();
-    // A module declared under `#[cfg(test)]` is compiled only for tests,
-    // with every module inside it.
-    let mut test_dirs = Vec::new();
-    let mut test_files = Vec::new();
-    for (path, raw, code) in &sources {
-        let named = path
-            .file_stem()
-            .is_some_and(|stem| stem == "main" || stem == "lib" || stem == "mod");
-        let dir = if named {
-            path.parent().unwrap().to_owned()
-        } else {
-            path.with_extension("")
-        };
-        for (path_attr, module) in test_only_lines(code, raw).1 {
-            if let Some(rel) = path_attr {
-                test_files.push(path.parent().unwrap().join(rel));
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let roots: [(&str, PathBuf); 10] = [
+        ("", manifest_dir.join("src")),
+        ("../ui/", manifest_dir.join("../ui/src")),
+        ("../diff-ui/", manifest_dir.join("../diff-ui/src")),
+        ("../preview-ui/", manifest_dir.join("../preview-ui/src")),
+        ("../github-ui/", manifest_dir.join("../github-ui/src")),
+        ("../settings-ui/", manifest_dir.join("../settings-ui/src")),
+        ("../updater-ui/", manifest_dir.join("../updater-ui/src")),
+        ("../projects-ui/", manifest_dir.join("../projects-ui/src")),
+        ("../recovery-ui/", manifest_dir.join("../recovery-ui/src")),
+        ("../history-ui/", manifest_dir.join("../history-ui/src")),
+    ];
+    let mut all_sites = Vec::new();
+    for (prefix, src) in &roots {
+        let mut paths = Vec::new();
+        files(src, &mut paths);
+        paths.sort();
+        let sources: Vec<(PathBuf, String, String)> = paths
+            .into_iter()
+            .map(|path| {
+                let raw = std::fs::read_to_string(&path).expect("a source file");
+                let code = code_only(&raw);
+                (path, raw, code)
+            })
+            .collect();
+        // A module declared under `#[cfg(test)]` is compiled only for tests,
+        // with every module inside it.
+        let mut test_dirs = Vec::new();
+        let mut test_files = Vec::new();
+        for (path, raw, code) in &sources {
+            let named = path
+                .file_stem()
+                .is_some_and(|stem| stem == "main" || stem == "lib" || stem == "mod");
+            let dir = if named {
+                path.parent().unwrap().to_owned()
             } else {
-                test_dirs.push(dir.join(&module));
+                path.with_extension("")
+            };
+            for (path_attr, module) in test_only_lines(code, raw).1 {
+                if let Some(rel) = path_attr {
+                    test_files.push(path.parent().unwrap().join(rel));
+                } else {
+                    test_dirs.push(dir.join(&module));
+                }
+            }
+        }
+        for (path, raw, code) in &sources {
+            if path
+                .file_name()
+                .is_some_and(|name| name == "test_support.rs")
+                || test_files.contains(path)
+                || test_dirs
+                    .iter()
+                    .any(|dir| path.starts_with(dir) || path.with_extension("") == *dir)
+            {
+                continue;
+            }
+            let test = test_only_lines(code, raw).0;
+            let lines: Vec<&str> = code.lines().collect();
+            for (at, line) in lines.iter().enumerate() {
+                if test[at] {
+                    continue;
+                }
+                let opens = opens_dialog(line);
+                if opens == 0 {
+                    continue;
+                }
+                let function = lines[..=at]
+                    .iter()
+                    .rev()
+                    .find_map(|line| {
+                        let (_, rest) = line.split_once("fn ")?;
+                        let name: String = rest
+                            .chars()
+                            .take_while(|c| c.is_alphanumeric() || *c == '_')
+                            .collect();
+                        (!name.is_empty()).then_some(name)
+                    })
+                    .unwrap_or_default();
+                let rel = path
+                    .strip_prefix(src)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let file = format!("{prefix}{rel}");
+                for _ in 0..opens {
+                    all_sites.push((file.clone(), function.clone()));
+                }
             }
         }
     }
-    let mut sites = Vec::new();
-    for (path, raw, code) in &sources {
-        if test_files.contains(path)
-            || test_dirs
-                .iter()
-                .any(|dir| path.starts_with(dir) || path.with_extension("") == *dir)
-        {
-            continue;
-        }
-        let test = test_only_lines(code, raw).0;
-        let lines: Vec<&str> = code.lines().collect();
-        for (at, line) in lines.iter().enumerate() {
-            if test[at] {
-                continue;
-            }
-            let opens = opens_dialog(line);
-            if opens == 0 {
-                continue;
-            }
-            let function = lines[..=at]
-                .iter()
-                .rev()
-                .find_map(|line| {
-                    let (_, rest) = line.split_once("fn ")?;
-                    let name: String = rest
-                        .chars()
-                        .take_while(|c| c.is_alphanumeric() || *c == '_')
-                        .collect();
-                    (!name.is_empty()).then_some(name)
-                })
-                .unwrap_or_default();
-            let file = path
-                .strip_prefix(&src)
-                .unwrap()
-                .to_string_lossy()
-                .replace('\\', "/");
-            for _ in 0..opens {
-                sites.push((file.clone(), function.clone()));
-            }
-        }
-    }
-    sites
+    all_sites
 }
 
 /// Every function that opens a dialog is in [`DIALOG_SITES`], walked as a

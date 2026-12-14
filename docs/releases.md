@@ -4,7 +4,7 @@
 
 **Status: live for Apple Silicon macOS and Linux (`v0.1.5`, run `48607241832`).**
 Protected GitHub environments (`gitturtle-macos-signing`, `gitturtle-sparkle-signing`,
-`gitturtle-linux-signing`, and `gitturtle-release`) and active `v*` tag protection
+`gitturtle-linux-signing`, `gitturtle-apt-signing`, and `gitturtle-release`) and active `v*` tag protection
 are configured; the coordinator's [C4 checkpoint](development/commit-inspector-and-ci.md#c4--release-rehearsal-and-macos-distribution)
 is completed for both Apple Silicon macOS and Linux (`x86_64` & `aarch64`) ([December 2026 validation log](validation/2026-12.md)).
 Complete C0 license notices are mandatory for every public binary,
@@ -55,9 +55,14 @@ trusted-ref policy. It never creates or moves a tag.
    which is every run from before Quality built that target, is refused.
    Skipped product validation is insufficient. A changed Quality attempt
    requires a newly reviewed context.
-2. **Read-only build jobs** compile the selected explicit targets from clean
-   source. They use the pinned compiler and existing dependency cache, with cache
-   finish after package consumers. macOS package compilation uses the standard
+2. **Read-only build jobs (`build-linux`, `build-macos`)** are decoupled so
+   Linux update/APT signing never waits on macOS, and compile the selected
+   explicit targets from clean source. They use the pinned compiler and restore
+   the exact same `CI_RUST_CACHE_KEY` seeded by `quality.yml`
+   `rust-release-{linux,macos}` (while intentionally keeping `vendor-reuse:
+   false` so vendored crates under `vendor/` always compile fresh from the
+   tagged checkout, and calling `setup-rust` `phase: finish` after package
+   consumers). macOS package compilation uses the standard
    ARM64 macOS 26 runner and selects the newest installed stable Xcode 26 or
    later (`scripts/release/workflow.py select-xcode`) before cache identity.
    Quality uses the same selector and its release validator requires
@@ -253,12 +258,16 @@ or authorizes publication.
    - sync `README.md`, `docs/linux.md`, `docs/user-guide.md`,
      `website/public/index.html`, and `website/guides/reference/**` via
      [`scripts/release/sync-release-docs.py`](../scripts/release/sync-release-docs.py)
-     (and regenerate `website/public/` via `website/build_guides.py`),
+     (and regenerate `website/public/` including `website/public/llms.txt` and
+     `website/public/llms-full.txt` via `website/build_guides.py`),
    - verify everything with `check-docs-sync.py`, `check-agent-guidance.py`,
      `website/check.py`, and `website/build_guides.py --check`,
    - push `release/post-v<VERSION>` and open a ready-to-merge PR targeting `main`
-     (owner reviews and squash-merges; Cloudflare Pages deploys `gitturtle.com`
-     on merge, and `check-docs-sync.py` blocks any future drift in CI).
+     (its exact 14-path allowlist classifies via `scripts/ci/changes.py` as
+     `product: false, tooling: true, website: true` for ~1 m CI with zero Rust
+     rebuilds; owner reviews and squash-merges, Cloudflare Pages deploys
+     `gitturtle.com` on merge, and `check-docs-sync.py` blocks any future drift
+     in CI).
    You can also run `scripts/release/sync-release-docs.py --manifest /path/to/release-manifest.json`
    or `scripts/release/prepare-post-release.py` locally whenever needed.
 

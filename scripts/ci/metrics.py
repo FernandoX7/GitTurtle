@@ -647,6 +647,90 @@ def measure(args):
     return returncode if returncode >= 0 else 128 - returncode
 
 
+PRIMARY_COMMANDS = ("test-build", "release", "clippy", "tests", "format", "artifact-download-checks", "package")
+RSS_COMMANDS = frozenset({*PRIMARY_COMMANDS, "doctests"})
+RUNNER_OS_PREFIXES = {"macOS": "macos-", "Linux": "linux-"}
+OUTPUT_KEY = re.compile(r"[a-z][a-z0-9-]{0,63}\Z")
+OUTPUT_VALUE = re.compile(r"(?:true|false|\d{1,7}\.\d)\Z")
+
+
+def _finite_nonnegative(value):
+    if type(value) in (int, float) and math.isfinite(value) and value >= 0:
+        return float(value)
+    return None
+
+
+def summary_outputs(directory, *, prefix_os=False):
+    """Extract strictly-validated scalar highlights for lightweight GitHub job outputs."""
+    prefix = ""
+    if prefix_os:
+        prefix = RUNNER_OS_PREFIXES.get(os.environ.get("RUNNER_OS", ""), "")
+        if not prefix:
+            return {}
+    files = sorted(Path(directory).glob("*.json"))
+    if len(files) > 100:
+        raise MetricsError("too many command measurements")
+    records = []
+    for path in files:
+        with path.open("rb") as stream:
+            item = object_value(read_json(stream, MAX_RESPONSE), "command measurement")
+        if item.get("schema_version") != 1 or not isinstance(item.get("name"), str) or not NAME.fullmatch(item["name"]):
+            raise MetricsError("invalid command measurement")
+        records.append(item)
+    if not records:
+        return {}
+    by_name = {item["name"]: item for item in records}
+    cache_hit = None
+    cache_restore = None
+    ordered_cache = ([by_name["rust-cache-restore"]] if "rust-cache-restore" in by_name else []) + records
+    for item in ordered_cache:
+        cache = cache_measurement(item.get("cache"))
+        if cache_hit is None and type(cache["hit"]) is bool:
+            cache_hit = "true" if cache["hit"] else "false"
+        if cache_restore is None and cache["restore_seconds"] is not None:
+            cache_restore = cache["restore_seconds"]
+    primary = None
+    for candidate in PRIMARY_COMMANDS:
+        if candidate in by_name:
+            primary = by_name[candidate]
+            break
+    wall = _finite_nonnegative(primary.get("elapsed_seconds")) if primary is not None else None
+    compile_seconds = _finite_nonnegative(primary.get("cargo_compilation_seconds")) if primary is not None else None
+    rss_values = [
+        item["peak_rss_bytes"]
+        for item in records
+        if item["name"] in RSS_COMMANDS and type(item.get("peak_rss_bytes")) is int and item["peak_rss_bytes"] >= 0
+    ]
+    peak_rss_mib = (max(rss_values) / (1024 * 1024)) if rss_values else None
+    raw_outputs = {}
+    if cache_hit is not None:
+        raw_outputs["cache-hit"] = cache_hit
+    if cache_restore is not None:
+        raw_outputs["cache-restore-seconds"] = f"{cache_restore:.1f}"
+    if wall is not None:
+        raw_outputs["wall-seconds"] = f"{wall:.1f}"
+    if compile_seconds is not None:
+        raw_outputs["compile-seconds"] = f"{compile_seconds:.1f}"
+    if peak_rss_mib is not None:
+        raw_outputs["peak-rss-mib"] = f"{peak_rss_mib:.1f}"
+    validated = {}
+    for key, value in raw_outputs.items():
+        full_key = f"{prefix}{key}"
+        if OUTPUT_KEY.fullmatch(full_key) and OUTPUT_VALUE.fullmatch(value):
+            validated[full_key] = value
+    return validated
+
+
+def write_github_outputs(path, outputs):
+    if not outputs:
+        return
+    with Path(path).open("a", encoding="utf-8") as stream:
+        for key, value in outputs.items():
+            if not (OUTPUT_KEY.fullmatch(key) and OUTPUT_VALUE.fullmatch(value)):
+                raise MetricsError("invalid summary output entry")
+            stream.write(f"{key}={value}\n")
+
+
 def job_summary(directory):
     lines = ["## CI command diagnostics", ""]
     for title, value in runner_context().items():
@@ -708,6 +792,8 @@ def main(argv=None):
     measure_parser.add_argument("command", nargs=argparse.REMAINDER)
     summary = sub.add_parser("summary", help="print local command summary; redirect to GITHUB_STEP_SUMMARY in CI")
     summary.add_argument("--directory", required=True)
+    summary.add_argument("--github-output", help="append strictly-validated scalar highlights to GITHUB_OUTPUT")
+    summary.add_argument("--prefix-os", action="store_true", help="prefix emitted GITHUB_OUTPUT keys with macos- or linux-")
     args = parser.parse_args(argv)
     try:
         if args.mode == "measure":
@@ -716,6 +802,8 @@ def main(argv=None):
             # The summary and the reports hold environment values, measurement records and
             # fields of an export or an API answer.
             print(harmless_lines(job_summary(args.directory)))
+            if args.github_output:
+                write_github_outputs(args.github_output, summary_outputs(args.directory, prefix_os=args.prefix_os))
             return 0
         if args.input:
             if args.run_id:

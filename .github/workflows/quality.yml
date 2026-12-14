@@ -164,6 +164,8 @@ jobs:
     name: Rust formatting
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      wall-seconds: ${{ steps.summary.outputs.wall-seconds }}
     env:
       CARGO_TERM_COLOR: always
       GIT_CONFIG_NOSYSTEM: 1
@@ -186,8 +188,9 @@ jobs:
       - name: Format with the pinned workspace toolchain
         run: python3 scripts/ci/metrics.py measure --name format --directory "$RUNNER_TEMP/ci-metrics" -- cargo fmt --all -- --check
       - name: Summarize CI measurements
+        id: summary
         if: always()
-        run: python3 scripts/ci/metrics.py summary --directory "$RUNNER_TEMP/ci-metrics" >> "$GITHUB_STEP_SUMMARY"
+        run: python3 scripts/ci/metrics.py summary --directory "$RUNNER_TEMP/ci-metrics" --github-output "$GITHUB_OUTPUT" >> "$GITHUB_STEP_SUMMARY"
       - name: Preserve CI measurements and sanitized diagnostics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -214,12 +217,18 @@ jobs:
     name: Rust build · macos-15
     runs-on: macos-15
     timeout-minutes: 45
+    outputs:
+      cache-hit: ${{ steps.setup.outputs.cache-hit }}
+      cache-restore-seconds: ${{ steps.summary.outputs.cache-restore-seconds }}
+      wall-seconds: ${{ steps.summary.outputs.wall-seconds }}
+      compile-seconds: ${{ steps.summary.outputs.compile-seconds }}
+      peak-rss-mib: ${{ steps.summary.outputs.peak-rss-mib }}
     env:
       CARGO_TERM_COLOR: always
       RUST_BACKTRACE: 1
       GIT_CONFIG_NOSYSTEM: 1
       CARGO_PROFILE_TEST_DEBUG: '0'
-      CARGO_PROFILE_TEST_CODEGEN_UNITS: '128'
+      CARGO_PROFILE_TEST_CODEGEN_UNITS: '64'
     steps:
       - name: Isolate CI Git configuration
         run: printf 'GIT_CONFIG_GLOBAL=%s/gitturtle-ci-gitconfig\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
@@ -253,7 +262,16 @@ jobs:
         run: python3 scripts/ci/metrics.py measure --name nextest-install --directory "$RUNNER_TEMP/ci-metrics" -- python3 scripts/ci/tools.py install-nextest --directory "$RUNNER_TEMP/cargo-nextest" --path-file "$GITHUB_PATH" --archive-cache "$CI_RUST_CACHE_TOOL_ARCHIVES" --copy-archive "$RUNNER_TEMP/nextest-bundle"
       - name: Build and archive locked workspace tests with nextest
         if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
-        run: python3 scripts/ci/metrics.py measure --name test-build --directory "$RUNNER_TEMP/ci-metrics" -- cargo nextest archive --locked --workspace --lib --tests --timings --archive-format tar-zst --archive-file "$RUNNER_TEMP/nextest-bundle/nextest-archive.tar.zst"
+        run: |
+          python3 scripts/ci/nextest_targets.py --target-os macos --args-file "$RUNNER_TEMP/nextest-targets.txt"
+          NEXTEST_TARGETS=()
+          while IFS= read -r arg || [ -n "$arg" ]; do
+            if [ -n "$arg" ]; then
+              NEXTEST_TARGETS+=("$arg")
+            fi
+          done < "$RUNNER_TEMP/nextest-targets.txt"
+          [ "${#NEXTEST_TARGETS[@]}" -gt 0 ] || { echo "::error::nextest_targets.py produced no target flags"; exit 1; }
+          python3 scripts/ci/metrics.py measure --name test-build --directory "$RUNNER_TEMP/ci-metrics" -- cargo nextest archive --locked "${NEXTEST_TARGETS[@]}" --timings --archive-format tar-zst --archive-file "$RUNNER_TEMP/nextest-bundle/nextest-archive.tar.zst"
       - name: Locked workspace doctests
         if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
         run: python3 scripts/ci/metrics.py measure --name doctests --directory "$RUNNER_TEMP/ci-metrics" -- cargo test --locked --workspace --doc --timings
@@ -275,8 +293,9 @@ jobs:
           phase: finish
           profile: debug
       - name: Summarize CI measurements
+        id: summary
         if: always()
-        run: python3 scripts/ci/metrics.py summary --directory "$RUNNER_TEMP/ci-metrics" >> "$GITHUB_STEP_SUMMARY"
+        run: python3 scripts/ci/metrics.py summary --directory "$RUNNER_TEMP/ci-metrics" --github-output "$GITHUB_OUTPUT" >> "$GITHUB_STEP_SUMMARY"
       - name: Preserve CI measurements and sanitized diagnostics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -347,12 +366,18 @@ jobs:
     name: Rust build · ubuntu-24.04
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    outputs:
+      cache-hit: ${{ steps.setup.outputs.cache-hit }}
+      cache-restore-seconds: ${{ steps.summary.outputs.cache-restore-seconds }}
+      wall-seconds: ${{ steps.summary.outputs.wall-seconds }}
+      compile-seconds: ${{ steps.summary.outputs.compile-seconds }}
+      peak-rss-mib: ${{ steps.summary.outputs.peak-rss-mib }}
     env:
       CARGO_TERM_COLOR: always
       RUST_BACKTRACE: 1
       GIT_CONFIG_NOSYSTEM: 1
       CARGO_PROFILE_TEST_DEBUG: '0'
-      CARGO_PROFILE_TEST_CODEGEN_UNITS: '128'
+      CARGO_PROFILE_TEST_CODEGEN_UNITS: '64'
     steps:
       - name: Isolate CI Git configuration
         run: printf 'GIT_CONFIG_GLOBAL=%s/gitturtle-ci-gitconfig\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
@@ -380,7 +405,7 @@ jobs:
         run: python3 scripts/ci/metrics.py measure --name nextest-install --directory "$RUNNER_TEMP/ci-metrics" -- python3 scripts/ci/tools.py install-nextest --directory "$RUNNER_TEMP/cargo-nextest" --path-file "$GITHUB_PATH" --archive-cache "$CI_RUST_CACHE_TOOL_ARCHIVES" --copy-archive "$RUNNER_TEMP/nextest-bundle"
       - name: Build and archive locked workspace tests with nextest
         if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
-        run: python3 scripts/ci/metrics.py measure --name test-build --directory "$RUNNER_TEMP/ci-metrics" -- cargo nextest archive --locked --workspace --lib --tests --timings --archive-format tar-zst --archive-file "$RUNNER_TEMP/nextest-bundle/nextest-archive.tar.zst"
+        run: python3 scripts/ci/metrics.py measure --name test-build --directory "$RUNNER_TEMP/ci-metrics" -- cargo nextest archive --locked --workspace --lib --bins --tests --timings --archive-format tar-zst --archive-file "$RUNNER_TEMP/nextest-bundle/nextest-archive.tar.zst"
       - name: Print the libdav1d link and initializers
         # Requirement 15 of the AVIF and JPEG 2000 security review on Linux:
         # reads ELF dynamic tags, dav1d_* dynsym entries, and libdav1d's
@@ -411,8 +436,9 @@ jobs:
           phase: finish
           profile: debug
       - name: Summarize CI measurements
+        id: summary
         if: always()
-        run: python3 scripts/ci/metrics.py summary --directory "$RUNNER_TEMP/ci-metrics" >> "$GITHUB_STEP_SUMMARY"
+        run: python3 scripts/ci/metrics.py summary --directory "$RUNNER_TEMP/ci-metrics" --github-output "$GITHUB_OUTPUT" >> "$GITHUB_STEP_SUMMARY"
       - name: Preserve CI measurements and sanitized diagnostics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -517,12 +543,21 @@ jobs:
       max-parallel: 2
       matrix:
         os: [macos-15, ubuntu-24.04]
+    outputs:
+      macos-cache-hit: ${{ steps.summary.outputs.macos-cache-hit }}
+      macos-cache-restore-seconds: ${{ steps.summary.outputs.macos-cache-restore-seconds }}
+      macos-wall-seconds: ${{ steps.summary.outputs.macos-wall-seconds }}
+      macos-peak-rss-mib: ${{ steps.summary.outputs.macos-peak-rss-mib }}
+      linux-cache-hit: ${{ steps.summary.outputs.linux-cache-hit }}
+      linux-cache-restore-seconds: ${{ steps.summary.outputs.linux-cache-restore-seconds }}
+      linux-wall-seconds: ${{ steps.summary.outputs.linux-wall-seconds }}
+      linux-peak-rss-mib: ${{ steps.summary.outputs.linux-peak-rss-mib }}
     env:
       CARGO_TERM_COLOR: always
       RUST_BACKTRACE: 1
       GIT_CONFIG_NOSYSTEM: 1
       CARGO_PROFILE_TEST_DEBUG: '0'
-      CARGO_PROFILE_TEST_CODEGEN_UNITS: '128'
+      CARGO_PROFILE_TEST_CODEGEN_UNITS: '64'
     steps:
       - name: Isolate CI Git configuration
         run: printf 'GIT_CONFIG_GLOBAL=%s/gitturtle-ci-gitconfig\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
@@ -548,8 +583,9 @@ jobs:
       - name: Locked all-target Clippy
         run: python3 scripts/ci/metrics.py measure --name clippy --directory "$RUNNER_TEMP/ci-metrics" -- cargo clippy --locked --workspace --all-targets --timings -- -D warnings
       - name: Summarize CI measurements
+        id: summary
         if: always()
-        run: python3 scripts/ci/metrics.py summary --directory "$RUNNER_TEMP/ci-metrics" >> "$GITHUB_STEP_SUMMARY"
+        run: python3 scripts/ci/metrics.py summary --directory "$RUNNER_TEMP/ci-metrics" --github-output "$GITHUB_OUTPUT" --prefix-os >> "$GITHUB_STEP_SUMMARY"
       - name: Preserve CI measurements and sanitized diagnostics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -696,6 +732,12 @@ jobs:
     name: Rust release · macos-26
     runs-on: macos-26
     timeout-minutes: 45
+    outputs:
+      cache-hit: ${{ steps.setup.outputs.cache-hit }}
+      cache-restore-seconds: ${{ steps.summary.outputs.cache-restore-seconds }}
+      wall-seconds: ${{ steps.summary.outputs.wall-seconds }}
+      compile-seconds: ${{ steps.summary.outputs.compile-seconds }}
+      peak-rss-mib: ${{ steps.summary.outputs.peak-rss-mib }}
     env:
       CARGO_TERM_COLOR: always
       RUST_BACKTRACE: 1
@@ -763,8 +805,9 @@ jobs:
           profile: release
           target: aarch64-apple-darwin
       - name: Summarize CI measurements
+        id: summary
         if: always()
-        run: python3 scripts/ci/metrics.py summary --directory "$RUNNER_TEMP/ci-metrics" >> "$GITHUB_STEP_SUMMARY"
+        run: python3 scripts/ci/metrics.py summary --directory "$RUNNER_TEMP/ci-metrics" --github-output "$GITHUB_OUTPUT" >> "$GITHUB_STEP_SUMMARY"
       - name: Preserve CI measurements and sanitized diagnostics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -787,6 +830,12 @@ jobs:
     name: Rust build · archlinux
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    outputs:
+      cache-hit: ${{ steps.setup.outputs.cache-hit }}
+      cache-restore-seconds: ${{ steps.summary.outputs.cache-restore-seconds }}
+      wall-seconds: ${{ steps.summary.outputs.wall-seconds }}
+      compile-seconds: ${{ steps.summary.outputs.compile-seconds }}
+      peak-rss-mib: ${{ steps.summary.outputs.peak-rss-mib }}
     container:
       image: archlinux:base-devel@sha256:4ae23828f35c51930f5c86bb48832100e371907cd9762bd1a1ff5dcee6dae062
     env:
@@ -794,7 +843,7 @@ jobs:
       RUST_BACKTRACE: 1
       GIT_CONFIG_NOSYSTEM: 1
       CARGO_PROFILE_TEST_DEBUG: '0'
-      CARGO_PROFILE_TEST_CODEGEN_UNITS: '128'
+      CARGO_PROFILE_TEST_CODEGEN_UNITS: '64'
       # rust-cache also exports this after its restore; set here, it holds for
       # the toolchain step and when that restore step fails.
       CARGO_INCREMENTAL: 0
@@ -916,7 +965,6 @@ jobs:
       - name: Install pinned workspace Rust toolchain
         run: |
           python3 scripts/ci/metrics.py measure --name rust-toolchain --directory "$RUNNER_TEMP/ci-metrics" -- rustup toolchain install
-          rustup show active-toolchain
           rustc --version
           cargo --version
       - name: Prepare Rust and restore bounded dependencies
@@ -932,7 +980,7 @@ jobs:
         run: python3 scripts/ci/metrics.py measure --name nextest-install --directory "$RUNNER_TEMP/ci-metrics" -- python3 scripts/ci/tools.py install-nextest --directory "$RUNNER_TEMP/cargo-nextest" --path-file "$GITHUB_PATH" --archive-cache "$CI_RUST_CACHE_TOOL_ARCHIVES" --copy-archive "$RUNNER_TEMP/nextest-bundle"
       - name: Build and archive locked workspace tests with nextest
         if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
-        run: python3 scripts/ci/metrics.py measure --name test-build --directory "$RUNNER_TEMP/ci-metrics" -- cargo nextest archive --locked --workspace --lib --tests --timings --archive-format tar-zst --archive-file "$RUNNER_TEMP/nextest-bundle/nextest-archive.tar.zst"
+        run: python3 scripts/ci/metrics.py measure --name test-build --directory "$RUNNER_TEMP/ci-metrics" -- cargo nextest archive --locked --workspace --lib --bins --tests --timings --archive-format tar-zst --archive-file "$RUNNER_TEMP/nextest-bundle/nextest-archive.tar.zst"
       - name: Print the libdav1d link and initializers
         if: needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'
         run: python3 scripts/ci/libdav1d_elf.py
@@ -962,8 +1010,9 @@ jobs:
           container: archlinux
           run-as: builder
       - name: Summarize CI measurements
+        id: summary
         if: always()
-        run: python3 scripts/ci/metrics.py summary --directory "$RUNNER_TEMP/ci-metrics" >> "$GITHUB_STEP_SUMMARY"
+        run: python3 scripts/ci/metrics.py summary --directory "$RUNNER_TEMP/ci-metrics" --github-output "$GITHUB_OUTPUT" >> "$GITHUB_STEP_SUMMARY"
       - name: Preserve CI measurements and sanitized diagnostics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1343,5 +1392,6 @@ jobs:
           persist-credentials: false
       - name: Require every classified check to succeed
         env:
+          QUALITY_GATE_SUMMARY: 'true'
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: python3 scripts/ci/changes.py gate

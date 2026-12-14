@@ -9,6 +9,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -22,6 +23,12 @@ assert _SPEC is not None and _SPEC.loader is not None
 post_release = importlib.util.module_from_spec(_SPEC)
 sys.modules[_SPEC.name] = post_release
 _SPEC.loader.exec_module(post_release)
+
+_CHANGES_SPEC = importlib.util.spec_from_file_location("ci_changes_post_pr", REPO_ROOT / "scripts/ci/changes.py")
+assert _CHANGES_SPEC is not None and _CHANGES_SPEC.loader is not None
+ci_changes = importlib.util.module_from_spec(_CHANGES_SPEC)
+sys.modules[_CHANGES_SPEC.name] = ci_changes
+_CHANGES_SPEC.loader.exec_module(ci_changes)
 
 V16_VERSION = "0.1.6"
 V16_COMMIT = "abcdef0123456789abcdef0123456789abcdef01"
@@ -412,6 +419,76 @@ class PostReleasePreparationTests(unittest.TestCase):
                 expected_context_json=ctx_json,
                 run_checks=False,
             )
+
+    def test_release_workflow_post_release_pr_allowlist_stages_every_generated_file_cleanly(self):
+        """Every file modified/added/deleted by prepare-post-release.py (incl. llms*.txt) passes release.yml's guard."""
+        repo = self._copy_repo_slice()
+        # Copy the rest of website/public so build_guides.py has the real tracked baseline.
+        shutil.copytree(REPO_ROOT / "website/public", repo / "website/public", dirs_exist_ok=True)
+        git_env = {
+            **os.environ,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_AUTHOR_NAME": "Test",
+            "GIT_AUTHOR_EMAIL": "test@example.com",
+            "GIT_COMMITTER_NAME": "Test",
+            "GIT_COMMITTER_EMAIL": "test@example.com",
+        }
+        subprocess.run(["git", "init", "-q", str(repo)], env=git_env, check=True)
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], env=git_env, check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "baseline"], env=git_env, check=True)
+
+        assembly, apt_dir, manifest_sha, ctx_json = self._make_artifacts(retain_v15=True)
+        post_release.prepare_post_release(
+            repo_root=repo,
+            assembly_dir=assembly,
+            apt_dir=apt_dir,
+            expected_manifest_sha256=manifest_sha,
+            expected_context_json=ctx_json,
+            run_checks=False,
+        )
+
+        # Parse the exact `git add -A --` allowlist from .github/workflows/release.yml.
+        release_text = (REPO_ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        post_pr = release_text.split("\n  post-release-pr:\n", 1)[1]
+        match = re.search(r"git add -A -- \\\n((?:[ ]+[^\n]+\\\n)+[ ]+[^\n]+\n)", post_pr)
+        self.assertIsNotNone(match, "post-release-pr git add allowlist not found in release.yml")
+        allowlist = [line.strip().rstrip("\\").strip() for line in match.group(1).splitlines() if line.strip()]
+
+        subprocess.run(["git", "-C", str(repo), "add", "-A", "--", *allowlist], env=git_env, check=True)
+        porcelain = subprocess.run(
+            ["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+            env=git_env,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        # Exact equivalent of release.yml's `grep -v '^[MADRC] '` fail-closed allowlist guard.
+        outside = [line for line in porcelain.splitlines() if not re.match(r"^[MADRC] ", line)]
+        self.assertEqual(
+            outside,
+            [],
+            f"prepare-post-release.py modified files outside release.yml post-release-pr allowlist: {outside}",
+        )
+
+        staged = subprocess.run(
+            ["git", "-C", str(repo), "diff", "--cached", "--name-only", "-z", "--no-renames"],
+            env=git_env,
+            capture_output=True,
+            check=True,
+        ).stdout
+        staged_paths = ci_changes.parse_paths(staged)
+        self.assertIn(b"website/public/llms.txt", staged_paths)
+        self.assertIn(b"website/public/llms-full.txt", staged_paths)
+        self.assertIn(f"Version v{V16_VERSION}".encode(), (repo / "website/public/llms.txt").read_bytes())
+        self.assertIn(f"current release v{V16_VERSION}".encode(), (repo / "website/public/llms-full.txt").read_bytes())
+
+        plan = ci_changes.classify_paths(staged_paths)
+        ci_changes.validate_plan(plan)
+        self.assertFalse(plan["product"])
+        self.assertTrue(plan["tooling"])
+        self.assertTrue(plan["website"])
+        self.assertFalse(plan["has_images"])
 
 
 if __name__ == "__main__":
