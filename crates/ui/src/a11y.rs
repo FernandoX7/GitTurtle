@@ -643,8 +643,24 @@ pub fn desktop_arrived(cx: &App) -> Option<std::time::Instant> {
     cx.try_global::<DesktopDisplay>().map(|desktop| desktop.1)
 }
 
+/// Whether the application runs on GPUI's deterministic test scheduler,
+/// matching `gpui_base`'s isolation of OS display/locale probes in tests.
+pub fn is_test_scheduler(cx: &App) -> bool {
+    cx.background_executor()
+        .scheduler_executor()
+        .scheduler()
+        .as_test()
+        .is_some()
+}
+
+/// The desktop's latest answer, or `None` under GPUI's test scheduler so
+/// host macOS Accessibility Display settings never clobber test-set
+/// preferences on window activation.
 #[cfg(target_os = "macos")]
-pub fn display_preferences(_cx: &App) -> Option<DisplayPreferences> {
+pub fn display_preferences(cx: &App) -> Option<DisplayPreferences> {
+    if is_test_scheduler(cx) {
+        return None;
+    }
     let workspace = objc2_app_kit::NSWorkspace::sharedWorkspace();
     Some(DisplayPreferences {
         reduce_motion: workspace.accessibilityDisplayShouldReduceMotion(),
@@ -1329,4 +1345,91 @@ fn aside(
         .map(corner)
         .find(clear)
         .unwrap_or_else(|| corner(corners[0]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    /// Under GPUI's test scheduler, `display_preferences` returns `None` rather
+    /// than querying host macOS `NSWorkspace` settings, so `sync_preferences`
+    /// with default `DisplayChoice::Follow` leaves test-set `reduce_motion` and
+    /// `more_contrast` intact for both `true` and `false`, while explicit
+    /// `On`/`Off` choices and `resolve()` against desktop values stay intact.
+    #[gpui::test]
+    fn test_scheduler_sync_preserves_test_reduce_motion_and_contrast(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            assert!(is_test_scheduler(cx));
+            assert_eq!(display_preferences(cx), None);
+
+            for before in [true, false] {
+                cx.set_reduce_motion(before);
+                appearance::set_more_contrast(before, cx);
+                cx.set_global(DisplayChoices {
+                    reduce_motion: DisplayChoice::Follow,
+                    increase_contrast: DisplayChoice::Follow,
+                });
+                let changed = sync_preferences(cx);
+                assert!(!changed, "Follow with no desktop answer reports no change");
+                assert_eq!(
+                    cx.reduce_motion(),
+                    before,
+                    "Follow must preserve test-set reduce_motion={before}"
+                );
+                assert_eq!(
+                    appearance::more_contrast(cx),
+                    before,
+                    "Follow must preserve test-set more_contrast={before}"
+                );
+            }
+
+            // Explicit On / Off choices still apply even without a desktop answer.
+            cx.set_reduce_motion(false);
+            appearance::set_more_contrast(false, cx);
+            cx.set_global(DisplayChoices {
+                reduce_motion: DisplayChoice::On,
+                increase_contrast: DisplayChoice::On,
+            });
+            assert!(sync_preferences(cx));
+            assert!(cx.reduce_motion());
+            assert!(appearance::more_contrast(cx));
+
+            cx.set_global(DisplayChoices {
+                reduce_motion: DisplayChoice::Off,
+                increase_contrast: DisplayChoice::Off,
+            });
+            assert!(sync_preferences(cx));
+            assert!(!cx.reduce_motion());
+            assert!(!appearance::more_contrast(cx));
+
+            // Production resolution against live desktop answers is unchanged.
+            let follow = DisplayChoices {
+                reduce_motion: DisplayChoice::Follow,
+                increase_contrast: DisplayChoice::Follow,
+            };
+            assert_eq!(
+                resolve(
+                    follow,
+                    Some(DisplayPreferences {
+                        reduce_motion: true,
+                        increase_contrast: false,
+                        reduce_transparency: true,
+                    }),
+                ),
+                (Some(true), Some(false))
+            );
+            assert_eq!(
+                resolve(
+                    follow,
+                    Some(DisplayPreferences {
+                        reduce_motion: false,
+                        increase_contrast: true,
+                        reduce_transparency: false,
+                    }),
+                ),
+                (Some(false), Some(true))
+            );
+        });
+    }
 }
