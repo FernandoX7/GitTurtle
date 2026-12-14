@@ -4002,11 +4002,50 @@ class CacheKeyStabilityTests(unittest.TestCase):
 
     def test_quality_and_release_workflows_produce_identical_release_cache_keys(self):
         """quality.yml rust-release-{linux,macos} and release.yml build-{linux,macos} share exact CI_RUST_CACHE_KEY."""
-        quality_jobs = setup_jobs((ROOT / ".github/workflows/quality.yml").read_text(encoding="utf-8"))
-        release_jobs = setup_jobs((ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
+        quality_text = (ROOT / ".github/workflows/quality.yml").read_text(encoding="utf-8")
+        release_text = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        quality_jobs = setup_jobs(quality_text)
+        release_jobs = setup_jobs(release_text)
 
         q_linux, r_linux = quality_jobs["rust-release-linux"], release_jobs["build-linux"]
         q_macos, r_macos = quality_jobs["rust-release-macos"], release_jobs["build-macos"]
+
+        def parse_env_block(text: str, indent: int) -> dict[str, str]:
+            prefix = " " * indent
+            child = " " * (indent + 2)
+            match = re.search(rf"^{prefix}env:\n((?:{child}[^\n]+\n| *\n)*)", text, re.M)
+            if not match:
+                return {}
+            parsed: dict[str, str] = {}
+            for line in match.group(1).splitlines():
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#"):
+                    continue
+                key, value = stripped.split(":", 1)
+                val = value.strip().strip("'\"")
+                # Substitute GitHub expression placeholders with realistic non-empty runtime values.
+                if "${{" in val:
+                    val = "placeholder"
+                parsed[key.strip()] = val
+            return parsed
+
+        def parse_setup_rust_calls(job_text: str) -> list[dict[str, str]]:
+            calls: list[dict[str, str]] = []
+            steps_body = job_text.split("\n    steps:\n", 1)[1]
+            for step in re.split(r"\n      - (?=name:|uses:|id:)", "\n" + steps_body)[1:]:
+                if not re.search(r"^\s+uses:\s*\./\.github/actions/setup-rust\s*$", step, re.M):
+                    continue
+                with_m = re.search(r"^        with:\n((?:          [^\n]+\n)*)", step + "\n", re.M)
+                inputs: dict[str, str] = {}
+                if with_m:
+                    for line in with_m.group(1).splitlines():
+                        stripped = line.strip()
+                        if not stripped or stripped.startswith("#"):
+                            continue
+                        k, v = stripped.split(":", 1)
+                        inputs[k.strip()] = v.strip().strip("'\"")
+                calls.append(inputs)
+            return calls
 
         def matrix_pairs(job_text: str) -> set[tuple[str, str]]:
             items = re.findall(r"-\s+(?:os|target):\s+(\S+)\n\s+(?:os|target):\s+(\S+)", job_text)
@@ -4022,14 +4061,35 @@ class CacheKeyStabilityTests(unittest.TestCase):
         self.assertEqual(matrix_pairs(q_linux), expected_linux_pairs)
         self.assertEqual(matrix_pairs(r_linux), expected_linux_pairs)
 
-        for label, block in (("quality-linux", q_linux), ("release-linux", r_linux)):
-            self.assertIn("profile: release", block, label)
-            self.assertIn("phase: finish", block, label)
-            self.assertIn("target: ${{ matrix.target }}", block, label)
-            self.assertNotIn("install-tool-packages: false", block, label)
-            self.assertNotIn("container:", block, label)
-        self.assertIn("vendor-reuse: true", q_linux)
-        self.assertNotIn("vendor-reuse", r_linux)
+        q_wf_env = parse_env_block(quality_text.split("\njobs:\n", 1)[0], 0)
+        r_wf_env = parse_env_block(release_text.split("\njobs:\n", 1)[0], 0)
+        q_linux_env = {**q_wf_env, **parse_env_block(q_linux.split("\n    steps:\n", 1)[0], 4)}
+        r_linux_env = {**r_wf_env, **parse_env_block(r_linux.split("\n    steps:\n", 1)[0], 4)}
+        q_macos_env = {**q_wf_env, **parse_env_block(q_macos.split("\n    steps:\n", 1)[0], 4)}
+        r_macos_env = {**r_wf_env, **parse_env_block(r_macos.split("\n    steps:\n", 1)[0], 4)}
+
+        # Verify parsed workflow+job env blocks produce identical keyed_flags on both Linux and macOS.
+        self.assertEqual(cache.keyed_flags(q_linux_env), cache.keyed_flags(r_linux_env))
+        self.assertEqual(cache.keyed_flags(q_macos_env), cache.keyed_flags(r_macos_env))
+
+        # Verify exact setup-rust setup & finish inputs match (only vendor-reuse intentionally differs).
+        q_lin_calls = parse_setup_rust_calls(q_linux)
+        r_lin_calls = parse_setup_rust_calls(r_linux)
+        self.assertEqual(len(q_lin_calls), 2)
+        self.assertEqual(len(r_lin_calls), 2)
+        self.assertEqual(q_lin_calls[0], {"profile": "release", "vendor-reuse": "true"})
+        self.assertEqual(r_lin_calls[0], {"profile": "release"})
+        self.assertEqual(q_lin_calls[1], {"phase": "finish", "profile": "release", "target": "${{ matrix.target }}"})
+        self.assertEqual(r_lin_calls[1], q_lin_calls[1])
+
+        q_mac_calls = parse_setup_rust_calls(q_macos)
+        r_mac_calls = parse_setup_rust_calls(r_macos)
+        self.assertEqual(len(q_mac_calls), 2)
+        self.assertEqual(len(r_mac_calls), 2)
+        self.assertEqual(q_mac_calls[0], {"profile": "release", "vendor-reuse": "true"})
+        self.assertEqual(r_mac_calls[0], {"profile": "release"})
+        self.assertEqual(q_mac_calls[1], {"phase": "finish", "profile": "release", "target": "aarch64-apple-darwin"})
+        self.assertEqual(r_mac_calls[1], q_mac_calls[1])
 
         for label, block in (("quality-macos", q_macos), ("release-macos", r_macos)):
             self.assertIn("runs-on: macos-26", block, label)
@@ -4037,25 +4097,30 @@ class CacheKeyStabilityTests(unittest.TestCase):
             xcode_pos = block.index("python3 scripts/release/workflow.py select-xcode")
             setup_pos = block.index("uses: ./.github/actions/setup-rust")
             self.assertLess(xcode_pos, setup_pos, f"{label}: select-xcode must precede setup-rust")
-            self.assertIn("profile: release", block, label)
-            self.assertIn("phase: finish", block, label)
-            self.assertIn("target: aarch64-apple-darwin", block, label)
-        self.assertIn("vendor-reuse: true", q_macos)
-        self.assertNotIn("vendor-reuse", r_macos)
 
-        # Upstream Swatinem/rust-cache disables its own env hash so RUST_BACKTRACE never splits keys.
+        # Upstream Swatinem/rust-cache disables its own env hash so RUST_BACKTRACE never splits keys,
+        # and neither workflow diverges on any explicit Swatinem/rust-cache `env-vars`.
         action_text = (ROOT / ".github/actions/setup-rust/action.yml").read_text(encoding="utf-8")
         self.assertEqual(action_text.count("add-rust-environment-hash-key: false"), 2)
+        rust_cache_env_matches = re.findall(r"^\s+env-vars:\s*(.+)$", action_text, re.M)
+        self.assertEqual(len(rust_cache_env_matches), 2)
+        self.assertEqual(rust_cache_env_matches[0], rust_cache_env_matches[1])
+        rust_cache_vars = set(rust_cache_env_matches[0].split())
+        self.assertEqual({k: q_linux_env.get(k) for k in rust_cache_vars}, {k: r_linux_env.get(k) for k in rust_cache_vars})
+        self.assertEqual({k: q_macos_env.get(k) for k in rust_cache_vars}, {k: r_macos_env.get(k) for k in rust_cache_vars})
 
-        # Actually invoke cache.prepare() for Linux & macOS release lanes with quality vs release envs.
+        # Actually invoke cache.prepare() using the parsed workflow env dicts (plus sparse vs full checkout files).
         self.write("Cargo.toml", b'[workspace]\nmembers = ["crates/app"]\n[workspace.package]\nversion = "0.1.5"\n')
         self.write("crates/app/Cargo.toml", b'[package]\nname = "gitturtle"\nversion.workspace = true\n')
         self.write("Cargo.lock", b'version = 4\n\n[[package]]\nname = "gitturtle"\nversion = "0.1.5"\n')
         self.write("rust-toolchain.toml", b'[toolchain]\nchannel = "1.100.1"\n')
         self.write("vendor/gpui/src/lib.rs", b"pub fn frame() {}\n")
+        # Tracked files under sparse-excluded dirs (docs/, website/) must not change CI_RUST_CACHE_KEY.
+        self.write("docs/evidence/Cargo.toml", b'[package]\nname = "ignored"\n')
+        self.write("website/Cargo.toml", b'[package]\nname = "ignored-web"\n')
 
-        def run_prepare(runner_os: str, extra_env: dict[str, str], target: str) -> dict[str, str]:
-            runner_temp = self.root / f"runner-{runner_os}-{extra_env.get('CACHE_VENDOR_REUSE', 'default')}"
+        def run_prepare(runner_os: str, parsed_env: dict[str, str], vendor_reuse: str, target: str, extra: dict[str, str]) -> dict[str, str]:
+            runner_temp = self.root / f"runner-{runner_os}-{target}-{vendor_reuse}"
             runner_temp.mkdir(exist_ok=True)
             gh_env = runner_temp / "github_env"
             gh_env.write_text("", encoding="utf-8")
@@ -4066,9 +4131,9 @@ class CacheKeyStabilityTests(unittest.TestCase):
                 "GITHUB_ENV": str(gh_env),
                 "RUNNER_OS": runner_os,
                 "CACHE_PROFILE": "release",
-                "CARGO_TERM_COLOR": "always",
-                "GIT_CONFIG_NOSYSTEM": "1",
-                **extra_env,
+                "CACHE_VENDOR_REUSE": vendor_reuse,
+                **parsed_env,
+                **extra,
             }
             with (
                 patch.dict(os.environ, env, clear=True),
@@ -4079,22 +4144,22 @@ class CacheKeyStabilityTests(unittest.TestCase):
                 cache.prepare()
             return dict(line.split("=", 1) for line in gh_env.read_text(encoding="utf-8").splitlines() if "=" in line)
 
-        for runner_os, target, mac_extra in (
-            ("Linux", "x86_64-unknown-linux-gnu", {}),
-            ("Linux", "aarch64-unknown-linux-gnu", {}),
-            ("macOS", "aarch64-apple-darwin", {"DEVELOPER_DIR": "/Applications/Xcode_26.3.app/Contents/Developer"}),
+        for runner_os, target, q_env, r_env, mac_extra in (
+            ("Linux", "x86_64-unknown-linux-gnu", q_linux_env, r_linux_env, {}),
+            ("Linux", "aarch64-unknown-linux-gnu", q_linux_env, r_linux_env, {}),
+            ("macOS", "aarch64-apple-darwin", q_macos_env, r_macos_env, {"DEVELOPER_DIR": "/Applications/Xcode_26.3.app/Contents/Developer"}),
         ):
             with self.subTest(runner_os=runner_os, target=target):
-                quality_out = run_prepare(
-                    runner_os,
-                    {"CACHE_VENDOR_REUSE": "true", "RUST_BACKTRACE": "1", **mac_extra},
-                    target,
-                )
-                release_out = run_prepare(
-                    runner_os,
-                    {"CACHE_VENDOR_REUSE": "false", "RELEASE_PUBLISH": "false", "RELEASE_CONTEXT": '{"format":1}', **mac_extra},
-                    target,
-                )
+                quality_out = run_prepare(runner_os, q_env, "true", target, mac_extra)
+                # Simulate sparse checkout having absent docs/evidence/ and website/ on disk while git ls-files tracks them.
+                (self.root / "docs/evidence/Cargo.toml").unlink(missing_ok=True)
+                (self.root / "website/Cargo.toml").unlink(missing_ok=True)
+                sparse_out = run_prepare(runner_os, q_env, "true", target, mac_extra)
+                # Restore full checkout files for release.yml build-{linux,macos}.
+                self.write("docs/evidence/Cargo.toml", b'[package]\nname = "ignored"\n')
+                self.write("website/Cargo.toml", b'[package]\nname = "ignored-web"\n')
+                release_out = run_prepare(runner_os, r_env, "false", target, mac_extra)
+                self.assertEqual(quality_out["CI_RUST_CACHE_KEY"], sparse_out["CI_RUST_CACHE_KEY"])
                 self.assertEqual(quality_out["CI_RUST_CACHE_KEY"], release_out["CI_RUST_CACHE_KEY"])
                 self.assertTrue(quality_out["CI_RUST_CACHE_KEY"].startswith("release-"))
                 self.assertTrue(quality_out["CI_RUST_CACHE_VENDOR_MTIMES"].isdigit())

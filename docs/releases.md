@@ -4,7 +4,7 @@
 
 **Status: live for Apple Silicon macOS and Linux (`v0.1.5`, run `48607241832`).**
 Protected GitHub environments (`gitturtle-macos-signing`, `gitturtle-sparkle-signing`,
-`gitturtle-linux-signing`, and `gitturtle-release`) and active `v*` tag protection
+`gitturtle-linux-signing`, `gitturtle-apt-signing`, and `gitturtle-release`) and active `v*` tag protection
 are configured; the coordinator's [C4 checkpoint](development/commit-inspector-and-ci.md#c4--release-rehearsal-and-macos-distribution)
 is completed for both Apple Silicon macOS and Linux (`x86_64` & `aarch64`) ([December 2026 validation log](validation/2026-12.md)).
 Complete C0 license notices are mandatory for every public binary,
@@ -258,11 +258,12 @@ or authorizes publication.
    - sync `README.md`, `docs/linux.md`, `docs/user-guide.md`,
      `website/public/index.html`, and `website/guides/reference/**` via
      [`scripts/release/sync-release-docs.py`](../scripts/release/sync-release-docs.py)
-     (and regenerate `website/public/` via `website/build_guides.py`),
+     (and regenerate `website/public/` including `website/public/llms.txt` and
+     `website/public/llms-full.txt` via `website/build_guides.py`),
    - verify everything with `check-docs-sync.py`, `check-agent-guidance.py`,
      `website/check.py`, and `website/build_guides.py --check`,
    - push `release/post-v<VERSION>` and open a ready-to-merge PR targeting `main`
-     (its exact 12-path allowlist classifies via `scripts/ci/changes.py` as
+     (its exact 14-path allowlist classifies via `scripts/ci/changes.py` as
      `product: false, tooling: true, website: true` for ~1 m CI with zero Rust
      rebuilds; owner reviews and squash-merges, Cloudflare Pages deploys
      `gitturtle.com` on merge, and `check-docs-sync.py` blocks any future drift

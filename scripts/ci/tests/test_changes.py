@@ -896,6 +896,8 @@ class DashboardTests(unittest.TestCase):
             "website/public/index.html",
             "website/public/install/",
             "website/public/releases/",
+            "website/public/llms.txt",
+            "website/public/llms-full.txt",
             "website/guides/reference/",
             "packaging/homebrew/gitturtle.rb",
             "packaging/aur/gitturtle-bin/",

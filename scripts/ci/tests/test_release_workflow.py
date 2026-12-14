@@ -2709,11 +2709,35 @@ class UpdateFeedWorkflowTests(Fixture):
         )
         meta = {job: parse_job_meta(job) for job in ordered_jobs}
 
-        def should_run(job: str, *, inputs: dict[str, object], needs_ctx: dict[str, dict], is_cancelled: bool = False) -> bool:
-            needs, expr = meta[job]
+        def transitive_ancestors(job: str) -> set[str]:
+            seen: set[str] = set()
+            stack = list(meta[job][0]) if job in meta else []
+            while stack:
+                dep = stack.pop()
+                if dep in seen:
+                    continue
+                seen.add(dep)
+                if dep in meta:
+                    stack.extend(meta[dep][0])
+            return seen
+
+        ancestors_map = {job: transitive_ancestors(job) for job in ordered_jobs}
+
+        def should_run(
+            job: str,
+            *,
+            inputs: dict[str, object],
+            needs_ctx: dict[str, dict],
+            is_cancelled: bool = False,
+            expr_override: str | None = None,
+        ) -> bool:
+            _needs, default_expr = meta[job]
+            expr = default_expr if expr_override is None else expr_override
             has_status_fn = any(fn in expr for fn in ("always()", "cancelled()", "success()", "failure()"))
             if not has_status_fn:
-                if is_cancelled or any(needs_ctx[dep]["result"] != "success" for dep in needs):
+                # GitHub Actions prepends implicit `success()` whenever no status-check function is used,
+                # which requires EVERY direct AND transitive ancestor in the DAG to have succeeded.
+                if is_cancelled or any(needs_ctx[dep]["result"] != "success" for dep in ancestors_map[job]):
                     return False
             return eval_expr(expr, inputs=inputs, needs_ctx=needs_ctx, is_cancelled=is_cancelled)
 
@@ -2805,6 +2829,31 @@ class UpdateFeedWorkflowTests(Fixture):
                     self.assertFalse(should_run("publish", inputs=full_inputs, needs_ctx=mutated))
                     mutated["publish"] = {"result": "skipped", "outputs": {}}
                     self.assertFalse(should_run("post-release-pr", inputs=full_inputs, needs_ctx=mutated))
+
+        # Transitive-ancestor regression check: on a linux-only run (where build-macos is skipped
+        # while assemble succeeds via always()), stripping !cancelled() from publish would cause
+        # GitHub Actions' implicit transitive success() to skip publish.
+        linux_only_inputs = {"macos_signing": "ad-hoc", "sign_updates": True, "publish": True}
+        linux_only_ctx = {
+            "context": {"result": "success", "outputs": {"linux": "true", "macos": "false"}},
+            "build-linux": {"result": "success", "outputs": {}},
+            "build-macos": {"result": "skipped", "outputs": {}},
+            "sign": {"result": "skipped", "outputs": {}},
+            "sign-sparkle": {"result": "skipped", "outputs": {}},
+            "sign-linux-updates": {"result": "success", "outputs": {}},
+            "sign-apt": {"result": "success", "outputs": {}},
+            "assemble": {"result": "success", "outputs": {}},
+        }
+        self.assertTrue(should_run("publish", inputs=linux_only_inputs, needs_ctx=linux_only_ctx))
+        publish_without_status_fn = meta["publish"][1].replace("!cancelled() && ", "")
+        self.assertFalse(
+            should_run(
+                "publish",
+                inputs=linux_only_inputs,
+                needs_ctx=linux_only_ctx,
+                expr_override=publish_without_status_fn,
+            )
+        )
 
 
 if __name__ == "__main__":
