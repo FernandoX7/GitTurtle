@@ -16,6 +16,9 @@ pub(super) fn observe_display_preferences(
 ) -> Option<Task<()>> {
     #[cfg(target_os = "macos")]
     {
+        if is_test_scheduler(cx) {
+            return None;
+        }
         Some(display_changes::subscribe(window, cx))
     }
     #[cfg(not(target_os = "macos"))]
@@ -1647,5 +1650,40 @@ mod display_choice_tests {
         assert!(!filled(cx), "the GIF waits for Play");
         press(cx);
         assert!(filled(cx), "Play GIF plays");
+    }
+
+    /// Window activation runs `observe_window_activation` -> `sync_preferences`
+    /// -> `show_display_preferences`. Under GPUI's test scheduler, host macOS
+    /// `NSWorkspace` Accessibility Display settings must never clobber a test's
+    /// explicit `reduce_motion` or `more_contrast` (whether set to `true` or
+    /// `false`), and no real AppKit notification observer task is spawned.
+    #[gpui::test]
+    async fn window_activation_preserves_test_reduce_motion_and_contrast(cx: &mut TestAppContext) {
+        let (_fixture, app, cx) = crate::views::tests::history_window(cx).await;
+        assert!(
+            app.read_with(cx, |app, _| app._display_preferences_task.is_none()),
+            "test scheduler does not register live NSWorkspace observers"
+        );
+        for before in [true, false] {
+            cx.update(|_, cx| {
+                cx.set_global(DisplayChoices {
+                    reduce_motion: Follow,
+                    increase_contrast: Follow,
+                });
+                cx.set_reduce_motion(before);
+                appearance::set_more_contrast(before, cx);
+            });
+            reactivate(cx);
+            assert_eq!(
+                cx.read(|cx| cx.reduce_motion()),
+                before,
+                "window activation must preserve test-set reduce_motion={before}"
+            );
+            assert_eq!(
+                cx.read(appearance::more_contrast),
+                before,
+                "window activation must preserve test-set more_contrast={before}"
+            );
+        }
     }
 }
