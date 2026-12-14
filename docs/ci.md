@@ -3112,14 +3112,69 @@ advisories` green in `27s`): run
   - Ephemeral `nextest-bundle-*` archives (run `49176305023`): macOS `297.88 MiB`,
     Ubuntu `435.17 MiB`, Arch `469.09 MiB` (larger than Phase 6 due to the 8
     newly extracted GPUI test binaries built at `-O0`).
-  - Existing 6-cache V2 `refs/heads/main` footprint remains `4,507.40 MiB`
-    (`4.40 GiB` of the `10.00 GiB` quota, keeping Clippy read-only against the
-    debug caches with no 7th/8th cache family). PR #293 runs intentionally missed
-    cache (`cache-hit=false`) due to the 8 new workspace members and
-    `CARGO_PROFILE_TEST_CODEGEN_UNITS=64`, and never wrote to `main` caches; warm
-    Wave 2 timings and fresh 6-cache generation sizes will be established on the
-    post-merge `main` seed run (after which superseded pre-Wave-2 caches are
-    pruned via `gh cache delete`).
+  - Prior to merge, the pre-Wave-2 6-cache V2 `refs/heads/main` footprint was
+    `4,507.40 MiB` (`4.40 GiB` of the `10.00 GiB` quota, keeping Clippy
+    read-only against the debug caches with no 7th/8th cache family). PR #293
+    runs intentionally missed cache (`cache-hit=false`) due to the 8 new
+    workspace members and `CARGO_PROFILE_TEST_CODEGEN_UNITS=64`, and never wrote
+    to `main` caches.
+
+### Wave 2 seeded `main` and first warm PR telemetry (runs 49200156265 & 49206358119)
+
+After PR #293 merged to `main` (`7be3661b`), the post-merge `main` Quality run
+[49200156265](https://github.com/FernandoX7/GitTurtle/actions/runs/49200156265)
+passed 100% (`29/29` active checks green, `Image privacy` skipped, `22m37s`
+end-to-end on the cold Wave 2 key) and seeded the 6 fresh Wave 2 `refs/heads/main`
+V2 caches; superseded pre-Wave-2 entries were pruned, leaving a clean 6-entry
+footprint of **`4,494.70 MiB` (`4.39 GiB` / `10.00 GiB` quota)** verified via
+`gh cache list --limit 100`:
+
+| Cache entry (`refs/heads/main`) | Size |
+| --- | --- |
+| `debug-Darwin-arm64` | `666.80 MiB` |
+| `release-Darwin-arm64` | `650.08 MiB` |
+| `debug-ubuntu-Linux-x64` | `808.12 MiB` |
+| `debug-archlinux-Linux-x64` | `807.68 MiB` |
+| `release-Linux-x64` | `786.17 MiB` |
+| `release-Linux-arm64` | `775.85 MiB` |
+| **Total (6 entries)** | **`4,494.70 MiB` (`4.39 GiB`)** |
+
+PR #294 (`cfe7b15f`, pure-product `crates/ui` + `crates/app` macOS display
+preference test-isolation fix) then executed the first live **warm Wave 2** PR
+Quality run
+[49206358119](https://github.com/FernandoX7/GitTurtle/actions/runs/49206358119),
+passing 100% (`26/26` active jobs green; `Development tooling`, `Website`, and
+`Image privacy` skipped) in **`11m52s` (`712s`) end-to-end** — a **`64.8%`**
+reduction (`-21m53s`) from the pre-overhaul warm `main` baseline (`33m45s`, run
+`48600081447`) — with **`cache-hit=true` across all `8/8` Rust legs** and zero
+cache writes (`gh cache list --limit 100` unchanged at `6` entries /
+`4,494.70 MiB`):
+
+| Lane | Cold Wave 2 seed (`main` `49200156265`) | Warm Wave 2 PR (`#294` `49206358119`) | Warm cache hit / restore | Warm Peak RSS |
+| --- | --- | --- | --- | --- |
+| `Rust build · macos-15` | `16m43s` job (`883.0s` wall / `872.0s` compile, `3.49 GiB` RSS) | **`5m44s` job** (`278.3s` wall / `266.0s` compile) | `hit=true` (`15.7s`) | `3.75 GiB` (`3,838.8 MiB`) |
+| `Rust build · ubuntu-24.04` | `14m37s` job (`789.6s` wall / `782.0s` compile, `6.15 GiB` RSS) | **`5m14s` job** (`218.1s` wall / `213.0s` compile) | `hit=true` (`19.5s`) | `5.57 GiB` (`5,700.9 MiB`) |
+| `Rust build · archlinux` | `16m00s` job (`878.6s` wall / `870.0s` compile, `6.26 GiB` RSS) | **`6m04s` job** (`282.6s` wall / `274.0s` compile) | `hit=true` (`17.1s`) | `5.58 GiB` (`5,716.2 MiB`) |
+| `Rust Clippy · macos-15` | `7m58s` job (`440.7s` wall, `2.47 GiB` RSS) | **`3m58s` job** (`192.6s` wall) | `hit=true` (`12.4s`) | `2.57 GiB` (`2,632.0 MiB`) |
+| `Rust Clippy · ubuntu-24.04` | `5m36s` job (`292.0s` wall, `3.22 GiB` RSS) | **`3m14s` job** (`124.9s` wall) | `hit=true` (`18.5s`) | `3.12 GiB` (`3,197.0 MiB`) |
+| `Rust release · macos-26` | `16m50s` job (`803.9s` wall / `802.0s` compile, `3.26 GiB` RSS) | **`7m25s` job** (`337.9s` wall / `337.0s` compile) | `hit=true` (`18.1s`) | `2.90 GiB` (`2,969.6 MiB`) |
+| `Rust release · ubuntu-24.04` | `11m59s` job (`618.7s` wall / `618.0s` compile, `6.40 GiB` RSS) | **`4m34s` job** (`199.9s` wall / `199.0s` compile) | `hit=true` (`14.7s`) | `3.61 GiB` (`3,701.3 MiB`) |
+| `Rust release · ubuntu-24.04-arm` | `9m12s` job (`455.5s` wall / `455.0s` compile, `6.22 GiB` RSS) | **`5m06s` job** (`222.5s` wall / `222.0s` compile) | `hit=true` (`11.5s`) | `3.53 GiB` (`3,618.2 MiB`) |
+| **End-to-end `Quality` wall** | **`22m37s`** (`1,357s`) | **`11m52s`** (`712s`) | `8/8` hits | Peak `5/5` macOS slots |
+
+- **Shards, doctests, archives, & package transfer (warm PR run `49206358119`):**
+  - Zero doctest recompiles across all three build legs (`macos-15` `11.7s`,
+    `ubuntu-24.04` `3.0s`, `archlinux` `4.6s`), zero Apple `ld64`
+    `__TEXT.__eh_frame` warnings on `macos-15`.
+  - Archived test shards passed 100%: `macos-15` `3,718/3,718` (`3m37s–5m31s`),
+    `ubuntu-24.04` `4,111/4,111` (`3m36s–4m56s`), `archlinux` `4,111/4,111`
+    (`3m07s–4m00s`); all four `macos-15` shards started within `3–5s` of
+    `rust-build-macos` completing (Wave 1 used `3/5` macOS slots; Wave 2 peaked
+    at `5/5` slots with zero macOS runner queueing).
+  - Ephemeral nextest bundles: macOS `297.88 MiB`, Ubuntu `435.77 MiB`, Arch
+    `469.24 MiB` (matching seed run `49200156265`: `297.88 MiB`, `435.34 MiB`,
+    `468.93 MiB`). `Package transfer` verified both Linux release artifacts
+    (`ubuntu-24.04` `31s`, `ubuntu-24.04-arm` `36s`).
 
 ## Security review and historical scanning
 
