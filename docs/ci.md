@@ -467,11 +467,17 @@ and each platform's archived test shards start as soon as its single build job c
   every workflow even for documentation-only changes.
 - Debug build and Clippy jobs (`rust-build-{macos,ubuntu,arch}` and `rust-clippy`)
   share `CARGO_PROFILE_TEST_DEBUG=0` and `CARGO_PROFILE_TEST_CODEGEN_UNITS=64`,
-  paired in root `Cargo.toml` with `[profile.dev] debug = 1`,
+  paired in root `Cargo.toml` with `[profile.dev] debug = 1` (all 18 workspace
+  library crates at `opt-level = 0`),
   `[profile.dev.package.gitturtle] opt-level = 1`, and
-  `[profile.dev.package."*"] opt-level = 2, debug = false` (plus the
-  `crates/helper`, `crates/ui`, and `crates/diff-ui` split and `views_tests/`,
-  `github_view_tests/`, `motion_tests/` submodule CGUs). Panic `file:line`
+  `[profile.dev.package."*"] opt-level = 2, debug = false` across the 19-crate
+  workspace (`crates/helper`, `crates/ui`, `crates/diff-ui`, `crates/github-ui`,
+  `crates/history-ui`, `crates/preview-ui`, `crates/projects-ui`,
+  `crates/recovery-ui`, `crates/settings-ui`, `crates/updater-ui`, and
+  `crates/worker`, plus the `views_tests/`, `github_view_tests/`,
+  `motion_tests/`, `repository_tabs_tests/`, `theme_editor_tests/`,
+  `recovery_tests/`, `rewrite_review_tests/`, and `appearance_tests/` submodule
+  CGUs). Panic `file:line`
   locations come from Rust `#[track_caller]` location tables rather than DWARF,
   macOS defaults to `split-debuginfo = "unpacked"` (whose `.rcgu.o` DWARF files
   are not included in nextest archives anyway, saving ~598 MiB of macOS DWARF I/O)
@@ -1827,7 +1833,10 @@ there as error annotations is not shown.
 ### The cargo-deny fetch in Dependency advisories
 
 The [`Dependency advisories`](../.github/workflows/advisories.yml) workflow
-installs its pinned cargo-deny 0.20.2 the same way, and until November 2026 its
+(and the `context` preflight job in [`release.yml`](../.github/workflows/release.yml))
+installs its pinned cargo-deny `0.22.3` (`sha256:f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c`)
+the same way (previously `0.20.2` when the November 20, 2026 container test below
+ran), and until November 2026 its
 command carried the same `--retry 2`: one anonymous attempt over HTTPS only,
 with 15 s to connect and 120 s in all, and nothing retried. A failed fetch ends
 the step with `::error::cargo-deny download failed at <host>: <reason> (curl exit N)`,
@@ -1876,21 +1885,27 @@ directly, so the wrapper `dmgbuild` wheel itself is intentionally omitted.
   `fetch-sparkle` and exports `GITTURTLE_SPARKLE_ARCHIVE` before packaging.
   No Sparkle or Linux update-signing secrets are exposed to PRs or `quality.yml`.
 - **Optional update-signing jobs in `release.yml`** (`sign_updates: true`, with
-  `release_summary` hashed into `approval_sha256`) run in two separate
+  `release_summary` hashed into `approval_sha256`) run in three separate
   protected environments isolated from `gitturtle-macos-signing`:
   - `sign-sparkle` (`environment: gitturtle-sparkle-signing`, `macos-26`, strictly
-    after `sign` appends `build-info.json`): extracts `bin/sign_update` from the
-    pinned `Sparkle-2.10.1.tar.xz` archive, signs the final post-staple `.zip`,
-    CSP-hardened HTML notes, and `appcast.xml`, and self-verifies without secrets
-    in `workflow.py finish-sparkle-signing`.
+    after `sign` appends `build-info.json`): extracts `bin/sign_update` and
+    `bin/BinaryDelta` from the pinned `Sparkle-2.10.1.tar.xz` archive, generates
+    and verifies `.delta` patches before secret exposure, signs the final
+    post-staple `.zip`, deltas, CSP-hardened HTML notes, and `appcast.xml`, and
+    self-verifies without secrets in `workflow.py finish-sparkle-signing`.
   - `sign-linux-updates` (`environment: gitturtle-linux-signing`, `ubuntu-24.04`):
     downloads and SHA-256-verifies `minisign-2.0.1-linux.tar.gz` (`366,010` B,
     `sha256:a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d`),
     signs `linux.json` and both `.tar.gz` archives with `-S -H` (prehashed `ED`),
     and self-verifies without secrets in `workflow.py finish-linux-signing`.
-  - `assemble` re-verifies all update-feed signatures against the final archives
-    and hashes the feed files and detached `.minisig` files into `SHA256SUMS` and
-    `release-manifest.json` so SLSA provenance covers them.
+  - `sign-apt` (`environment: gitturtle-apt-signing`, `ubuntu-24.04`): signs
+    static Debian/Ubuntu APT repository metadata (`InRelease`, `Packages*`,
+    `by-hash/{SHA256,SHA512}/*`, `_redirects.apt`) using an isolated OpenPGP
+    signing subkey and self-verifies without secrets in
+    `workflow.py finish-apt-signing`.
+  - `assemble` re-verifies all update-feed and APT signatures against the final
+    archives and hashes the feed files, deltas, and detached `.minisig` files
+    into `SHA256SUMS` and `release-manifest.json` so SLSA provenance covers them.
 
 ### Source validation evidence
 
@@ -1986,7 +2001,8 @@ The pinned implementation's
 keeps outputs only for packages whose manifest lies outside the configured
 workspace root, plus the declared members when `cache-workspace-crates` is true
 ([save.ts](https://github.com/Swatinem/rust-cache/blob/d1527c8f67ef9af357290475d4af4b0fab8f12e0/src/save.ts)).
-The four vendored GPUI/Mermaid patches are neither: they sit beneath the root, are
+The vendored GPUI, AccessKit, and Mermaid patches (originally four, now ten
+crates under `vendor/`) are neither: they sit beneath the root, are
 excluded from the workspace and enter through `[patch.crates-io]`, so with the root
 at `.` they were pruned on every save whatever that flag said. They then rebuilt on
 every warm run and held the critical path: on the warm runs recorded in
@@ -3016,6 +3032,90 @@ key, passing 100% across all platforms:
   total entries / `10.59 GiB` observed via `gh cache list --limit 100`) are
   pruned post-merge via `gh cache delete`, and Phase 6 warm `main` cache
   sizes/timings remain pending the first `main` merge seed.
+
+### Wave 2 hosted telemetry (PR #293, runs 49176305023 & 49180390454)
+
+Wave 2 combined fail-closed macOS integration-test pruning
+([`scripts/ci/nextest_targets.py`](../scripts/ci/nextest_targets.py) `--target-os
+macos`, removing the vestigial `crates/app` `[lib]`), 19-crate workspace
+modularization (extracting `crates/github-ui`, `crates/history-ui`,
+`crates/preview-ui`, `crates/projects-ui`, `crates/recovery-ui`,
+`crates/settings-ui`, `crates/updater-ui`, and `crates/worker` — reducing
+`crates/app` LOC by `43.3%` — plus five additional split test CGU directories),
+dev/test profile tuning (`18` workspace library crates at `-O0`, modularized
+`gitturtle` at `-O1`, `CARGO_PROFILE_TEST_CODEGEN_UNITS=64`), macOS release
+`-Wl,-exported_symbol,_main` + `-Wl,-dead_strip`, and the unified **CI Health
+Dashboard** emitted to `$GITHUB_STEP_SUMMARY` by `Quality gate`
+(`scripts/ci/changes.py gate` consuming scalar outputs from
+`scripts/ci/metrics.py summary --github-output`).
+
+Two full hosted cold-key runs on PR #293 passed 100% across all 5 runner classes
+(`30/30` active checks green, `Image privacy` skipped, plus `Dependency
+advisories` green in `27s`): run
+[49176305023](https://github.com/FernandoX7/GitTurtle/actions/runs/49176305023)
+(`b85042fc`) and run
+[49180390454](https://github.com/FernandoX7/GitTurtle/actions/runs/49180390454)
+(`c1576449`), compared against the seeded `main` baseline run
+[49087128847](https://github.com/FernandoX7/GitTurtle/actions/runs/49087128847)
+(`e1f26437`):
+
+- **Linux build times & Peak RSS (cold key vs. `main`):**
+  - `Rust build · ubuntu-24.04`: `11m37s` job (`652.0s` wall / `643.0s` compile,
+    `6.19 GiB` Peak RSS) in run `49180390454` and `813.1s` wall (`5.77 GiB` RSS,
+    `gitturtle` units `203.1s` vs `352.0s`) in run `49176305023`, down from
+    `16m34s` job (`898.2s` wall, `8.24 GiB` RSS) on `main` (`-25%` to `-30%`
+    Peak RSS, zero doctest recompiles, `4,109/4,109` tests passed across 4 shards).
+  - `Rust build · archlinux`: `13m59s` job (`777.4s` wall / `771.0s` compile,
+    `6.04 GiB` Peak RSS) in run `49180390454` and `801.7s` wall (`5.72 GiB` RSS,
+    `gitturtle` units `183.1s` vs `363.2s`) in run `49176305023`, down from
+    `17m24s` job (`958.6s` wall, `8.24 GiB` RSS) on `main` (`-27%` to `-31%`
+    Peak RSS, zero doctest recompiles, `4,109/4,109` tests passed across 4 shards).
+- **macOS build, `__eh_frame`, & 5-slot proof (cold key):**
+  - `Rust build · macos-15`: `19m13s` job (`1,094.3s` wall / `1,081.0s` compile,
+    `3.42 GiB` Peak RSS) in run `49180390454` and `1,052.3s` wall (`3.46 GiB` RSS,
+    `non_test_app=[]` confirming Phase 1 pruning) in run `49176305023`, with
+    **zero** Apple ld64 `__TEXT.__eh_frame` warnings (`12.07 MiB < 16 MiB`), zero
+    doctest recompiles, and `3,716/3,716` tests passed across 4 shards (`4m14s–5m40s`).
+  - Peak simultaneous macOS jobs remained `<= 4/5` (zero macOS slot queueing; all
+    four Wave 2 shards started immediately after `rust-build-macos`).
+- **Clippy & Release legs (cold key):**
+  - `Rust Clippy` remained comfortably off the critical path in Wave 1: `macos-15`
+    `8m03s` job (`446.2s` wall, `2.42 GiB` RSS in `49180390454`; `419.7s` /
+    `2.48 GiB` in `49176305023` vs `9m30s` on `main`), `ubuntu-24.04` `6m23s` job
+    (`324.2s` wall, `3.78 GiB` RSS in `49180390454`; `284.1s` / `3.23 GiB` in
+    `49176305023`).
+  - `Rust release`: `ubuntu-24.04` `9m10s` (vs `10m17s` `main`), `ubuntu-24.04-arm`
+    `8m29s` (vs `10m03s` `main`), `macos-26` `11m32s` (`614.0s` wall, `3.19 GiB`
+    RSS in `49180390454`; `457.2s` / `3.27 GiB` in `49176305023`). Local Apple
+    Silicon `--release -p gitturtle` binary measured **`76.89 MiB`**
+    (`80,620,448` B, `-6.98 MiB` under the `83.87 MiB` ceiling) with
+    `-Wl,-exported_symbol,_main` and `-Wl,-dead_strip`.
+- **Release-CD readiness audit (`release.yml`, `quality.yml`, `advisories.yml`, `website.yml`):**
+  - `test_rust_cache.py` proves byte-identical `CI_RUST_CACHE_KEY` across
+    `quality.yml` `rust-release-{linux,macos}` and `release.yml`
+    `build-{linux,macos}` (`vendor-reuse: false` and release-only env vars do not
+    alter the key).
+  - `test_release_workflow.py` evaluates all 24 `release.yml` dispatch
+    combinations (`linux`/`macos`/`linux,macos` × `ad-hoc`/`notarized` ×
+    `sign_updates` × `publish`) plus upstream failure/cancel/unexpected-skip
+    negative paths across `assemble`, `publish`, and `post-release-pr`.
+  - `test_changes.py` proves the exact 12-path `post-release-pr` allowlist
+    classifies as `product=false, tooling=true, website=true` (zero Rust
+    rebuilds) and verifies every `seed-only == 'true'` guard across all 5
+    cache-seed jobs in `quality.yml` and `setup-rust/action.yml` for both warm
+    and cold Sunday `schedule` runs.
+- **Ephemeral archives & 6-cache V2 footprint:**
+  - Ephemeral `nextest-bundle-*` archives (run `49176305023`): macOS `297.88 MiB`,
+    Ubuntu `435.17 MiB`, Arch `469.09 MiB` (larger than Phase 6 due to the 8
+    newly extracted GPUI test binaries built at `-O0`).
+  - Existing 6-cache V2 `refs/heads/main` footprint remains `4,507.40 MiB`
+    (`4.40 GiB` of the `10.00 GiB` quota, keeping Clippy read-only against the
+    debug caches with no 7th/8th cache family). PR #293 runs intentionally missed
+    cache (`cache-hit=false`) due to the 8 new workspace members and
+    `CARGO_PROFILE_TEST_CODEGEN_UNITS=64`, and never wrote to `main` caches; warm
+    Wave 2 timings and fresh 6-cache generation sizes will be established on the
+    post-merge `main` seed run (after which superseded pre-Wave-2 caches are
+    pruned via `gh cache delete`).
 
 ## Security review and historical scanning
 

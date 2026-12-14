@@ -341,7 +341,7 @@
       ]
     },
     {
-      "code_prefixes": ["crates/ui/", "crates/diff-ui/", "crates/settings-ui/", "crates/projects-ui/", "crates/recovery-ui/", "crates/history-ui/", "crates/app/src/views_tests/", "crates/app/src/motion_tests/", "crates/app/src/theme_editor_tests/"],
+      "code_prefixes": ["crates/ui/", "crates/diff-ui/", "crates/settings-ui/", "crates/projects-ui/", "crates/recovery-ui/", "crates/history-ui/", "crates/app/src/views_tests/", "crates/app/src/motion_tests/", "crates/app/src/theme_editor_tests/", "crates/app/src/repository_tabs_tests/", "crates/app/src/recovery_tests/", "crates/app/src/rewrite_review_tests/"],
       "docs": [
         "docs/architecture.md",
         "crates/app/AGENTS.md",

@@ -55,9 +55,14 @@ trusted-ref policy. It never creates or moves a tag.
    which is every run from before Quality built that target, is refused.
    Skipped product validation is insufficient. A changed Quality attempt
    requires a newly reviewed context.
-2. **Read-only build jobs** compile the selected explicit targets from clean
-   source. They use the pinned compiler and existing dependency cache, with cache
-   finish after package consumers. macOS package compilation uses the standard
+2. **Read-only build jobs (`build-linux`, `build-macos`)** are decoupled so
+   Linux update/APT signing never waits on macOS, and compile the selected
+   explicit targets from clean source. They use the pinned compiler and restore
+   the exact same `CI_RUST_CACHE_KEY` seeded by `quality.yml`
+   `rust-release-{linux,macos}` (while intentionally keeping `vendor-reuse:
+   false` so vendored crates under `vendor/` always compile fresh from the
+   tagged checkout, and calling `setup-rust` `phase: finish` after package
+   consumers). macOS package compilation uses the standard
    ARM64 macOS 26 runner and selects the newest installed stable Xcode 26 or
    later (`scripts/release/workflow.py select-xcode`) before cache identity.
    Quality uses the same selector and its release validator requires
@@ -257,8 +262,11 @@ or authorizes publication.
    - verify everything with `check-docs-sync.py`, `check-agent-guidance.py`,
      `website/check.py`, and `website/build_guides.py --check`,
    - push `release/post-v<VERSION>` and open a ready-to-merge PR targeting `main`
-     (owner reviews and squash-merges; Cloudflare Pages deploys `gitturtle.com`
-     on merge, and `check-docs-sync.py` blocks any future drift in CI).
+     (its exact 12-path allowlist classifies via `scripts/ci/changes.py` as
+     `product: false, tooling: true, website: true` for ~1 m CI with zero Rust
+     rebuilds; owner reviews and squash-merges, Cloudflare Pages deploys
+     `gitturtle.com` on merge, and `check-docs-sync.py` blocks any future drift
+     in CI).
    You can also run `scripts/release/sync-release-docs.py --manifest /path/to/release-manifest.json`
    or `scripts/release/prepare-post-release.py` locally whenever needed.
 
