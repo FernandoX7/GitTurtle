@@ -882,6 +882,137 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(bad_json.returncode, 1)
             self.assertIn("**Gate verdict:** ❌ FAIL", bad_json_summary.read_text(encoding="utf-8"))
 
+    def test_post_release_pr_allowlist_routes_without_product_rebuild(self):
+        """Every path in release.yml post-release-pr routes to product=false, tooling=true, website=true."""
+        release_text = (QUALITY.parent / "release.yml").read_text(encoding="utf-8")
+        post_pr = release_text.split("\n  post-release-pr:\n", 1)[1]
+        match = re.search(r"git add -A -- \\\n((?:[ ]+[^\n]+\\\n)+[ ]+[^\n]+\n)", post_pr)
+        self.assertIsNotNone(match, "post-release-pr git add allowlist not found in release.yml")
+        allowlist = [line.strip().rstrip("\\").strip() for line in match.group(1).splitlines() if line.strip()]
+        expected_allowlist = [
+            "website/public/updates/",
+            "website/public/apt/",
+            "website/public/_redirects",
+            "website/public/index.html",
+            "website/public/install/",
+            "website/public/releases/",
+            "website/guides/reference/",
+            "packaging/homebrew/gitturtle.rb",
+            "packaging/aur/gitturtle-bin/",
+            "README.md",
+            "docs/linux.md",
+            "docs/user-guide.md",
+        ]
+        self.assertEqual(allowlist, expected_allowlist)
+
+        dir_samples = {
+            "website/public/updates/": [
+                "website/public/updates/macos/appcast.xml",
+                "website/public/updates/macos/notes/0.1.6.html",
+                "website/public/updates/linux.json",
+                "website/public/updates/linux.json.minisig",
+            ],
+            "website/public/apt/": [
+                "website/public/apt/dists/stable/InRelease",
+                "website/public/apt/dists/stable/main/binary-amd64/Packages",
+                "website/public/apt/dists/stable/main/binary-arm64/Packages.gz",
+                "website/public/apt/gitturtle-archive-keyring.asc",
+            ],
+            "website/public/install/": [
+                "website/public/install/index.html",
+                "website/public/install/macos.html",
+                "website/public/install/ubuntu.html",
+                "website/public/install/arch-omarchy.html",
+            ],
+            "website/public/releases/": [
+                "website/public/releases/index.html",
+            ],
+            "website/guides/reference/": [
+                "website/guides/reference/install.html",
+                "website/guides/reference/install/macos.html",
+                "website/guides/reference/releases.html",
+            ],
+            "packaging/aur/gitturtle-bin/": [
+                "packaging/aur/gitturtle-bin/PKGBUILD",
+                "packaging/aur/gitturtle-bin/.SRCINFO",
+            ],
+        }
+        expanded: list[bytes] = []
+        for entry in allowlist:
+            if entry.endswith("/"):
+                self.assertIn(entry, dir_samples, f"missing sample files for allowlist dir {entry}")
+                expanded.extend(sample.encode("utf-8") for sample in dir_samples[entry])
+            else:
+                expanded.append(entry.encode("utf-8"))
+
+        plan = changes.classify_paths(expanded)
+        changes.validate_plan(plan)
+        self.assertEqual(plan["reason"], "classified-paths")
+        self.assertFalse(plan["product"])
+        self.assertTrue(plan["tooling"])
+        self.assertTrue(plan["website"])
+        self.assertFalse(plan["has_images"])
+        self.assertEqual(plan["image_count"], 0)
+        # Also confirm no individual path triggers product.
+        for path in expanded:
+            with self.subTest(path=path.decode()):
+                single = changes.classify_paths([path])
+                self.assertFalse(single["product"])
+                self.assertFalse(single["has_images"])
+
+    def test_weekly_schedule_warm_short_circuit_guards_cover_all_cache_seed_jobs(self):
+        """Warm Sundays short-circuit every post-setup step; cold Sundays compile, save caches, and pass gate."""
+        jobs = workflow_jobs()
+        warm_skip = "needs.changes.outputs.seed-only != 'true' || steps.setup.outputs.cache-hit != 'true'"
+        not_seed = "needs.changes.outputs.seed-only != 'true'"
+        eligible_only = "steps.package.outputs.eligible == 'true'"
+
+        for job in sorted(changes.CACHE_SEED_JOBS):
+            with self.subTest(job=job):
+                block = jobs[job]
+                self.assertIn("id: setup\n", block)
+                after_setup = block.split("id: setup\n", 1)[1]
+                steps = re.split(r"\n      - (?=name:|uses:|id:)", after_setup)[1:]
+                self.assertTrue(steps, f"{job}: expected post-setup steps")
+                for step in steps:
+                    step_name_m = re.search(r"name:\s*(.+)", step)
+                    step_label = step_name_m.group(1).strip() if step_name_m else step.splitlines()[0]
+                    if_m = re.search(r"^\s+if:\s*(.+)$", step, re.M)
+                    self.assertIsNotNone(if_m, f"{job} step {step_label!r} lacks an if: guard for warm schedule")
+                    cond = if_m.group(1).strip()
+                    self.assertIn(
+                        cond,
+                        {"always()", warm_skip, not_seed, eligible_only},
+                        f"{job} step {step_label!r} has unexpected seed condition: {cond!r}",
+                    )
+                # Every cache-seed job must guard its finish phase on warm_skip (runs on cold Sunday).
+                finish_steps = [s for s in steps if "phase: finish" in s]
+                self.assertEqual(len(finish_steps), 1, f"{job}: expected exactly one finish step")
+                self.assertIn(f"if: {warm_skip}", finish_steps[0])
+
+        # Verify setup-rust permits saving on schedule (cold Sunday).
+        action_text = (QUALITY.parents[1] / "actions/setup-rust/action.yml").read_text(encoding="utf-8")
+        self.assertEqual(action_text.count("(github.event_name == 'push' || github.event_name == 'schedule')"), 2)
+
+        # Verify Quality gate accepts BOTH warm Sunday (empty release outputs) and cold Sunday (eligible=false).
+        seed_plan = changes.cache_seed_plan()
+        for mode, linux_outputs, hit in (
+            ("warm-sunday", {}, "true"),
+            ("cold-sunday", {"linux-x86_64-eligible": "false", "linux-aarch64-eligible": "false"}, "false"),
+        ):
+            with self.subTest(mode=mode):
+                needs = needs_for(seed_plan)
+                needs["ci-tests"] = {"result": "skipped", "outputs": {}}
+                for job in changes.JOBS:
+                    if job not in changes.CACHE_SEED_JOBS:
+                        needs[job] = {"result": "skipped", "outputs": {}}
+                needs["rust-release-linux"] = {"result": "success", "outputs": linux_outputs}
+                for job in ("rust-build-macos", "rust-build-ubuntu", "rust-build-arch", "rust-release-macos"):
+                    needs[job]["outputs"] = {"cache-hit": hit}
+                lines = changes.gate(needs)
+                self.assertEqual(lines[0], "ci-tests: not needed by classification")
+                self.assertEqual(lines[-1], changes.PRIVACY_RESULTS["no-comparison"])
+
 
 if __name__ == "__main__":
     unittest.main()

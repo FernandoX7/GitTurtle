@@ -4000,6 +4000,106 @@ class CacheKeyStabilityTests(unittest.TestCase):
             cache.normalize_cargo_lock(vendored_bumped, member_names),
         )
 
+    def test_quality_and_release_workflows_produce_identical_release_cache_keys(self):
+        """quality.yml rust-release-{linux,macos} and release.yml build-{linux,macos} share exact CI_RUST_CACHE_KEY."""
+        quality_jobs = setup_jobs((ROOT / ".github/workflows/quality.yml").read_text(encoding="utf-8"))
+        release_jobs = setup_jobs((ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
+
+        q_linux, r_linux = quality_jobs["rust-release-linux"], release_jobs["build-linux"]
+        q_macos, r_macos = quality_jobs["rust-release-macos"], release_jobs["build-macos"]
+
+        def matrix_pairs(job_text: str) -> set[tuple[str, str]]:
+            items = re.findall(r"-\s+(?:os|target):\s+(\S+)\n\s+(?:os|target):\s+(\S+)", job_text)
+            pairs = set()
+            for a, b in items:
+                pairs.add((a, b) if a.startswith("ubuntu-") else (b, a))
+            return pairs
+
+        expected_linux_pairs = {
+            ("ubuntu-24.04", "x86_64-unknown-linux-gnu"),
+            ("ubuntu-24.04-arm", "aarch64-unknown-linux-gnu"),
+        }
+        self.assertEqual(matrix_pairs(q_linux), expected_linux_pairs)
+        self.assertEqual(matrix_pairs(r_linux), expected_linux_pairs)
+
+        for label, block in (("quality-linux", q_linux), ("release-linux", r_linux)):
+            self.assertIn("profile: release", block, label)
+            self.assertIn("phase: finish", block, label)
+            self.assertIn("target: ${{ matrix.target }}", block, label)
+            self.assertNotIn("install-tool-packages: false", block, label)
+            self.assertNotIn("container:", block, label)
+        self.assertIn("vendor-reuse: true", q_linux)
+        self.assertNotIn("vendor-reuse", r_linux)
+
+        for label, block in (("quality-macos", q_macos), ("release-macos", r_macos)):
+            self.assertIn("runs-on: macos-26", block, label)
+            self.assertIn("aarch64-apple-darwin", block, label)
+            xcode_pos = block.index("python3 scripts/release/workflow.py select-xcode")
+            setup_pos = block.index("uses: ./.github/actions/setup-rust")
+            self.assertLess(xcode_pos, setup_pos, f"{label}: select-xcode must precede setup-rust")
+            self.assertIn("profile: release", block, label)
+            self.assertIn("phase: finish", block, label)
+            self.assertIn("target: aarch64-apple-darwin", block, label)
+        self.assertIn("vendor-reuse: true", q_macos)
+        self.assertNotIn("vendor-reuse", r_macos)
+
+        # Upstream Swatinem/rust-cache disables its own env hash so RUST_BACKTRACE never splits keys.
+        action_text = (ROOT / ".github/actions/setup-rust/action.yml").read_text(encoding="utf-8")
+        self.assertEqual(action_text.count("add-rust-environment-hash-key: false"), 2)
+
+        # Actually invoke cache.prepare() for Linux & macOS release lanes with quality vs release envs.
+        self.write("Cargo.toml", b'[workspace]\nmembers = ["crates/app"]\n[workspace.package]\nversion = "0.1.5"\n')
+        self.write("crates/app/Cargo.toml", b'[package]\nname = "gitturtle"\nversion.workspace = true\n')
+        self.write("Cargo.lock", b'version = 4\n\n[[package]]\nname = "gitturtle"\nversion = "0.1.5"\n')
+        self.write("rust-toolchain.toml", b'[toolchain]\nchannel = "1.100.1"\n')
+        self.write("vendor/gpui/src/lib.rs", b"pub fn frame() {}\n")
+
+        def run_prepare(runner_os: str, extra_env: dict[str, str], target: str) -> dict[str, str]:
+            runner_temp = self.root / f"runner-{runner_os}-{extra_env.get('CACHE_VENDOR_REUSE', 'default')}"
+            runner_temp.mkdir(exist_ok=True)
+            gh_env = runner_temp / "github_env"
+            gh_env.write_text("", encoding="utf-8")
+            env = {
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "GITHUB_WORKSPACE": str(self.root),
+                "RUNNER_TEMP": str(runner_temp),
+                "GITHUB_ENV": str(gh_env),
+                "RUNNER_OS": runner_os,
+                "CACHE_PROFILE": "release",
+                "CARGO_TERM_COLOR": "always",
+                "GIT_CONFIG_NOSYSTEM": "1",
+                **extra_env,
+            }
+            with (
+                patch.dict(os.environ, env, clear=True),
+                patch.object(cache, "native_identity", return_value=(f"native-{runner_os}", [])),
+                patch.object(cache, "toolchain_identity", return_value={"rustc": "rustc-1.100.1", "target": target}),
+                patch("builtins.print"),
+            ):
+                cache.prepare()
+            return dict(line.split("=", 1) for line in gh_env.read_text(encoding="utf-8").splitlines() if "=" in line)
+
+        for runner_os, target, mac_extra in (
+            ("Linux", "x86_64-unknown-linux-gnu", {}),
+            ("Linux", "aarch64-unknown-linux-gnu", {}),
+            ("macOS", "aarch64-apple-darwin", {"DEVELOPER_DIR": "/Applications/Xcode_26.3.app/Contents/Developer"}),
+        ):
+            with self.subTest(runner_os=runner_os, target=target):
+                quality_out = run_prepare(
+                    runner_os,
+                    {"CACHE_VENDOR_REUSE": "true", "RUST_BACKTRACE": "1", **mac_extra},
+                    target,
+                )
+                release_out = run_prepare(
+                    runner_os,
+                    {"CACHE_VENDOR_REUSE": "false", "RELEASE_PUBLISH": "false", "RELEASE_CONTEXT": '{"format":1}', **mac_extra},
+                    target,
+                )
+                self.assertEqual(quality_out["CI_RUST_CACHE_KEY"], release_out["CI_RUST_CACHE_KEY"])
+                self.assertTrue(quality_out["CI_RUST_CACHE_KEY"].startswith("release-"))
+                self.assertTrue(quality_out["CI_RUST_CACHE_VENDOR_MTIMES"].isdigit())
+                self.assertEqual(release_out["CI_RUST_CACHE_VENDOR_MTIMES"], "disabled")
+
 
 if __name__ == "__main__":
     unittest.main()

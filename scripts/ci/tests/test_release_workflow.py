@@ -2588,6 +2588,224 @@ class UpdateFeedWorkflowTests(Fixture):
         self.assertIn("needs.build-linux.result == 'success' || (needs.build-linux.result == 'skipped' && needs.context.outputs.linux != 'true')", assemble_job)
         self.assertIn("needs.build-macos.result == 'success' || (needs.build-macos.result == 'skipped' && needs.context.outputs.macos != 'true')", assemble_job)
 
+    def test_release_workflow_assemble_publish_and_post_release_pr_guards_cover_all_dispatch_combinations(self):
+        """Evaluate exact release.yml job `if:` guards across all 3 platforms, signing modes, and update-signing flags."""
+        text = (release.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        body = text.split("\njobs:\n", 1)[1]
+        parts = re.split(r"^  ([a-z][a-z0-9-]*):\n", body, flags=re.M)
+        job_blocks = dict(zip(parts[1::2], parts[2::2]))
+
+        def parse_job_meta(job_id: str) -> tuple[list[str], str]:
+            header = job_blocks[job_id].split("\n    steps:\n", 1)[0]
+            needs_m = re.search(r"^    needs:\s*(\[[^\]]+\]|\S+)\s*$", header, re.M)
+            if not needs_m:
+                needs = []
+            elif needs_m.group(1).startswith("["):
+                needs = [x.strip() for x in needs_m.group(1).strip("[]").split(",") if x.strip()]
+            else:
+                needs = [needs_m.group(1).strip()]
+            if_m = re.search(r"^    if:\s*(.+)$", header, re.M)
+            self.assertIsNotNone(if_m, f"{job_id} missing if: guard")
+            first = if_m.group(1).strip()
+            if first in (">-", ">", "|-", "|"):
+                lines = []
+                for line in header[if_m.end():].splitlines():
+                    if not line.strip():
+                        continue
+                    if line.startswith("      "):
+                        lines.append(line.strip())
+                    else:
+                        break
+                expr = " ".join(lines)
+            else:
+                expr = first
+            return needs, expr
+
+        token_re = re.compile(r"\s*(?:(\|\||&&|==|!=|[()!])|('[^']*')|([A-Za-z_][A-Za-z0-9_.-]*(?:\(\))?))")
+
+        def eval_expr(expr: str, *, inputs: dict[str, object], needs_ctx: dict[str, dict], is_cancelled: bool) -> bool:
+            tokens: list[str] = []
+            pos = 0
+            while pos < len(expr):
+                m = token_re.match(expr, pos)
+                self.assertIsNotNone(m, f"Unrecognized token in release.yml if: {expr[pos:]!r}")
+                tokens.append(m.group(1) or m.group(2) or m.group(3))
+                pos = m.end()
+            idx = 0
+
+            def peek() -> str | None:
+                return tokens[idx] if idx < len(tokens) else None
+
+            def take() -> str:
+                nonlocal idx
+                tok = tokens[idx]
+                idx += 1
+                return tok
+
+            def parse_or() -> object:
+                val = parse_and()
+                while peek() == "||":
+                    take()
+                    rhs = parse_and()
+                    val = bool(val) or bool(rhs)
+                return val
+
+            def parse_and() -> object:
+                val = parse_cmp()
+                while peek() == "&&":
+                    take()
+                    rhs = parse_cmp()
+                    val = bool(val) and bool(rhs)
+                return val
+
+            def parse_cmp() -> object:
+                val = parse_unary()
+                if peek() in ("==", "!="):
+                    op = take()
+                    rhs = parse_unary()
+                    return (val == rhs) if op == "==" else (val != rhs)
+                return val
+
+            def parse_unary() -> object:
+                if peek() == "!":
+                    take()
+                    return not bool(parse_unary())
+                if peek() == "(":
+                    take()
+                    val = parse_or()
+                    self.assertEqual(take(), ")")
+                    return val
+                tok = take()
+                if tok.startswith("'") and tok.endswith("'"):
+                    return tok[1:-1]
+                if tok == "always()":
+                    return True
+                if tok == "cancelled()":
+                    return is_cancelled
+                if tok.startswith("inputs."):
+                    return inputs[tok.split(".", 1)[1]]
+                if tok.startswith("needs."):
+                    segs = tok.split(".")
+                    if len(segs) == 3 and segs[2] == "result":
+                        return needs_ctx[segs[1]]["result"]
+                    if len(segs) == 4 and segs[2] == "outputs":
+                        return needs_ctx[segs[1]].get("outputs", {}).get(segs[3], "")
+                raise AssertionError(f"Unsupported identifier in release.yml if: {tok!r}")
+
+            result = bool(parse_or())
+            self.assertEqual(idx, len(tokens), f"Trailing tokens in {expr!r}: {tokens[idx:]}")
+            return result
+
+        ordered_jobs = (
+            "build-linux",
+            "build-macos",
+            "sign",
+            "sign-sparkle",
+            "sign-linux-updates",
+            "sign-apt",
+            "assemble",
+            "publish",
+            "post-release-pr",
+        )
+        meta = {job: parse_job_meta(job) for job in ordered_jobs}
+
+        def should_run(job: str, *, inputs: dict[str, object], needs_ctx: dict[str, dict], is_cancelled: bool = False) -> bool:
+            needs, expr = meta[job]
+            has_status_fn = any(fn in expr for fn in ("always()", "cancelled()", "success()", "failure()"))
+            if not has_status_fn:
+                if is_cancelled or any(needs_ctx[dep]["result"] != "success" for dep in needs):
+                    return False
+            return eval_expr(expr, inputs=inputs, needs_ctx=needs_ctx, is_cancelled=is_cancelled)
+
+        # Simulate all 3 platforms x 2 signing modes x 2 sign_updates x 2 publish combinations.
+        for platforms in ("linux", "macos", "linux,macos"):
+            has_linux = "linux" in platforms.split(",")
+            has_macos = "macos" in platforms.split(",")
+            for macos_signing in ("ad-hoc", "notarized"):
+                for sign_updates in (False, True):
+                    for publish_flag in (False, True):
+                        with self.subTest(
+                            platforms=platforms,
+                            macos_signing=macos_signing,
+                            sign_updates=sign_updates,
+                            publish=publish_flag,
+                        ):
+                            inputs = {
+                                "macos_signing": macos_signing,
+                                "sign_updates": sign_updates,
+                                "publish": publish_flag,
+                            }
+                            # Preflight refuses notarized on linux-only and sign_updates with ad-hoc macOS;
+                            # even if context were hypothetically forced to succeed, assemble stays consistent.
+                            preflight_valid = not (
+                                (not has_macos and macos_signing == "notarized")
+                                or (has_macos and sign_updates and macos_signing != "notarized")
+                            )
+                            needs_ctx: dict[str, dict] = {
+                                "context": {
+                                    "result": "success" if preflight_valid else "failure",
+                                    "outputs": {
+                                        "linux": "true" if has_linux else "false",
+                                        "macos": "true" if has_macos else "false",
+                                    },
+                                }
+                            }
+                            for job in ordered_jobs:
+                                ran = should_run(job, inputs=inputs, needs_ctx=needs_ctx)
+                                needs_ctx[job] = {"result": "success" if ran else "skipped", "outputs": {}}
+
+                            if not preflight_valid:
+                                for job in ordered_jobs:
+                                    self.assertEqual(needs_ctx[job]["result"], "skipped", job)
+                                continue
+
+                            self.assertEqual(needs_ctx["build-linux"]["result"], "success" if has_linux else "skipped")
+                            self.assertEqual(needs_ctx["build-macos"]["result"], "success" if has_macos else "skipped")
+                            self.assertEqual(
+                                needs_ctx["sign"]["result"],
+                                "success" if (has_macos and macos_signing == "notarized") else "skipped",
+                            )
+                            self.assertEqual(
+                                needs_ctx["sign-sparkle"]["result"],
+                                "success" if (sign_updates and has_macos and macos_signing == "notarized") else "skipped",
+                            )
+                            self.assertEqual(
+                                needs_ctx["sign-linux-updates"]["result"],
+                                "success" if (sign_updates and has_linux) else "skipped",
+                            )
+                            self.assertEqual(
+                                needs_ctx["sign-apt"]["result"],
+                                "success" if (sign_updates and has_linux) else "skipped",
+                            )
+                            self.assertEqual(needs_ctx["assemble"]["result"], "success")
+                            self.assertEqual(needs_ctx["publish"]["result"], "success" if publish_flag else "skipped")
+                            expect_post_pr = (
+                                has_linux and has_macos and macos_signing == "notarized" and sign_updates and publish_flag
+                            )
+                            self.assertEqual(
+                                needs_ctx["post-release-pr"]["result"],
+                                "success" if expect_post_pr else "skipped",
+                            )
+
+        # Negative cases: any required upstream failure, cancellation, or unexpected skip blocks assemble & publish.
+        full_inputs = {"macos_signing": "notarized", "sign_updates": True, "publish": True}
+        all_ok = {
+            "context": {"result": "success", "outputs": {"linux": "true", "macos": "true"}},
+            **{job: {"result": "success", "outputs": {}} for job in ordered_jobs[:6]},
+        }
+        self.assertTrue(should_run("assemble", inputs=full_inputs, needs_ctx=all_ok))
+        self.assertFalse(should_run("assemble", inputs=full_inputs, needs_ctx=all_ok, is_cancelled=True))
+        for bad_job in ("context", "build-linux", "build-macos", "sign", "sign-sparkle", "sign-linux-updates", "sign-apt"):
+            for bad_result in ("failure", "cancelled", "skipped"):
+                with self.subTest(bad_job=bad_job, bad_result=bad_result):
+                    mutated = copy.deepcopy(all_ok)
+                    mutated[bad_job]["result"] = bad_result
+                    self.assertFalse(should_run("assemble", inputs=full_inputs, needs_ctx=mutated))
+                    mutated["assemble"] = {"result": "skipped", "outputs": {}}
+                    self.assertFalse(should_run("publish", inputs=full_inputs, needs_ctx=mutated))
+                    mutated["publish"] = {"result": "skipped", "outputs": {}}
+                    self.assertFalse(should_run("post-release-pr", inputs=full_inputs, needs_ctx=mutated))
+
 
 if __name__ == "__main__":
     unittest.main()
