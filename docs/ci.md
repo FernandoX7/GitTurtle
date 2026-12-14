@@ -3175,6 +3175,17 @@ cache writes (`gh cache list --limit 100` unchanged at `6` entries /
     `469.24 MiB` (matching seed run `49200156265`: `297.88 MiB`, `435.34 MiB`,
     `468.93 MiB`). `Package transfer` verified both Linux release artifacts
     (`ubuntu-24.04` `31s`, `ubuntu-24.04-arm` `36s`).
+- **Post-merge warm `main` confirmation (run `49209310941` on `09699952`):**
+  After PR #294 squash-merged to `main` (`09699952`), the post-merge `main`
+  Quality run
+  [49209310941](https://github.com/FernandoX7/GitTurtle/actions/runs/49209310941)
+  passed 100% (`26/26` active jobs green; `Development tooling`, `Website`, and
+  `Image privacy` skipped) in **`12m52s` (`772s`)** with **`8/8`
+  `cache-hit=true`** (`rust-build-macos` `7m16s`, `rust-build-ubuntu` `4m43s`,
+  `rust-build-arch` `4m22s`, `rust-release-macos` `8m10s`, `rust-release-linux`
+  x64 `4m21s` / ARM64 `5m27s`). Exact cache hits skipped `finish` writes
+  (`CI_RUST_CACHE_HIT=true`), keeping `gh cache list --limit 100` unchanged at
+  **`6` entries / `4,494.70 MiB` (`4.39 GiB` / `10.00 GiB`)**.
 
 ## Security review and historical scanning
 
