@@ -18,6 +18,8 @@
 //! each), text length (u32), parse, render and text times in microseconds (u32
 //! each), exactly width × height × 4 straight RGBA bytes, then the UTF-8 text.
 
+#![forbid(unsafe_code)]
+
 use std::io::{self, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 

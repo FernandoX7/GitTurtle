@@ -5187,4 +5187,99 @@ mod tests {
                 .all(|e| e.path != Path::new("nested_repo/"))
         );
     }
+
+    #[test]
+    fn write_and_push_command_policies_preserve_user_config_and_disable_force() {
+        let dir = tempfile::tempdir().unwrap();
+        let cmd = normal_command(GitTarget::unconfined(dir.path()));
+        let args: Vec<&str> = cmd.get_args().filter_map(|a| a.to_str()).collect();
+        assert!(args.contains(&"--no-pager"));
+        assert!(args.contains(&"core.fsmonitor=false"));
+        assert!(args.contains(&"protocol.ext.allow=never"));
+        assert!(
+            !args.contains(&"credential.helper="),
+            "explicit write command must preserve user credential helpers"
+        );
+        let envs: std::collections::HashMap<&std::ffi::OsStr, Option<&std::ffi::OsStr>> =
+            cmd.get_envs().collect();
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("GIT_TERMINAL_PROMPT")),
+            Some(&Some(std::ffi::OsStr::new("0")))
+        );
+        assert!(
+            !envs.contains_key(std::ffi::OsStr::new("GIT_CONFIG_NOSYSTEM")),
+            "explicit write command must preserve system/global Git config, identity, hooks, and signing"
+        );
+        for scrubbed in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_COMMON_DIR",
+            "GIT_INDEX_FILE",
+            "GIT_OPTIONAL_LOCKS",
+        ] {
+            assert_eq!(
+                envs.get(std::ffi::OsStr::new(scrubbed)),
+                Some(&None),
+                "write command must scrub inherited {scrubbed}"
+            );
+        }
+
+        let push = push_arguments("origin", "main", "main", false);
+        assert!(push.iter().any(|a| a == "--no-force"));
+        assert!(push.iter().any(|a| a == "--no-force-with-lease"));
+        assert!(push.iter().any(|a| a == "--no-follow-tags"));
+        assert!(push.iter().any(|a| a == "--recurse-submodules=no"));
+        assert!(push.iter().any(|a| a == "remote.origin.mirror=false"));
+        assert!(push.iter().any(|a| a == "push.followTags=false"));
+        assert!(!push.iter().any(|a| a == "--set-upstream"));
+
+        let push_up = push_arguments("origin", "feat", "feat", true);
+        assert!(push_up.iter().any(|a| a == "--set-upstream"));
+
+        let passive_cfg = passive_user_config_command(dir.path());
+        let passive_args: Vec<&str> = passive_cfg.get_args().filter_map(|a| a.to_str()).collect();
+        assert!(passive_args.contains(&"--no-pager"));
+        assert!(passive_args.contains(&"--no-optional-locks"));
+        assert!(passive_args.contains(&"core.fsmonitor=false"));
+        assert!(passive_args.contains(&"gc.auto=0"));
+        assert!(passive_args.contains(&"maintenance.auto=false"));
+        assert!(passive_args.contains(&"protocol.allow=never"));
+        assert!(passive_args.contains(&"credential.helper="));
+        let passive_envs: std::collections::HashMap<&std::ffi::OsStr, Option<&std::ffi::OsStr>> =
+            passive_cfg.get_envs().collect();
+        assert_eq!(
+            passive_envs.get(std::ffi::OsStr::new("GIT_OPTIONAL_LOCKS")),
+            Some(&Some(std::ffi::OsStr::new("0")))
+        );
+        assert_eq!(
+            passive_envs.get(std::ffi::OsStr::new("GIT_NO_LAZY_FETCH")),
+            Some(&Some(std::ffi::OsStr::new("1")))
+        );
+        assert_eq!(
+            passive_envs.get(std::ffi::OsStr::new("GIT_TERMINAL_PROMPT")),
+            Some(&Some(std::ffi::OsStr::new("0")))
+        );
+        assert_eq!(
+            passive_envs.get(std::ffi::OsStr::new("GIT_ASKPASS")),
+            Some(&Some(std::ffi::OsStr::new("")))
+        );
+        assert_eq!(
+            passive_envs.get(std::ffi::OsStr::new("SSH_ASKPASS")),
+            Some(&Some(std::ffi::OsStr::new("")))
+        );
+        for scrubbed in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_COMMON_DIR",
+            "GIT_INDEX_FILE",
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_PARAMETERS",
+        ] {
+            assert_eq!(
+                passive_envs.get(std::ffi::OsStr::new(scrubbed)),
+                Some(&None),
+                "passive user-config command must scrub inherited {scrubbed}"
+            );
+        }
+    }
 }
