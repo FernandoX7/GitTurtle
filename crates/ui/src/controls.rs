@@ -866,6 +866,8 @@ impl ActivationKey {
 /// synthetic repeats without an intervening `KeyUpEvent` (X11), and modified
 /// chords (`Cmd+Enter`, `Ctrl+Space`, etc.). Call [`Self::reset`] on focus-out
 /// or window deactivation so a lost `KeyUpEvent` can never stick the latch.
+/// For window-wide Enter suppression across dialog open/close transitions,
+/// pair with `gpui_kit::base::enter_press_is_repeat(window, cx)`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OncePerPressLatch {
     enter_down: bool,
@@ -875,6 +877,7 @@ pub struct OncePerPressLatch {
 impl OncePerPressLatch {
     /// Records an unmodified physical `Enter` or `Space` press and returns
     /// `Some(key)` once until the matching [`Self::on_key_up`] or [`Self::reset`].
+    #[must_use]
     pub fn on_key_down(&mut self, event: &KeyDownEvent) -> Option<ActivationKey> {
         if event.keystroke.modifiers.modified() {
             return None;
@@ -912,6 +915,7 @@ impl OncePerPressLatch {
     }
 
     /// Whether either `Enter` or `Space` is currently latched.
+    #[must_use]
     pub fn is_latched(&self) -> bool {
         self.enter_down || self.space_down
     }
@@ -921,6 +925,7 @@ impl OncePerPressLatch {
 mod once_per_press_tests {
     use super::*;
     use core::prelude::v1::test;
+    use gpui_kit::{Context, Render, TestAppContext};
 
     fn down(key: &'static str, is_held: bool) -> KeyDownEvent {
         KeyDownEvent {
@@ -939,6 +944,10 @@ mod once_per_press_tests {
     #[test]
     fn suppresses_held_and_x11_synthetic_repeats_and_rearms_on_key_up() {
         let mut latch = OncePerPressLatch::default();
+        // A held repeat arriving before any press on this control must not activate or stick the latch.
+        assert_eq!(latch.on_key_down(&down("enter", true)), None);
+        assert!(!latch.is_latched());
+
         assert_eq!(
             latch.on_key_down(&down("enter", false)),
             Some(ActivationKey::Enter)
@@ -954,6 +963,13 @@ mod once_per_press_tests {
         );
         assert_eq!(latch.on_key_down(&down("space", false)), None);
 
+        // Non-activation keys neither fire nor clear latched keys.
+        for other in ["escape", "tab", "a"] {
+            assert_eq!(latch.on_key_down(&down(other, false)), None, "{other}");
+            assert!(!latch.on_key_up(&up(other)), "{other}");
+        }
+        assert!(latch.is_latched());
+
         assert!(latch.on_key_up(&up("enter")));
         assert!(!latch.on_key_up(&up("enter")));
         assert!(latch.is_latched(), "space remains latched");
@@ -961,8 +977,9 @@ mod once_per_press_tests {
             latch.on_key_down(&down("enter", false)),
             Some(ActivationKey::Enter)
         );
-        assert!(latch.on_key_up(&up("enter")));
-        assert!(latch.on_key_up(&up("space")));
+        // Releasing with a modifier held must still clear the latch so it cannot stick.
+        assert!(latch.on_key_up(&up("shift-enter")));
+        assert!(latch.on_key_up(&up("cmd-space")));
         assert!(!latch.is_latched());
     }
 
@@ -985,5 +1002,78 @@ mod once_per_press_tests {
             latch.on_key_down(&down("enter", false)),
             Some(ActivationKey::Enter)
         );
+    }
+
+    struct LatchHarness {
+        primary: gpui_kit::FocusHandle,
+        other: gpui_kit::FocusHandle,
+        latch: OncePerPressLatch,
+        activations: usize,
+        _focus_sub: gpui_kit::Subscription,
+    }
+
+    impl Render for LatchHarness {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            gpui_kit::div()
+                .child(
+                    gpui_kit::div()
+                        .id("primary")
+                        .track_focus(&self.primary)
+                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, _| {
+                            if this.latch.on_key_down(event).is_some() {
+                                this.activations += 1;
+                            }
+                        }))
+                        .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
+                            this.latch.on_key_up(event);
+                        })),
+                )
+                .child(gpui_kit::div().id("other").track_focus(&self.other))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn gpui_focus_out_resets_latch_so_returning_press_activates(cx: &mut TestAppContext) {
+        let (view, vcx) = cx.add_window_view(|window, cx| {
+            let primary = cx.focus_handle();
+            let other = cx.focus_handle();
+            let focus_sub =
+                cx.on_focus_out(&primary, window, |this: &mut LatchHarness, _, _, _| {
+                    this.latch.reset();
+                });
+            LatchHarness {
+                primary,
+                other,
+                latch: OncePerPressLatch::default(),
+                activations: 0,
+                _focus_sub: focus_sub,
+            }
+        });
+        let (primary, other) = view.read_with(vcx, |v, _| (v.primary.clone(), v.other.clone()));
+        vcx.update(|window, cx| {
+            window.activate_window();
+            window.focus(&primary, cx);
+        });
+        crate::test_support::draw(vcx);
+
+        // Press Enter, then receive OS held repeat and X11 unflagged repeat without KeyUp.
+        vcx.simulate_event(down("enter", false));
+        vcx.simulate_event(down("enter", true));
+        vcx.simulate_event(down("enter", false));
+        assert_eq!(view.read_with(vcx, |v, _| v.activations), 1);
+        assert!(view.read_with(vcx, |v, _| v.latch.is_latched()));
+
+        // Move focus away before KeyUp arrives; on_focus_out clears the latch.
+        vcx.update(|window, cx| window.focus(&other, cx));
+        crate::test_support::draw(vcx);
+        assert!(!view.read_with(vcx, |v, _| v.latch.is_latched()));
+
+        // Return focus and press Enter again: must activate immediately rather than sticking.
+        vcx.update(|window, cx| window.focus(&primary, cx));
+        crate::test_support::draw(vcx);
+        vcx.simulate_event(down("enter", false));
+        vcx.simulate_event(up("enter"));
+        assert_eq!(view.read_with(vcx, |v, _| v.activations), 2);
+        assert!(!view.read_with(vcx, |v, _| v.latch.is_latched()));
     }
 }
