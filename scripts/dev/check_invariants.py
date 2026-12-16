@@ -19,8 +19,8 @@ Checks crate-level, Rust, CI, and tooling boundaries in <0.2 s without Cargo:
    or `std::thread::sleep`; UI crates guard macOS-specific copy behind
    `cfg(target_os = "macos")`; production code never uses `.partial_cmp().unwrap()`.
 7. Zero `retries` attributes on `#[gpui::test]` / `#[gpui_kit::test]`, and no
-   `set_scale_factor(...)` immediately before a `for` loop calling
-   `simulate_resize(...)` without re-applying scale inside the loop.
+   non-2.0 `set_scale_factor(...)` clobbered by a subsequent `simulate_resize(...)`
+   (direct or inside a `for`/`while`/`loop` without re-applying scale afterward).
 8. Third-party GitHub Actions are pinned to 40-hex commit SHAs.
 9. Core automation Python scripts (`scripts/dev/`, `scripts/ci/`, `scripts/gate.py`,
    `scripts/check-*.py`) remain strictly Python stdlib-only.
@@ -102,7 +102,24 @@ UNWRAP_OR_EXPECT_RE = re.compile(r"\s*\.\s*(?:unwrap|expect)\s*\(")
 GPUI_TEST_RETRIES_RE = re.compile(r"#\s*\[\s*(?:::)?(?:gpui|gpui_kit)::test\s*\([^]]*\bretries\b[^]]*\)\s*\]")
 SET_SCALE_FACTOR_RE = re.compile(r"\.set_scale_factor\s*\(")
 SIMULATE_RESIZE_RE = re.compile(r"\.simulate_resize\s*\(")
-FOR_KW_RE = re.compile(r"\bfor\b")
+SCALE_SPLIT_TOKEN_RE = re.compile(r"[()\[\]{};]")
+LOOP_START_RE = re.compile(r"(?:'[A-Za-z_][A-Za-z0-9_]*\s*:\s*)?(?:for|while|loop)\b")
+HEADER_EXPR_CONTROL_RE = re.compile(r"(?:'[A-Za-z_][A-Za-z0-9_]*\s*:\s*)?(?:for|while)\b|if\b|match\b")
+HEADER_BLOCK_PREFIX_RE = re.compile(r"(?:\b(?:in|if|while|match)|[=(,+\-*/&|!<>])$")
+SCALE_TWO_RE = re.compile(r"^\s*2(?:\.0*)?(?:_?f32)?\s*$")
+PURE_SETUP_RE = re.compile(r"^\s*(?:let\b|const\b)")
+APPLY_TEXT_OR_SETTINGS_RE = re.compile(
+    r"\b(?:apply_text_sizes|sync_text_sizes|store_text_sizes|set_reduce_motion|set_more_contrast)\s*\("
+)
+STMT_ITEM_START_RE = re.compile(
+    r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+)?"
+    r"(?:fn|struct|enum|union|trait|impl|mod|type|macro_rules!|extern)\b"
+)
+STMT_CONTROL_START_RE = re.compile(
+    r"^\s*(?:(?:'[A-Za-z_][A-Za-z0-9_]*\s*:\s*)?(?:for|while|loop)\b"
+    r"|if\b|match\b|\{|unsafe\s*\{|async\s*(?:move\s*)?\{)"
+)
+SYNC_UPDATE_CALL_RE = re.compile(r"\.(?:update|update_window|update_in|update_entity)\s*\($")
 UNSAFE_KW_RE = re.compile(r"\bunsafe\b")
 MACOS_COPY_LITERAL_RE = re.compile(
     r'"(?:\\.|[^"\\])*(?:this Mac|Keychain|Finder|Cmd\+|Command\+|Command-)(?:\\.|[^"\\])*"'
@@ -472,63 +489,258 @@ def _find_partial_cmp_panics(no_strings: str) -> list[int]:
     return hits
 
 
-def _find_scale_before_resize_loops(no_strings: str) -> list[int]:
-    """Return byte offsets where `.set_scale_factor(...)` immediately precedes a
-    `for` loop that calls `.simulate_resize(...)` without re-applying
-    `.set_scale_factor(...)` inside the loop body.
+def _extract_paren_arg(no_strings: str, open_paren_end: int) -> tuple[str, int] | None:
+    depth = 1
+    cursor = open_paren_end
+    n = len(no_strings)
+    while cursor < n and depth > 0:
+        ch = no_strings[cursor]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        cursor += 1
+    if depth != 0:
+        return None
+    return no_strings[open_paren_end : cursor - 1], cursor
+
+
+def _mask_deferred_closures(stmt: str) -> str:
+    """Blank closure bodies that are not direct arguments of synchronous `.update*(...)` calls."""
+    chars = list(stmt)
+    n = len(stmt)
+    i = 0
+    while i < n:
+        if stmt[i] == "|":
+            is_zero_arg = i + 1 < n and stmt[i + 1] == "|"
+            if is_zero_arg and i > 0 and stmt[i - 1] == "|":
+                i += 1
+                continue
+            prev = stmt[:i].rstrip()
+            for kw in ("move", "async"):
+                if prev.endswith(kw) and (
+                    len(prev) == len(kw)
+                    or not (prev[-len(kw) - 1].isalnum() or prev[-len(kw) - 1] == "_")
+                ):
+                    prev = prev[: -len(kw)].rstrip()
+            starts_deferred = (
+                prev.endswith("=")
+                or prev.endswith("[")
+                or prev.endswith(",")
+                or (prev.endswith("(") and not SYNC_UPDATE_CALL_RE.search(prev))
+            )
+            if starts_deferred:
+                end_params = i + 1 if is_zero_arg else stmt.find("|", i + 1)
+                if end_params != -1 and "\n" not in stmt[i:end_params]:
+                    body = end_params + 1
+                    while body < n and stmt[body].isspace():
+                        body += 1
+                    if stmt.startswith("->", body):
+                        brace = stmt.find("{", body)
+                        if brace != -1:
+                            body = brace
+                    if body < n and stmt[body] == "{":
+                        body_end = _match_balanced_block(stmt, body)
+                    else:
+                        p = b = c = 0
+                        body_end = body
+                        while body_end < n:
+                            ch = stmt[body_end]
+                            if ch == "(":
+                                p += 1
+                            elif ch == ")":
+                                if p == 0:
+                                    break
+                                p -= 1
+                            elif ch == "[":
+                                b += 1
+                            elif ch == "]":
+                                if b == 0:
+                                    break
+                                b -= 1
+                            elif ch == "{":
+                                c += 1
+                            elif ch == "}":
+                                if c == 0:
+                                    break
+                                c -= 1
+                            elif ch in ",;" and p == 0 and b == 0 and c == 0:
+                                break
+                            body_end += 1
+                    for k in range(body, min(body_end, n)):
+                        if chars[k] != "\n":
+                            chars[k] = " "
+                    i = max(body_end, i + 1)
+                    continue
+        i += 1
+    return "".join(chars)
+
+
+def _split_block_statements(no_strings: str, start: int, end: int) -> list[tuple[int, int]]:
+    """Split a Rust block interior into lexical top-level statements without crossing `}`."""
+    stmts: list[tuple[int, int]] = []
+    i = start
+    while i < end and no_strings[i].isspace():
+        i += 1
+    stmt_start = i
+    paren = bracket = brace = 0
+    block_open_stack: list[int] = []
+    for sym in SCALE_SPLIT_TOKEN_RE.finditer(no_strings, stmt_start, end):
+        pos = sym.start()
+        if pos < stmt_start:
+            continue
+        ch = sym.group(0)
+        if ch == "(":
+            paren += 1
+        elif ch == ")":
+            paren = max(0, paren - 1)
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]":
+            bracket = max(0, bracket - 1)
+        elif ch == "{":
+            if paren == 0 and bracket == 0:
+                block_open_stack.append(pos)
+            brace += 1
+        elif ch == "}":
+            if brace > 0:
+                brace -= 1
+                open_pos = (
+                    block_open_stack.pop()
+                    if (paren == 0 and bracket == 0 and block_open_stack)
+                    else -1
+                )
+                if brace == 0 and paren == 0 and bracket == 0:
+                    j = pos + 1
+                    while j < end and no_strings[j].isspace():
+                        j += 1
+                    body_start = min(_skip_outer_attrs(no_strings, stmt_start), pos + 1)
+                    stmt_prefix = no_strings[body_start : pos + 1]
+                    is_block_stmt = bool(
+                        STMT_CONTROL_START_RE.match(stmt_prefix) or STMT_ITEM_START_RE.match(stmt_prefix)
+                    )
+                    if is_block_stmt:
+                        if j < end and no_strings.startswith("else", j) and (
+                            j + 4 == end or not (no_strings[j + 4].isalnum() or no_strings[j + 4] == "_")
+                        ):
+                            continue
+                        if j < end and no_strings[j] in ".;?,":
+                            continue
+                        if (
+                            j < end
+                            and no_strings[j] == "{"
+                            and open_pos >= body_start
+                            and HEADER_EXPR_CONTROL_RE.match(stmt_prefix)
+                            and HEADER_BLOCK_PREFIX_RE.search(no_strings[body_start:open_pos].rstrip())
+                        ):
+                            continue
+                        stmts.append((stmt_start, pos + 1))
+                        stmt_start = j
+        elif ch == ";" and paren == 0 and bracket == 0 and brace == 0:
+            stmts.append((stmt_start, pos + 1))
+            j = pos + 1
+            while j < end and no_strings[j].isspace():
+                j += 1
+            stmt_start = j
+    if stmt_start < end and no_strings[stmt_start:end].strip():
+        stmts.append((stmt_start, end))
+    return stmts
+
+
+def _find_top_level_blocks(no_strings: str, start: int, end: int) -> list[tuple[int, int]]:
+    blocks: list[tuple[int, int]] = []
+    i = start
+    while i < end:
+        pos = no_strings.find("{", i, end)
+        if pos == -1:
+            break
+        block_end = _match_balanced_block(no_strings, pos)
+        blocks.append((pos + 1, min(block_end - 1, end)))
+        i = block_end
+    return blocks
+
+
+def _last_scale_after_resize(body: str) -> bool:
+    resizes = list(SIMULATE_RESIZE_RE.finditer(body))
+    if not resizes:
+        return True
+    scales = list(SET_SCALE_FACTOR_RE.finditer(body))
+    if not scales:
+        return False
+    return scales[-1].start() > resizes[-1].start()
+
+
+def _find_scale_before_resize(no_strings: str) -> list[int]:
+    """Return byte offsets where a non-`2.0` `.set_scale_factor(...)` is clobbered
+    by a subsequent `.simulate_resize(...)` in the same lexical block (either directly
+    or inside a following `for`/`while`/`loop` that never re-applies scale after resize).
 
     GPUI's `VisualTestContext::simulate_resize` resets the test display scale to
-    `2.0`, so setting scale before a width-sweep `for` loop silently tests `2.0`
-    on every iteration instead of the intended scale.
+    `2.0`, so setting a custom scale before resizing silently tests `2.0` instead
+    of the intended scale.
     """
     hits: list[int] = []
-    n = len(no_strings)
-    for match in SET_SCALE_FACTOR_RE.finditer(no_strings):
-        # Advance past balanced arguments of `.set_scale_factor(...)`.
-        depth = 1
-        cursor = match.end()
-        while cursor < n and depth > 0:
-            ch = no_strings[cursor]
-            if ch == "(":
-                depth += 1
-            elif ch == ")":
-                depth -= 1
-            cursor += 1
-        if depth != 0:
-            continue
-        # Advance past the enclosing statement (including `cx.update(|w, _| ...);`
-        # or `cx.update(|w, _| { ...; });`).
-        while cursor < n and no_strings[cursor] in " \t\r\n)};":
-            cursor += 1
-        if not FOR_KW_RE.match(no_strings, cursor):
-            continue
-        # Find the opening `{` of the `for` loop body.
-        brace = cursor
-        paren = 0
-        bracket = 0
-        while brace < n:
-            ch = no_strings[brace]
-            if ch == "(":
-                paren += 1
-            elif ch == ")":
-                paren = max(0, paren - 1)
-            elif ch == "[":
-                bracket += 1
-            elif ch == "]":
-                bracket = max(0, bracket - 1)
-            elif ch == "{" and paren == 0 and bracket == 0:
+
+    def analyze(start: int, end: int) -> None:
+        block_slice = no_strings[start:end]
+        if "set_scale_factor" not in block_slice or "simulate_resize" not in block_slice:
+            return
+        stmts = _split_block_statements(no_strings, start, end)
+        for st, en in stmts:
+            stmt_slice = no_strings[st:en]
+            if "set_scale_factor" in stmt_slice and "simulate_resize" in stmt_slice:
+                for b_st, b_en in _find_top_level_blocks(no_strings, st, en):
+                    analyze(b_st, b_en)
+
+        for idx, (st, en) in enumerate(stmts):
+            body_st = min(_skip_outer_attrs(no_strings, st), en)
+            stmt_text = no_strings[body_st:en]
+            if STMT_ITEM_START_RE.match(stmt_text) or STMT_CONTROL_START_RE.match(stmt_text):
+                continue
+            sync_text = _mask_deferred_closures(stmt_text)
+            scale_matches = list(SET_SCALE_FACTOR_RE.finditer(sync_text))
+            if not scale_matches:
+                continue
+            match = scale_matches[-1]
+            extracted = _extract_paren_arg(sync_text, match.end())
+            if extracted is None:
+                continue
+            arg, _ = extracted
+            abs_offset = body_st + match.start()
+            is_reset_to_two = bool(SCALE_TWO_RE.match(arg))
+
+            if not is_reset_to_two and any(
+                r.start() > match.start() for r in SIMULATE_RESIZE_RE.finditer(sync_text)
+            ):
+                hits.append(abs_offset)
+                continue
+
+            for next_st, next_en in stmts[idx + 1 :]:
+                next_body_st = min(_skip_outer_attrs(no_strings, next_st), next_en)
+                next_text = no_strings[next_body_st:next_en]
+                next_sync = _mask_deferred_closures(next_text)
+                if not (STMT_ITEM_START_RE.match(next_text) or STMT_CONTROL_START_RE.match(next_text)):
+                    if SET_SCALE_FACTOR_RE.search(next_sync) and not SIMULATE_RESIZE_RE.search(next_sync):
+                        break
+                if LOOP_START_RE.match(next_text):
+                    if (
+                        not is_reset_to_two
+                        and SIMULATE_RESIZE_RE.search(next_text)
+                        and not _last_scale_after_resize(next_text)
+                    ):
+                        hits.append(abs_offset)
+                    break
+                if not (STMT_ITEM_START_RE.match(next_text) or STMT_CONTROL_START_RE.match(next_text)):
+                    if SIMULATE_RESIZE_RE.search(next_sync):
+                        if not is_reset_to_two and not _last_scale_after_resize(next_sync):
+                            hits.append(abs_offset)
+                        break
+                if PURE_SETUP_RE.match(next_text) or APPLY_TEXT_OR_SETTINGS_RE.search(next_sync):
+                    continue
                 break
-            elif ch == ";" and paren == 0 and bracket == 0:
-                brace = n
-                break
-            brace += 1
-        if brace >= n or no_strings[brace] != "{":
-            continue
-        loop_end = _match_balanced_block(no_strings, brace)
-        loop_body = no_strings[brace:loop_end]
-        if SIMULATE_RESIZE_RE.search(loop_body) and not SET_SCALE_FACTOR_RE.search(loop_body):
-            hits.append(match.start())
-    return hits
+
+    analyze(0, len(no_strings))
+    return sorted(set(hits))
 
 
 def _offset_in_spans(offset: int, spans: list[tuple[int, int]]) -> bool:
@@ -1272,7 +1484,7 @@ def check_repo(root: Path) -> list[Violation]:
                                 )
                             )
                     if need_scale_order:
-                        for offset in _find_scale_before_resize_loops(no_strings):
+                        for offset in _find_scale_before_resize(no_strings):
                             violations.append(
                                 Violation(
                                     rel_test,
@@ -1307,7 +1519,7 @@ def check_repo(root: Path) -> list[Violation]:
                             )
                         )
                 if need_scale_order:
-                    for offset in _find_scale_before_resize_loops(test_clean):
+                    for offset in _find_scale_before_resize(test_clean):
                         violations.append(
                             Violation(
                                 rel,
@@ -1484,7 +1696,7 @@ def main(argv: list[str] | None = None) -> int:
     print(
         "Architectural invariants passed: crate safety & boundaries, workspace manifests/profiles, "
         'Command::new("git")/passive/redaction policies, preview/headless purity & 3D/unsafe confinement, '
-        "updater sanitization, prefs forward-compat, UI render/copy/partial_cmp/test-retries guards, "
+        "updater sanitization, prefs forward-compat, UI render/copy/partial_cmp/test-retries/scale-order guards, "
         "CI SHA pinning, stdlib-only scripts, concise AGENTS.md, and adapter sync."
     )
     return 0

@@ -771,9 +771,9 @@ async fn a_failure_moves_neither_download_and_marks_its_own(cx: &mut gpui_kit::T
         cx.update(|window, _| window.set_scale_factor(2.));
     };
     let wide = |cx: &mut VisualTestContext| {
-        cx.update(|window, _| window.set_scale_factor(initial));
-        cx.update(|window, cx| appearance::apply_text_sizes(13, 12, window, cx));
         cx.simulate_resize(size(px(1480.), px(973.)));
+        cx.update(|window, cx| appearance::apply_text_sizes(13, 12, window, cx));
+        cx.update(|window, _| window.set_scale_factor(initial));
     };
     shown(cx);
     assert!(
@@ -959,9 +959,9 @@ async fn a_failure_s_glyph_and_tooltips_say_what_is_drawn(cx: &mut gpui_kit::Tes
         hover_shows(cx, "download-lfs-side-1", &failed),
         "on the shared line Download After…'s tooltip names it with the failure"
     );
-    cx.update(|window, _| window.set_scale_factor(initial));
-    cx.update(|window, cx| appearance::apply_text_sizes(13, 12, window, cx));
     cx.simulate_resize(size(px(1480.), px(973.)));
+    cx.update(|window, cx| appearance::apply_text_sizes(13, 12, window, cx));
+    cx.update(|window, _| window.set_scale_factor(initial));
     shown(cx);
     assert!(
         hover_shows(cx, "lfs-download-failure", &named)
