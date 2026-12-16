@@ -544,6 +544,74 @@ class CheckInvariantsTests(unittest.TestCase):
                 violations,
             )
 
+    def test_gpui_test_scale_before_resize_loop_invariant(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _make_clean_repo(repo)
+            target = repo / "crates/ui/src/scale_order_tests.rs"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    fn bad_inline() {\n"
+                "        for scale in [1.0, 1.5] {\n"
+                "            cx.update(|window, _| window.set_scale_factor(scale));\n"
+                "            for width in [480., 220.] {\n"
+                "                if width > 0. {\n"
+                "                    cx.simulate_resize(size(px(width), px(120.)));\n"
+                "                }\n"
+                "            }\n"
+                "        }\n"
+                "    }\n"
+                "    fn bad_block_closure() {\n"
+                "        cx.update(|window, _| {\n"
+                "            window.set_scale_factor(1.25);\n"
+                "        });\n"
+                "        for width in [300., 600.] {\n"
+                "            cx.simulate_resize(size(px(width), px(120.)));\n"
+                "        }\n"
+                "    }\n"
+                "    fn good_reapplies_inside_loop() {\n"
+                "        cx.update(|window, _| window.set_scale_factor(1.5));\n"
+                "        for width in [480., 220.] {\n"
+                "            cx.simulate_resize(size(px(width), px(120.)));\n"
+                "            cx.update(|window, _| window.set_scale_factor(1.5));\n"
+                "        }\n"
+                "    }\n"
+                "    fn good_uses_helper_and_comment() {\n"
+                "        // cx.update(|w, _| w.set_scale_factor(1.5));\n"
+                "        for width in [480., 220.] {\n"
+                "            cx.simulate_resize(size(px(width), px(120.)));\n"
+                "        }\n"
+                "        cx.update(|window, _| window.set_scale_factor(1.5));\n"
+                "        for width in [480., 220.] {\n"
+                "            resize_at_scale(cx, size(px(width), px(120.)), 1.5);\n"
+                "        }\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            int_test = repo / "crates/app/tests/scale_integration.rs"
+            int_test.parent.mkdir(parents=True, exist_ok=True)
+            int_test.write_text(
+                "fn t() {\n"
+                "    cx.update(|w, _| w.set_scale_factor(1.5));\n"
+                "    for w in [400., 600.] { cx.simulate_resize(size(px(w), px(200.))); }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            violations = check_invariants.check_repo(repo)
+            scale_hits = [(v.path, v.line) for v in violations if v.rule == "gpui-test-scale-order"]
+            self.assertEqual(
+                scale_hits,
+                [
+                    ("crates/ui/src/scale_order_tests.rs", 5),
+                    ("crates/ui/src/scale_order_tests.rs", 15),
+                    ("crates/app/tests/scale_integration.rs", 2),
+                ],
+                violations,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

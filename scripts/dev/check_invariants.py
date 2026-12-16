@@ -18,7 +18,9 @@ Checks crate-level, Rust, CI, and tooling boundaries in <0.2 s without Cargo:
 6. Production UI `fn render(` bodies never perform blocking I/O, process spawns,
    or `std::thread::sleep`; UI crates guard macOS-specific copy behind
    `cfg(target_os = "macos")`; production code never uses `.partial_cmp().unwrap()`.
-7. Zero `retries` attributes on `#[gpui::test]` / `#[gpui_kit::test]`.
+7. Zero `retries` attributes on `#[gpui::test]` / `#[gpui_kit::test]`, and no
+   `set_scale_factor(...)` immediately before a `for` loop calling
+   `simulate_resize(...)` without re-applying scale inside the loop.
 8. Third-party GitHub Actions are pinned to 40-hex commit SHAs.
 9. Core automation Python scripts (`scripts/dev/`, `scripts/ci/`, `scripts/gate.py`,
    `scripts/check-*.py`) remain strictly Python stdlib-only.
@@ -98,6 +100,9 @@ HEADLESS_FORBIDDEN_RE = re.compile(r"\b(?:std::net\b|(?:std::process::)?Command:
 PARTIAL_CMP_START_RE = re.compile(r"\.partial_cmp\s*\(")
 UNWRAP_OR_EXPECT_RE = re.compile(r"\s*\.\s*(?:unwrap|expect)\s*\(")
 GPUI_TEST_RETRIES_RE = re.compile(r"#\s*\[\s*(?:::)?(?:gpui|gpui_kit)::test\s*\([^]]*\bretries\b[^]]*\)\s*\]")
+SET_SCALE_FACTOR_RE = re.compile(r"\.set_scale_factor\s*\(")
+SIMULATE_RESIZE_RE = re.compile(r"\.simulate_resize\s*\(")
+FOR_KW_RE = re.compile(r"\bfor\b")
 UNSAFE_KW_RE = re.compile(r"\bunsafe\b")
 MACOS_COPY_LITERAL_RE = re.compile(
     r'"(?:\\.|[^"\\])*(?:this Mac|Keychain|Finder|Cmd\+|Command\+|Command-)(?:\\.|[^"\\])*"'
@@ -463,6 +468,65 @@ def _find_partial_cmp_panics(no_strings: str) -> list[int]:
                 depth -= 1
             cursor += 1
         if depth == 0 and UNWRAP_OR_EXPECT_RE.match(no_strings, cursor):
+            hits.append(match.start())
+    return hits
+
+
+def _find_scale_before_resize_loops(no_strings: str) -> list[int]:
+    """Return byte offsets where `.set_scale_factor(...)` immediately precedes a
+    `for` loop that calls `.simulate_resize(...)` without re-applying
+    `.set_scale_factor(...)` inside the loop body.
+
+    GPUI's `VisualTestContext::simulate_resize` resets the test display scale to
+    `2.0`, so setting scale before a width-sweep `for` loop silently tests `2.0`
+    on every iteration instead of the intended scale.
+    """
+    hits: list[int] = []
+    n = len(no_strings)
+    for match in SET_SCALE_FACTOR_RE.finditer(no_strings):
+        # Advance past balanced arguments of `.set_scale_factor(...)`.
+        depth = 1
+        cursor = match.end()
+        while cursor < n and depth > 0:
+            ch = no_strings[cursor]
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+            cursor += 1
+        if depth != 0:
+            continue
+        # Advance past the enclosing statement (including `cx.update(|w, _| ...);`
+        # or `cx.update(|w, _| { ...; });`).
+        while cursor < n and no_strings[cursor] in " \t\r\n)};":
+            cursor += 1
+        if not FOR_KW_RE.match(no_strings, cursor):
+            continue
+        # Find the opening `{` of the `for` loop body.
+        brace = cursor
+        paren = 0
+        bracket = 0
+        while brace < n:
+            ch = no_strings[brace]
+            if ch == "(":
+                paren += 1
+            elif ch == ")":
+                paren = max(0, paren - 1)
+            elif ch == "[":
+                bracket += 1
+            elif ch == "]":
+                bracket = max(0, bracket - 1)
+            elif ch == "{" and paren == 0 and bracket == 0:
+                break
+            elif ch == ";" and paren == 0 and bracket == 0:
+                brace = n
+                break
+            brace += 1
+        if brace >= n or no_strings[brace] != "{":
+            continue
+        loop_end = _match_balanced_block(no_strings, brace)
+        loop_body = no_strings[brace:loop_end]
+        if SIMULATE_RESIZE_RE.search(loop_body) and not SET_SCALE_FACTOR_RE.search(loop_body):
             hits.append(match.start())
     return hits
 
@@ -1192,17 +1256,31 @@ def check_repo(root: Path) -> list[Violation]:
         if tests_root.is_dir():
             for rs in sorted(tests_root.rglob("*.rs")):
                 raw = rs.read_text(encoding="utf-8", errors="replace")
-                if "retries" in raw and "::test" in raw:
+                need_retries = "retries" in raw and "::test" in raw
+                need_scale_order = "set_scale_factor" in raw and "simulate_resize" in raw
+                if need_retries or need_scale_order:
+                    rel_test = rs.relative_to(root).as_posix()
                     _, no_strings = sanitize_rust(raw, need_with_strings=False)
-                    for match in GPUI_TEST_RETRIES_RE.finditer(no_strings):
-                        violations.append(
-                            Violation(
-                                rs.relative_to(root).as_posix(),
-                                _line_number(no_strings, match.start()),
-                                "no-gpui-test-retries",
-                                "never commit `retries` on #[gpui::test]; fix the underlying race",
+                    if need_retries:
+                        for match in GPUI_TEST_RETRIES_RE.finditer(no_strings):
+                            violations.append(
+                                Violation(
+                                    rel_test,
+                                    _line_number(no_strings, match.start()),
+                                    "no-gpui-test-retries",
+                                    "never commit `retries` on #[gpui::test]; fix the underlying race",
+                                )
                             )
-                        )
+                    if need_scale_order:
+                        for offset in _find_scale_before_resize_loops(no_strings):
+                            violations.append(
+                                Violation(
+                                    rel_test,
+                                    _line_number(no_strings, offset),
+                                    "gpui-test-scale-order",
+                                    "call `set_scale_factor` after `simulate_resize` (or use `gitturtle_ui::test_support::resize_at_scale`); `simulate_resize` resets GPUI's test scale to 2.0",
+                                )
+                            )
 
         src_root = root / "crates" / crate_name / "src"
         if not src_root.is_dir():
@@ -1214,17 +1292,30 @@ def check_repo(root: Path) -> list[Violation]:
         test_only = discover_test_only_modules(src_root, contents)
         for rs, raw in contents.items():
             rel = rs.relative_to(root).as_posix()
-            if "retries" in raw and "::test" in raw:
-                _, retries_clean = sanitize_rust(raw, need_with_strings=False)
-                for match in GPUI_TEST_RETRIES_RE.finditer(retries_clean):
-                    violations.append(
-                        Violation(
-                            rel,
-                            _line_number(retries_clean, match.start()),
-                            "no-gpui-test-retries",
-                            "never commit `retries` on #[gpui::test]; fix the underlying race",
+            need_retries = "retries" in raw and "::test" in raw
+            need_scale_order = "set_scale_factor" in raw and "simulate_resize" in raw
+            if need_retries or need_scale_order:
+                _, test_clean = sanitize_rust(raw, need_with_strings=False)
+                if need_retries:
+                    for match in GPUI_TEST_RETRIES_RE.finditer(test_clean):
+                        violations.append(
+                            Violation(
+                                rel,
+                                _line_number(test_clean, match.start()),
+                                "no-gpui-test-retries",
+                                "never commit `retries` on #[gpui::test]; fix the underlying race",
+                            )
                         )
-                    )
+                if need_scale_order:
+                    for offset in _find_scale_before_resize_loops(test_clean):
+                        violations.append(
+                            Violation(
+                                rel,
+                                _line_number(test_clean, offset),
+                                "gpui-test-scale-order",
+                                "call `set_scale_factor` after `simulate_resize` (or use `gitturtle_ui::test_support::resize_at_scale`); `simulate_resize` resets GPUI's test scale to 2.0",
+                            )
+                        )
 
             resolved = rs.resolve()
             if resolved in test_only:
