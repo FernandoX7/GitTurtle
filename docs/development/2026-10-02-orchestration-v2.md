@@ -1,12 +1,14 @@
 # Orchestration v2 (plan of 2026-10-02)
 
+> **Superseded (2026-11-21 & 2026-12-16):** Historical plan only. The standalone unattended controller (`scripts/agent-loop.py`, `scripts/agent_loop/`, `scripts/operator/`) was retired by [ADR 0004](../decisions/0004-platform-agnostic-agent-architecture.md); see [docs/agent-guidance.md](../agent-guidance.md) and `docs/development/README.md` for the current workflow.
+
 The owner approved every item below on 2026-10-02 and delegated their design and order to the coordinator. This file is the plan and its acceptance; each item lands as its own PR, and the item's PR updates the guides it changes (`docs/development/README.md`, `docs/development/claude-code.md`, the skills and the agents). Mark an item done here, with its PR, when it lands.
 
 ## Why
 
 The finish-all run `20261001T183630Z-4fa29335` (queue `queue-2026-10-02.json`) accepted six tasks between 18:36 and 00:00 UTC on 2026-10-01. What it showed:
 
-- **The forced rebuild is the largest cost.** An evidence-gated task needs its frames on the base its candidate is rebuilt onto ("Evidence gated by its own commit" in the [README](README.md)). Every such task therefore spent one implementer attempt, a release build, a native re-check and a second `attest` on a patch that came back identical: 15 to 18 minutes per task, and one attempt each. `worktree-rows-ring-and-selection` needed all three attempts because of it.
+- **The forced rebuild is the largest cost.** An evidence-gated task needs its frames on the base its candidate is rebuilt onto ("Evidence gated by its own commit" in the README). Every such task therefore spent one implementer attempt, a release build, a native re-check and a second `attest` on a patch that came back identical: 15 to 18 minutes per task, and one attempt each. `worktree-rows-ring-and-selection` needed all three attempts because of it.
 - **Late failures waste evidence rounds.** The verifier only grades after the native attestation, so `worktree-rows-ring-and-selection` lost a whole evidence round to a test that asserted the builder flag rather than the AccessKit node.
 - **No channel to the next attempt.** The design review's certain fixes (DESIGN.md wording) could not ride the free rebuild, and a candidate wrote "Native evidence: pending" into `docs/validation.md` that only an instruction could have prevented.
 - **Brittle result parsing.** A security review passed with no findings, but wrote its JSON as text after a sentence, so the controller recorded `review_blocked`; a `resume` re-ran it.
@@ -215,7 +217,7 @@ Each item names its owner files, design and acceptance. Controller items change 
 
 ## What stays
 
-The evidence standard does not change: release builds of base and candidate in their own targets, `qa.py identity`, Mutter input on `:0`, privacy scans of committed bytes, a design review of visible changes, a dated validation entry naming every frame, and performance measured per [gitturtle-performance](../../.agents/skills/gitturtle-performance/SKILL.md). The verifier and the controller still own acceptance; implementers never grade their own work.
+The evidence standard does not change: release builds of base and candidate in their own targets, `qa.py identity`, Mutter input on `:0`, privacy scans of committed bytes, a design review of visible changes, a dated validation entry naming every frame, and performance measured per gitturtle-performance. The verifier and the controller still own acceptance; implementers never grade their own work.
 
 ## Status
 

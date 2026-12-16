@@ -754,7 +754,9 @@ impl GitTurtle {
             return;
         }
         self.invalidate_read();
-        let lineage = self.file_history.lineage.as_mut().unwrap();
+        let Some(lineage) = self.file_history.lineage.as_mut() else {
+            return;
+        };
         let request = lineage.begin(offset, position);
         let repository = lineage.repository.clone();
         let anchor = lineage.anchor.clone();

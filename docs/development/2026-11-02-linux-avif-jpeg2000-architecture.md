@@ -1,6 +1,6 @@
 # Linux AVIF and JPEG 2000 images: architecture review (2026-11-02)
 
-The [architecture review](architecture-review.md) of the second Linux parity item in [full Omarchy support](omarchy-full-support.md) (item 9): decoding AVIF and JPEG 2000 images on Linux, which macOS decodes through ImageIO, with the crates the owner chose on 2026-10-28 after the [research note](2026-10-28-linux-avif-heif-jpeg2000.md): `hayro-jpeg2000` for JPEG 2000; `mp4parse` (unmodified) and `dav1d` over the system libdav1d for AVIF, with size, thread and delay limits before decoding. HEIF/HEIC stays out by owner decision. Base revision: `1284f791`. Verdict: **both formats decode only inside GitTurtle's confined helper process**, the one built for [PDF pages](2026-11-02-linux-pdf-pages-architecture.md), extended with an image request: one helper per image, single-threaded, never in the app process. macOS keeps ImageIO. The independent [security review](security-review.md) decides the confinement questions in section 3 before implementation.
+The architecture review of the second Linux parity item in [full Omarchy support](omarchy-full-support.md) (item 9): decoding AVIF and JPEG 2000 images on Linux, which macOS decodes through ImageIO, with the crates the owner chose on 2026-10-28 after the [research note](2026-10-28-linux-avif-heif-jpeg2000.md): `hayro-jpeg2000` for JPEG 2000; `mp4parse` (unmodified) and `dav1d` over the system libdav1d for AVIF, with size, thread and delay limits before decoding. HEIF/HEIC stays out by owner decision. Base revision: `1284f791`. Verdict: **both formats decode only inside GitTurtle's confined helper process**, the one built for [PDF pages](2026-11-02-linux-pdf-pages-architecture.md), extended with an image request: one helper per image, single-threaded, never in the app process. macOS keeps ImageIO. The independent security review decides the confinement questions in section 3 before implementation.
 
 ## 1. Dependency refresh (checked 2026-11-02)
 
@@ -152,7 +152,7 @@ Prerequisite: PDF-T3 landed (the client enabled on both architectures). A2 is th
 
 ## 7. Security review of the design (2026-11-02)
 
-This is an independent [security review](security-review.md) of this design at `9454e246`, done before any code. It holds the design to the [PDF helper's review](2026-11-02-linux-pdf-pages-architecture.md#6-security-review-of-the-design-2026-11-02) and to that review's implementation (`crates/app/src/pdf_helper.rs`, `crates/preview/src/pdf_helper.rs`, `crates/app/tests/pdf_helper.rs`). Verdict: **acceptable with the corrections and requirements below**, which A1–A4 build and prove.
+This is an independent security review of this design at `9454e246`, done before any code. It holds the design to the [PDF helper's review](2026-11-02-linux-pdf-pages-architecture.md#6-security-review-of-the-design-2026-11-02) and to that review's implementation (`crates/app/src/pdf_helper.rs`, `crates/preview/src/pdf_helper.rs`, `crates/app/tests/pdf_helper.rs`). Verdict: **acceptable with the corrections and requirements below**, which A1–A4 build and prove.
 
 The confinement argument carries over unchanged. Whatever runs in the helper (libdav1d's C and assembly, dav1d-rs's 49 `unsafe` sites, `mp4parse`, `hayro-jpeg2000`) gets:
 - 10 s of time and 1 GiB of data;

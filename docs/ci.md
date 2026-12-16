@@ -90,12 +90,14 @@ For pull requests:
   `scripts/ci/libdav1d_elf.py` (the Linux ELF linkage and initializer inspector),
   and `scripts/ci/nextest_targets.py` (the fail-closed macOS nextest target
   selector).
-- Claude Code configuration (`.claude/**` and any file named `CLAUDE.md`) routes
-  like `AGENTS.md` and `.agents/`. No build or package reads it: the guidance check
-  validates its agents, skills, settings structure, hook paths and syntax and links,
-  and the `dev-tooling` suite in the tooling lane runs the hook and guard tests
-  (`test_claude_hooks`, `test_guards`).
-- Pure product edits (`crates/`, `vendor/` outside `AGENTS.md`/`CLAUDE.md`,
+- Multi-runtime agent adapters and hooks (`.agents/**`, `.claude/**`, `.codex/**`,
+  `scripts/dev/hooks/**`, and legacy shim removals `CLAUDE.md`/`GEMINI.md`/`.github/copilot-instructions.md`)
+  route like `AGENTS.md`. No build or package reads them: the guidance check
+  validates pure `AGENTS.md` compliance (zero vendor shims or deprecated `.gemini/`), canonical skills and roles,
+  generated Antigravity (`agy` CLI & App)/Claude/Codex adapters, runtime settings/hooks JSON, shared hook syntax, and links,
+  and the `dev-tooling` and `gate-tooling` suites run the hook and guard tests
+  (`test_agent_hooks`, `test_adapter_guidance`, `test_sync_adapters`, `test_guards`, `test_rm_hook`).
+- Pure product edits (`crates/`, `vendor/` outside `AGENTS.md`,
   `assets/`, `.cargo/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`,
   `deny.toml`, `typos.toml`) run the full `product` lane (formatting, single
   build + doctests per platform via `cargo nextest archive`, 4 macOS + 4 Ubuntu
@@ -211,10 +213,9 @@ After cleanup, restore the compatibility jobs **before** requiring their names:
    protections and retired CodeQL state; do not replay a stale settings snapshot.
 
 If a settings request has an uncertain result, read back the live state before
-another action. Never remove protection to clear a failed check. The independent
-[security review](development/security-review.md) is a development acceptance
-requirement. It is not an automated GitHub status check, and a successful Quality
-gate alone does not establish that the review happened.
+another action. Never remove protection to clear a failed check. Security review
+and the trust-boundary checks in [check_invariants.py](../scripts/dev/check_invariants.py)
+are development acceptance requirements alongside the Quality gate.
 
 ### Image privacy scan
 
@@ -3191,6 +3192,7 @@ cache writes (`gh cache list --limit 100` unchanged at `6` entries /
 
 CodeQL was retired at the maintainer's request. The [retirement record](ci-codeql.md)
 preserves the distinction between this scope change and measured CI optimization.
-The [security reviewer](development/security-review.md) checks actual trust
-boundaries before development acceptance; it does not publish per-finding PR
-comments. Preserve historical scan measurements as historical observations.
+Security review and [check_invariants.py](../scripts/dev/check_invariants.py)
+check actual trust boundaries before development acceptance; review does not
+publish per-finding PR comments. Preserve historical scan measurements as
+historical observations.

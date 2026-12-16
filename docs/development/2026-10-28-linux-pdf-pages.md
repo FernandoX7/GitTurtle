@@ -1,6 +1,6 @@
 # Linux PDF pages (2026-10-28)
 
-Research for the owner decision of 2026-10-28 in [full Omarchy support](omarchy-full-support.md) (item 9: Linux reaches feature parity with macOS where possible), using the [research template](research-template.md). Base revision: `c219a6f`.
+Research for the owner decision of 2026-10-28 in [full Omarchy support](omarchy-full-support.md) (item 9: Linux reaches feature parity with macOS where possible), using the research template. Base revision: `c219a6f`.
 
 ## Decision and scope
 
@@ -61,9 +61,9 @@ In-process, the same inputs abort GitTurtle or pressure the whole desktop. `catc
 
 The helper also gives Linux a property macOS lacks: the [contract](../document-previews.md#pdf-pages-and-text) says native calls "cannot be interrupted mid-call" and form no "hard wall-clock deadline or process-memory sandbox", whereas killing the helper is both.
 
-The cost is process start-up plus re-parsing per request. Either one helper per request, or a helper kept alive per open document (with hayro's `RenderCache`) and killed on cancellation, generation change or idle. The measurement below should decide between the two. Seccomp or Landlock confinement on top of the rlimits is a [security review](security-review.md) decision; the helper needs no filesystem or network access after it starts.
+The cost is process start-up plus re-parsing per request. Either one helper per request, or a helper kept alive per open document (with hayro's `RenderCache`) and killed on cancellation, generation change or idle. The measurement below should decide between the two. Seccomp or Landlock confinement on top of the rlimits is a security review decision; the helper needs no filesystem or network access after it starts.
 
-**In-process hayro** is the fallback if the [architecture review](architecture-review.md) rejects a helper. It must then document the abort risks above, and it should wait for upstream fixes to #1549, #1588 and #1610.
+**In-process hayro** is the fallback if the architecture review rejects a helper. It must then document the abort risks above, and it should wait for upstream fixes to #1549, #1588 and #1610.
 
 **Could change the recommendation:**
 
@@ -73,7 +73,7 @@ The cost is process start-up plus re-parsing per request. Either one helper per 
 
 ## Enforcement and acceptance
 
-- **Owners:** `crates/preview` gets a Linux backend behind the existing `decode_pdf_page` and `decode_pdf_page_text`, keeping every bound in `lib.rs`. `crates/app` gets the helper launch, protocol, limits and kill on the existing render lane, and any Linux wording that still describes PDFs as unavailable. Update [`docs/document-previews.md`](../document-previews.md), [`docs/file-previews.md`](../file-previews.md), [`crates/preview/AGENTS.md`](../../crates/preview/AGENTS.md), `THIRD_PARTY_NOTICES.md` and `docs/licenses/dependencies.json` (Foxit, Adobe CMap and CC0 notices). The architecture review applies (a new process boundary and scheduling), and the [security review](security-review.md) must pass before integration (a decoder of untrusted bytes).
+- **Owners:** `crates/preview` gets a Linux backend behind the existing `decode_pdf_page` and `decode_pdf_page_text`, keeping every bound in `lib.rs`. `crates/app` gets the helper launch, protocol, limits and kill on the existing render lane, and any Linux wording that still describes PDFs as unavailable. Update [`docs/document-previews.md`](../document-previews.md), [`docs/file-previews.md`](../file-previews.md), `crates/preview/AGENTS.md`, `THIRD_PARTY_NOTICES.md` and `docs/licenses/dependencies.json` (Foxit, Adobe CMap and CC0 notices). The architecture review applies (a new process boundary and scheduling), and the security review must pass before integration (a decoder of untrusted bytes).
 - **Behavior to keep:**
   - crop box, rotation and white background;
   - 1,000-px output edge, computed from `render_dimensions()` before rasterizing;

@@ -1,6 +1,6 @@
 # CI runners and Rust test tools: current facts (2026-11-18)
 
-Research for the CI clean-up, using the [research template](research-template.md). Every fact below was read on 2026-11-18 from the vendor's own page, documentation, changelog, source repository or GitHub's public API, without signing in to any service. Nothing was installed, built or changed, and no account was created. GitHub's own plan, billing and platform facts are in the sibling note `2026-11-18-ci-github-platform-facts.md`; this note covers third-party runners and Rust test tooling only. Prices are US dollars per minute unless a row says otherwise.
+Research for the CI clean-up, using the research template. Every fact below was read on 2026-11-18 from the vendor's own page, documentation, changelog, source repository or GitHub's public API, without signing in to any service. Nothing was installed, built or changed, and no account was created. GitHub's own plan, billing and platform facts are in the sibling note `2026-11-18-ci-github-platform-facts.md`; this note covers third-party runners and Rust test tooling only. Prices are US dollars per minute unless a row says otherwise.
 
 ## Decision and scope
 

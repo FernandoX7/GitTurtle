@@ -1,0 +1,48 @@
+{
+  "gitturtle-protect-paths": {
+    "PreToolUse": [
+      {
+        "matcher": "write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ../scripts/dev/hooks/protect_paths.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "gitturtle-rm-shapes": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ../scripts/dev/hooks/rm_shapes.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "gitturtle-stop-gate": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 ../scripts/dev/hooks/stop_gate.py",
+        "timeout": 180
+      }
+    ]
+  },
+  "gitturtle-reinject-task": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 ../scripts/dev/hooks/reinject_task.py",
+        "timeout": 10
+      }
+    ]
+  }
+}

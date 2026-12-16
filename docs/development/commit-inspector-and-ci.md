@@ -293,7 +293,7 @@ Validate a queue with:
 python3 scripts/agent-loop.py validate
 ```
 
-Follow the existing [run and resume procedure](README.md#run-the-controller) for
+Follow the historical run and resume procedure (unattended controller retired in November 2026; see [ADR 0004](../decisions/0004-platform-agnostic-agent-architecture.md)) for
 any future queue. As of September 23, 2026, this queue has no remaining runnable
 tasks: ten are integrated on `main` and `ci-codeql` is superseded. Its open
 checkpoints C0 to C4 need a real Mac, Apple credentials and hosted samples, which

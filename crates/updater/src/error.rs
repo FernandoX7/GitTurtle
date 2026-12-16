@@ -7,7 +7,10 @@
 use core::fmt;
 
 /// All errors returned by `gitturtle-updater`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// Deriving [`Copy`] enforces at compile time that no variant can hold heap-allocated
+/// untrusted strings (stderr, proxy URLs, credentials, or manifest comments).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum UpdaterError {
     /// A URL failed strict HTTPS or allowlist validation.
     InvalidUrl(&'static str),
@@ -122,3 +125,8 @@ impl fmt::Display for UpdaterError {
 }
 
 impl std::error::Error for UpdaterError {}
+
+const _: fn() = || {
+    fn assert_copy<T: Copy>() {}
+    assert_copy::<UpdaterError>();
+};

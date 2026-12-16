@@ -13,7 +13,7 @@ _SCRIPTS = str(Path(__file__).resolve().parents[1])
 if _SCRIPTS not in sys.path:
     sys.path.insert(0, _SCRIPTS)
 
-from dev import guidance
+from dev import guidance, sync_adapters
 from dev.guidance import markdown_anchors, validate
 
 
@@ -70,14 +70,71 @@ description: >-
 ---
 [Tool](../../../scripts/check.py)
 """)
-        self.write(".codex/agents/reviewer.toml", '''name = "reviewer"
-description = "Inspect implementation evidence."
-developer_instructions = """
+        self.write(".agents/roles/reviewer.md", """---
+name: reviewer
+description: Inspect implementation evidence.
+access: read-only
+---
 Read [rules](../../AGENTS.md#project).
 The word model and reasoning_effort in prose is harmless.
-"""
-''')
+""")
+        self.assertEqual(sync_adapters.sync(self.root, write=True), [])
         self.assertEqual(validate(self.root), [])
+
+    def test_stale_adapters_and_skills_are_rejected_when_canonical_dirs_absent(self):
+        self.write("scripts/dev/hooks/stop_gate.py", "import sys\nsys.exit(0)\n")
+        self.write(
+            ".agents/hooks.json",
+            '{"gitturtle-stop": {"Stop": [{"type": "command", "command": "python3 ../scripts/dev/hooks/stop_gate.py"}]}}',
+        )
+        self.write(
+            ".claude/settings.json",
+            '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "python3 \\"${CLAUDE_PROJECT_DIR}/scripts/dev/hooks/stop_gate.py\\""}]}]}}',
+        )
+        self.write(
+            ".codex/hooks.json",
+            '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "python3 \\"$(git rev-parse --show-toplevel)/scripts/dev/hooks/stop_gate.py\\""}]}]}}',
+        )
+        # Hooks-only runtime configs with zero roles/skills pass cleanly.
+        self.assertEqual(validate(self.root), [])
+
+        # Stale generated adapters and extra skills are rejected even though .agents/roles/ is absent.
+        self.write(".agents/agents/rogue.md", "---\nname: rogue\ndescription: Stale.\n---\nBody.\n")
+        self.write(".claude/agents/rogue.md", "---\nname: rogue\ndescription: Stale.\n---\nBody.\n")
+        self.write(".codex/agents/rogue.toml", 'name = "rogue"\ndescription = "Stale."\ndeveloper_instructions = "Body."\n')
+        self.write(".claude/skills/rogue/SKILL.md", "---\nname: rogue\ndescription: Stale.\n---\nBody.\n")
+        message = self.messages()
+        self.assertIn("stale adapter file not in .agents/roles/: .agents/agents/rogue.md", message)
+        self.assertIn("stale adapter file not in .agents/roles/: .claude/agents/rogue.md", message)
+        self.assertIn("stale adapter file not in .agents/roles/: .codex/agents/rogue.toml", message)
+        self.assertIn("extra skill under .claude/skills/ not in .agents/skills/: .claude/skills/rogue", message)
+
+        # Also caught when .agents/ itself does not exist at all (only .claude/ or .codex/ exists),
+        # and mixed-case runtime directories cannot bypass adapter-sync on case-sensitive filesystems.
+        for rel, expected, expected_path_fragment in (
+            (".claude/agents/orphan.md", "stale adapter file not in .agents/roles/: .claude/agents/orphan.md", ".claude/agents/orphan.md"),
+            (".codex/agents/orphan.toml", "stale adapter file not in .agents/roles/: .codex/agents/orphan.toml", ".codex/agents/orphan.toml"),
+            (".claude/skills/orphan/SKILL.md", "extra skill under .claude/skills/ not in .agents/skills/: .claude/skills/orphan", ".claude/skills/orphan"),
+            (".Claude/agents/rogue.md", "runtime config path must be lowercase: .Claude", ".Claude"),
+            (".claude/Skills/rogue/SKILL.md", "runtime config path must be lowercase: .claude/Skills", ".claude/Skills"),
+            (".Codex/agents/rogue.toml", "runtime config path must be lowercase: .Codex", ".Codex"),
+        ):
+            with self.subTest(rel=rel), tempfile.TemporaryDirectory() as tmp:
+                iso = Path(tmp)
+                (iso / "AGENTS.md").write_text("# Project\n", encoding="utf-8")
+                (iso / "CONTRIBUTING.md").write_text("[Rules](AGENTS.md#project)\n", encoding="utf-8")
+                (iso / "docs").mkdir()
+                (iso / "docs/agent-guidance.md").write_text("# Guidance\n", encoding="utf-8")
+                target = iso / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("stale\n", encoding="utf-8")
+                iso_issues = validate(iso)
+                matching = [issue for issue in iso_issues if expected in issue.message]
+                self.assertTrue(matching, iso_issues)
+                self.assertTrue(
+                    any(issue.path.as_posix().endswith(expected_path_fragment) for issue in matching),
+                    matching,
+                )
 
     def test_missing_local_target_reports_source_line(self):
         self.write("docs/development/runbook.md", "# Runbook\n\n[Tool](../../scripts/missing.py)\n")
@@ -215,11 +272,21 @@ Read [rules](../../absent.md).
         self.write("docs/development/STATE.md", "\n".join(f"line {i}" for i in range(61)) + "\n")
         self.assertIn("STATE.md exceeds 60 lines", self.messages())
 
-        self.write("GEMINI.md", "\n".join(f"line {i}" for i in range(11)) + "\n")
-        self.assertIn("GEMINI.md shim exceeds 10 lines", self.messages())
+        self.write("docs/development/STATE.md", "# State\n" + ("x" * 2048) + "\n")
+        self.assertIn("STATE.md exceeds 2048 bytes", self.messages())
+        self.write("docs/development/STATE.md", "# State\nconcise\n")
 
-        self.write("AGENTS.md", "# Project\n" + ("x" * 9000) + "\n")
-        self.assertIn("root AGENTS.md exceeds 8192 bytes", self.messages())
+        self.write("GEMINI.md", "@AGENTS.md\n")
+        self.assertIn("vendor instruction shim GEMINI.md is forbidden", self.messages())
+        (self.root / "GEMINI.md").unlink()
+
+        self.write(".agents/skills/" + ("a" * 65) + "/SKILL.md", "---\nname: " + ("a" * 65) + "\ndescription: " + ("x" * 1025) + "\n---\n")
+        skill_msgs = self.messages()
+        self.assertIn("skill name exceeds 64 characters", skill_msgs)
+        self.assertIn("skill description exceeds 1024 characters", skill_msgs)
+
+        self.write("AGENTS.md", "# Project\n" + ("x" * 2100) + "\n")
+        self.assertIn("root AGENTS.md exceeds 2048 bytes", self.messages())
 
     def test_html_links_and_public_docs_are_validated(self):
         self.write("assets/icon.png", "ok")
@@ -474,6 +541,17 @@ class CliSmokeAndAdrIndexTests(unittest.TestCase):
             self.assertTrue(any("0003-gap.md is not indexed" in m for m in msgs), msgs)
             self.assertTrue(any("numbering gap" in m for m in msgs), msgs)
             self.assertTrue(any("0002-missing.md" in m for m in msgs), msgs)
+
+    def test_validation_md_rejects_pending_placeholders(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "docs").mkdir(parents=True)
+            (root / "AGENTS.md").write_text("# Project\n", encoding="utf-8")
+            (root / "CONTRIBUTING.md").write_text("[Rules](AGENTS.md#project)\n", encoding="utf-8")
+            (root / "docs/agent-guidance.md").write_text("# Guidance\n", encoding="utf-8")
+            (root / "docs/validation.md").write_text("# Validation\n\n| Check | Pending |\n", encoding="utf-8")
+            msgs = "\n".join(str(issue) for issue in validate(root))
+            self.assertIn("must not contain 'pending' placeholders", msgs)
 
 
 if __name__ == "__main__":

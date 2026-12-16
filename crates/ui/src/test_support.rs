@@ -3,7 +3,65 @@
 pub use crate::focus_ring::{
     PaintedOutline, assert_input_ringed, painted_outlines, painted_outlines_where, painted_over,
 };
-use gpui_kit::{Pixels, VisualTestContext};
+use gpui_kit::{Pixels, Size, VisualTestContext};
+use std::marker::PhantomData;
+
+/// Resizes the test window to `viewport`, then applies `scale` and asserts the
+/// active scale factor matches.
+///
+/// GPUI's `VisualTestContext::simulate_resize` resets the test display scale
+/// back to `2.0`; applying `set_scale_factor` beforehand silently tests `2.0`
+/// on every iteration instead of the intended scale.
+#[track_caller]
+pub fn resize_at_scale(cx: &mut VisualTestContext, viewport: Size<Pixels>, scale: f32) {
+    assert!(
+        scale.is_finite() && scale > 0.0,
+        "window scale factor must be finite and positive, got {scale}"
+    );
+    cx.simulate_resize(viewport);
+    cx.update(|window, _| {
+        window.set_scale_factor(scale);
+        assert_eq!(
+            window.scale_factor(),
+            scale,
+            "window scale factor must remain {scale} after resize"
+        );
+    });
+}
+
+/// RAII guard that snapshots the thread-local interface text size, code text
+/// size, and desktop text scale and restores all three unconditionally on drop
+/// (including across panics), so a multi-size or scaled GPUI test cannot leak
+/// `18 pt` or a fractional desktop text scale across `ITERATIONS` seeds or
+/// subsequent tests sharing the thread.
+///
+/// If the same live `Window` keeps drawing after this guard drops, callers must
+/// still sync window rem/theme state via `appearance::apply_text_sizes`.
+#[must_use = "bind the guard (`let _guard = TextSizeGuard::capture();`) so text sizes are restored when the scope exits"]
+pub struct TextSizeGuard {
+    interface: u8,
+    code: u8,
+    desktop_scale: f32,
+    _not_send: PhantomData<*const ()>,
+}
+
+impl TextSizeGuard {
+    pub fn capture() -> Self {
+        Self {
+            interface: gitturtle_theme::interface_text_size(),
+            code: gitturtle_theme::code_text_size(),
+            desktop_scale: gitturtle_theme::desktop_text_scale(),
+            _not_send: PhantomData,
+        }
+    }
+}
+
+impl Drop for TextSizeGuard {
+    fn drop(&mut self) {
+        gitturtle_theme::store_text_sizes(self.interface, self.code);
+        gitturtle_theme::store_desktop_text_scale(self.desktop_scale);
+    }
+}
 
 pub fn draw(cx: &mut VisualTestContext) {
     crate::scroll_cue::settling::reset();
@@ -409,5 +467,58 @@ pub mod sweep {
         ));
         cx.update(|window, cx| window.close_all_dialogs(cx));
         draw(cx, 2);
+    }
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::{TextSizeGuard, resize_at_scale};
+    use core::prelude::v1::test;
+    use gpui_kit::{Empty, TestAppContext, px, size};
+
+    #[gpui_kit::test]
+    fn resize_at_scale_preserves_requested_scale_across_resizes(cx: &mut TestAppContext) {
+        let (_, vcx) = cx.add_window_view(|_, _| Empty);
+        for scale in [1.0f32, 1.25, 1.5, 1.75, 2.0] {
+            for width in [320.0f32, 640.0] {
+                resize_at_scale(vcx, size(px(width), px(200.)), scale);
+                assert_eq!(vcx.update(|window, _| window.scale_factor()), scale);
+            }
+        }
+        for invalid in [0.0f32, -1.5, f32::NAN, f32::INFINITY] {
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                resize_at_scale(vcx, size(px(320.), px(200.)), invalid);
+            }));
+            assert!(panicked.is_err(), "expected panic for scale {invalid}");
+        }
+    }
+
+    #[test]
+    fn text_size_guard_restores_global_sizes_on_drop_and_panic() {
+        let orig_interface = gitturtle_theme::interface_text_size();
+        let orig_code = gitturtle_theme::code_text_size();
+        let orig_desktop = gitturtle_theme::desktop_text_scale();
+        {
+            let _guard = TextSizeGuard::capture();
+            gitturtle_theme::store_text_sizes(18, 16);
+            gitturtle_theme::store_desktop_text_scale(1.5);
+            assert_eq!(gitturtle_theme::interface_text_size(), 18);
+            assert_eq!(gitturtle_theme::code_text_size(), 16);
+            assert_eq!(gitturtle_theme::desktop_text_scale(), 1.5);
+        }
+        assert_eq!(gitturtle_theme::interface_text_size(), orig_interface);
+        assert_eq!(gitturtle_theme::code_text_size(), orig_code);
+        assert_eq!(gitturtle_theme::desktop_text_scale(), orig_desktop);
+
+        let panicked = std::panic::catch_unwind(|| {
+            let _guard = TextSizeGuard::capture();
+            gitturtle_theme::store_text_sizes(18, 16);
+            gitturtle_theme::store_desktop_text_scale(1.75);
+            panic!("simulated mid-test failure");
+        });
+        assert!(panicked.is_err());
+        assert_eq!(gitturtle_theme::interface_text_size(), orig_interface);
+        assert_eq!(gitturtle_theme::code_text_size(), orig_code);
+        assert_eq!(gitturtle_theme::desktop_text_scale(), orig_desktop);
     }
 }

@@ -1,5 +1,7 @@
 # Claude Code support beside the Codex configuration — September 17, 2026
 
+> **Superseded (2026-11-21 & 2026-12-16):** Historical research record only. The unattended controller (`scripts/agent-loop.py`, `scripts/agent_loop/`, `scripts/operator/`), `CLAUDE.md` shims, `.claude/rules/`, `.claude/hooks/`, and model pinning were retired by [ADR 0004](../decisions/0004-platform-agnostic-agent-architecture.md) and [ADR 0007](../decisions/0007-pure-agents-md-and-universal-runtime-adapters.md). See [docs/agent-guidance.md](../agent-guidance.md) for the current pure-`AGENTS.md` multi-runtime architecture.
+
 ## Decision and scope
 
 - Question: how to let contributors and the repository owner use Claude Code (Fable 5.1 for planning and hard tasks, Opus 5 for execution and subagents, on a Max subscription) with the same contracts, gates and unattended controller the project already has, without changing the Codex configuration that built it.
@@ -114,8 +116,8 @@ sweep above rejected the second, the evidence and benchmark commits (`5d0d4b5`, 
 run's `accepted` checkout) forced the fifth, and the security-review coverage fault below ended the run
 during that fifth attempt's review, after the review itself had passed.
 
-What generalizes was written once in the runbook; since October 2, 2026 the evidence is committed on top of
-the candidate instead, with no rebuild ([evidence committed on top of the candidate](README.md#evidence-committed-on-top-of-the-candidate)).
+What generalizes was written once in the runbook; since October 2, 2026 the evidence was committed on top of
+the candidate instead, with no rebuild (historical controller workflow retired by [ADR 0004](../decisions/0004-platform-agnostic-agent-architecture.md)).
 The findings behind the original order:
 
 - Every acceptance restales every other pending candidate and costs it an implementer attempt, so a queue of
@@ -126,8 +128,8 @@ The findings behind the original order:
   retained bundle under an ignored directory, never the bundle.
 - Three lenses — native QA, performance and design — need the same executable on the same display. The QA and
   performance launches for `b4dd250` overlapped once and cost a capture launch and a warm-up; the attestation
-  summary records the collision. Display ownership and the absolute, per-launch `XDG_CONFIG_HOME` are in the
-  [usage guide](claude-code.md#driving-the-app-for-evidence) until the two role files can be edited.
+  summary records the collision. Display ownership and the absolute, per-launch `XDG_CONFIG_HOME` are now
+  maintained in `docs/development/README.md` and the canonical role files.
 - A delegated agent that starts a build, a gate or a capture driver and returns before it finishes reports on
   nothing the coordinator can attest, so waiting on a completion marker in the foreground is part of the
   delegation contract rather than the agent's own housekeeping.
@@ -150,7 +152,7 @@ accepted; misshapen paths are a structural retry). The table below records the p
 
 | Edit | Exact change |
 | --- | --- |
-| `.claude/agents/native-qa.md` and the shared [native-QA skill](../../.agents/skills/gitturtle-native-qa/SKILL.md) | State that `XDG_CONFIG_HOME` must be absolute and seeded before **every** launch, not once per session: the app ignores a relative value and falls back to the operator's real `~/.config/gitturtle`, which is how the 2026-09-18 incident wrote it |
+| `.claude/agents/native-qa.md` and the shared native-QA skill | State that `XDG_CONFIG_HOME` must be absolute and seeded before **every** launch, not once per session: the app ignores a relative value and falls back to the operator's real `~/.config/gitturtle`, which is how the 2026-09-18 incident wrote it |
 | `.claude/agents/native-qa.md` and `.claude/agents/performance-reviewer.md` | State that exactly one agent owns the display at a time, that ownership is handed over in writing, and that the previous owner stops launching first |
 | Harness #23, mirror exclusion, in `scripts/agent_loop/runner.py` | Exclude untracked files under the protected roots (`.codex/`, `.agents/skills/`) from a candidate and record them instead of failing `validate_patch`; nothing a candidate may legitimately add lives there. Retires the janitor above |
 | Harness #24, security coverage paths, in `scripts/agent_loop/security_review.py` | The schema says each changed path appears "each once", but line 144 requires a nonempty `paths` per coverage entry and raises a fatal `LoopError`. Either state `minItems` in the schema the session receives or accept an empty list, and make the mismatch a structural retry rather than fatal |

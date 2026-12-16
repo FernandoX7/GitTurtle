@@ -46,8 +46,12 @@ class ReviewerEvalsTests(unittest.TestCase):
             self.assertIn("diff --git ", diff_text)
             self.assertIn("@@ ", diff_text)
             self.assertIn(case["expected_severity"], ("blocker", "major", "minor", "none"))
+            self.assertIsInstance(case["roles"], list)
+            self.assertGreater(len(case["roles"]), 0, f"case {case['id']} must list at least one role")
             for role in case["roles"]:
-                self.assertTrue((role_dir / f"{role}.md").is_file(), f"unknown role {role!r}")
+                self.assertRegex(role, r"^[a-z0-9]+(?:-[a-z0-9]+)*$", f"invalid role slug {role!r}")
+                if role_dir.is_dir():
+                    self.assertTrue((role_dir / f"{role}.md").is_file(), f"unknown role {role!r}")
 
     def test_mechanical_fixtures_match_check_invariants(self) -> None:
         manifest = json.loads((EVAL_DIR / "manifest.json").read_text(encoding="utf-8"))
@@ -69,6 +73,18 @@ class ReviewerEvalsTests(unittest.TestCase):
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 if expected_rule == "ui-render-nonblocking":
                     dest.write_text("impl View {\n" + body + "}\n", encoding="utf-8")
+                elif expected_rule == "git-passive-command-policy":
+                    dest.write_text(
+                        "#![forbid(unsafe_code)]\n#![cfg_attr(not(test), deny(clippy::unwrap_used))]\n"
+                        "fn git_command(path: &Path) -> Command {\n" + body + "}\n",
+                        encoding="utf-8",
+                    )
+                elif expected_rule == "git-diagnostic-redaction":
+                    dest.write_text(
+                        "#![forbid(unsafe_code)]\n#![cfg_attr(not(test), deny(clippy::unwrap_used))]\n"
+                        "fn reported(bytes: &[u8]) -> String {\n" + body,
+                        encoding="utf-8",
+                    )
                 else:
                     dest.write_text(body, encoding="utf-8")
                 violations = check_invariants.check_repo(repo)

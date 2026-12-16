@@ -956,8 +956,8 @@ def build_stages(
         stages.append(
             Stage(
                 "gate-tests",
-                [sys.executable, "-B", "-m", "unittest", "scripts/test_gate.py", "scripts/test_claude_rm_hook.py"],
-                reproduce="python3 -B -m unittest scripts/test_gate.py scripts/test_claude_rm_hook.py",
+                [sys.executable, "-B", "-m", "unittest", "scripts/test_gate.py", "scripts/test_rm_hook.py"],
+                reproduce="python3 -B -m unittest scripts/test_gate.py scripts/test_rm_hook.py",
             )
         )
         stages.append(

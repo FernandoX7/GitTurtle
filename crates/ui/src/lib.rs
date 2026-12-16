@@ -31,13 +31,13 @@ pub mod text_layout;
 
 pub use appearance::AppSettingsExt;
 pub use controls::{
-    BUSY_REASON, EDGE_LABEL_LINE, EDGE_LABEL_PADDING, Form, HeaderControl, ICON_INSET, LABEL_INSET,
-    LABEL_TEXT, SymbolText, WaitingTooltip, button, button_frame, compact_control_label,
-    compact_control_name, control_icon, control_icon_at, dialog_ghost_room, edge_button, edge_row,
-    ghost_pull, icon, icon_path, label_text_width, labelled_button_width, note_compact_label,
-    note_control_icon, note_control_tooltip, noted_tooltip, placed_button_width, placed_menu_width,
-    refusing, refusing_input, symbol_text, text_button_width, text_tooltip, waiting_tooltip,
-    widest_label_now,
+    ActivationKey, BUSY_REASON, EDGE_LABEL_LINE, EDGE_LABEL_PADDING, Form, HeaderControl,
+    ICON_INSET, LABEL_INSET, LABEL_TEXT, OncePerPressLatch, SymbolText, WaitingTooltip, button,
+    button_frame, compact_control_label, compact_control_name, control_icon, control_icon_at,
+    dialog_ghost_room, edge_button, edge_row, ghost_pull, icon, icon_path, label_text_width,
+    labelled_button_width, note_compact_label, note_control_icon, note_control_tooltip,
+    noted_tooltip, placed_button_width, placed_menu_width, refusing, refusing_input, symbol_text,
+    text_button_width, text_tooltip, waiting_tooltip, widest_label_now,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use controls::{

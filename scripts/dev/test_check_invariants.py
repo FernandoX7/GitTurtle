@@ -24,7 +24,7 @@ def _make_clean_repo(root: Path) -> None:
     (root / "crates/git-core/src/lib.rs").write_text(
         "#![forbid(unsafe_code)]\n"
         "#![cfg_attr(not(test), deny(clippy::unwrap_used))]\n"
-        'fn git_command() { let _ = std::process::Command::new("git"); }\n',
+        'fn git_command() { let _ = std::process::Command::new("git").env("GIT_NO_LAZY_FETCH", "1").env("GIT_OPTIONAL_LOCKS", "0"); }\n',
         encoding="utf-8",
     )
     (root / "crates/preview/Cargo.toml").write_text(
@@ -38,6 +38,7 @@ def _make_clean_repo(root: Path) -> None:
         encoding="utf-8",
     )
     (root / "crates/app/src/main.rs").write_text(
+        "#![cfg_attr(not(test), deny(clippy::unwrap_used))]\n"
         "struct View;\nimpl View { fn render(&mut self) -> i32 { 0 } }\n",
         encoding="utf-8",
     )
@@ -68,6 +69,7 @@ class CheckInvariantsTests(unittest.TestCase):
             repo = Path(tmp)
             _make_clean_repo(repo)
             (repo / "crates/app/src/main.rs").write_text(
+                "#![cfg_attr(not(test), deny(clippy::unwrap_used))]\n"
                 "#[cfg(\n    all(\n        test,\n        unix\n    )\n)]\n#[path = \"helper_bench.rs\"]\nmod benchmarks;\n"
                 "#[cfg(all(test, unix))]\nmod inline_tests {\n"
                 '    fn t() { let _ = std::process::Command::new("git"); }\n'
@@ -272,6 +274,415 @@ class CheckInvariantsTests(unittest.TestCase):
             )
             rules = [v.rule for v in check_invariants.check_repo(repo)]
             self.assertIn("model3d-confinement", rules)
+
+    def test_flags_gpui_retries_unguarded_macos_copy_and_partial_cmp_unwrap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _make_clean_repo(repo)
+            (repo / "crates/app/src/ui.rs").write_text(
+                'pub fn bad_copy() -> &\'static str { "Drafts stay on this Mac" }\n'
+                'pub fn good_copy() -> &\'static str { if cfg!(target_os = "macos") { "Show in Finder" } else { "Show in files" } }\n'
+                'pub fn bad_cmp(a: f32, b: f32) -> std::cmp::Ordering { a.partial_cmp(&b).unwrap() }\n'
+                "#[gpui::test(retries = 3)]\n"
+                "fn flaky() {}\n",
+                encoding="utf-8",
+            )
+            violations = check_invariants.check_repo(repo)
+            rules = [v.rule for v in violations]
+            self.assertEqual(rules.count("platform-copy-guard"), 1, violations)
+            self.assertEqual(rules.count("no-partial-cmp-unwrap"), 1, violations)
+            self.assertEqual(rules.count("no-gpui-test-retries"), 1, violations)
+
+    def test_flags_unpinned_github_actions_and_non_stdlib_scripts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _make_clean_repo(repo)
+            (repo / ".github/workflows").mkdir(parents=True)
+            (repo / ".github/workflows/ci.yml").write_text(
+                "jobs:\n  b:\n    steps:\n"
+                "      - uses: actions/checkout@v4\n"
+                "      - uses: actions/cache@0123456789abcdef0123456789abcdef01234567\n"
+                "      - uses: ./local-action\n",
+                encoding="utf-8",
+            )
+            (repo / "scripts/dev").mkdir(parents=True)
+            (repo / "scripts/dev/bad_tool.py").write_text("import requests\n", encoding="utf-8")
+            rules = [v.rule for v in check_invariants.check_repo(repo)]
+            self.assertEqual(rules.count("github-actions-sha-pinning"), 1)
+            self.assertEqual(rules.count("scripts-stdlib-only"), 1)
+
+    def test_flags_manifest_inheritance_profile_preview_unsafe_and_updater_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _make_clean_repo(repo)
+            (repo / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["crates/git-core"]\n'
+                '[profile.dev.package."*"]\ndebug = true\n'
+                '[profile.dev.package.gitturtle]\nopt-level = 0\n'
+                '[profile.release]\npanic = "abort"\n',
+                encoding="utf-8",
+            )
+            (repo / "crates/preview/src/pdf_helper.rs").write_text("pub fn serve() {}\n", encoding="utf-8")
+            (repo / "crates/preview/src/extra.rs").write_text("pub fn bad() { unsafe {} }\n", encoding="utf-8")
+            (repo / "crates/updater/src").mkdir(parents=True)
+            (repo / "crates/updater/src/lib.rs").write_text(
+                "#![forbid(unsafe_code)]\n#![cfg_attr(not(test), deny(clippy::unwrap_used))]\n",
+                encoding="utf-8",
+            )
+            (repo / "crates/updater/src/error.rs").write_text(
+                "#[derive(Clone, Debug)]\npub enum UpdaterError { Bad(String) }\n",
+                encoding="utf-8",
+            )
+            (repo / "crates/updater/src/other.rs").write_text(
+                'pub fn sneak() { let _ = std::process::Command::new("curl"); }\n',
+                encoding="utf-8",
+            )
+            rules = [v.rule for v in check_invariants.check_repo(repo)]
+            self.assertGreaterEqual(rules.count("workspace-manifest-inheritance"), 5)
+            self.assertEqual(rules.count("cargo-profile-invariants"), 3)
+            self.assertEqual(rules.count("preview-unsafe-boundary"), 2)
+            self.assertEqual(rules.count("updater-error-sanitized"), 2)
+
+    def test_flags_passive_flag_drop_unredacted_diagnostic_prefs_deny_unknown_and_bloated_agents(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _make_clean_repo(repo)
+            (repo / "crates/git-core/src/lib.rs").write_text(
+                "#![forbid(unsafe_code)]\n#![cfg_attr(not(test), deny(clippy::unwrap_used))]\n"
+                'fn git_command() { let _ = std::process::Command::new("git"); }\n'
+                "fn reported(b: &[u8]) -> String { String::from_utf8_lossy(b).into_owned() }\n",
+                encoding="utf-8",
+            )
+            (repo / "crates/prefs/src").mkdir(parents=True)
+            (repo / "crates/prefs/src/lib.rs").write_text(
+                '#![cfg_attr(not(any(test, feature = "test-support")), forbid(unsafe_code))]\n'
+                "#![cfg_attr(not(test), deny(clippy::unwrap_used))]\n",
+                encoding="utf-8",
+            )
+            (repo / "crates/prefs/src/preferences.rs").write_text(
+                "#[serde(deny_unknown_fields)]\nstruct StoredCustomTheme;\n#[serde(deny_unknown_fields)]\nstruct StoredPinnedBranches;\n",
+                encoding="utf-8",
+            )
+            (repo / "AGENTS.md").write_text("# Root\nsee foo::tests::bar\n" + "x" * 2100, encoding="utf-8")
+            rules = [v.rule for v in check_invariants.check_repo(repo)]
+            self.assertEqual(rules.count("git-passive-command-policy"), 1)
+            self.assertEqual(rules.count("git-diagnostic-redaction"), 1)
+            self.assertEqual(rules.count("prefs-forward-compat"), 1)
+            self.assertEqual(rules.count("agents-md-concise"), 2)
+
+    def test_cfg_item_spans_and_edge_cases_never_bypass_or_false_positive(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _make_clean_repo(repo)
+            # 1. #[cfg(test)] on struct field must NOT swallow subsequent production code.
+            (repo / "crates/preview/src/field_cfg.rs").write_text(
+                "struct S {\n"
+                "    #[cfg(test)]\n"
+                "    alive: usize,\n"
+                "}\n"
+                'fn bad() { let _ = std::fs::read("secret"); }\n',
+                encoding="utf-8",
+            )
+            # 2. Nested if cfg!(all(...)), if cfg!(not(macos)) else-branch, match-arm & array-elem cfg boundaries.
+            (repo / "crates/app/src/copy_edges.rs").write_text(
+                'fn ok1() -> &str { if cfg!(all(target_os = "macos", not(test))) { "Cmd+K" } else { "Ctrl+K" } }\n'
+                'fn ok2() -> &str { if cfg!(not(target_os = "macos")) { "Ctrl+K" } else { "Cmd+K" } }\n'
+                "fn bad_match(x: Option<u8>) -> &'static str {\n"
+                "    match x {\n"
+                '        #[cfg(target_os = "macos")]\n'
+                '        Some(_) => "Cmd+K",\n'
+                '        None => "Keychain",\n'
+                "    }\n"
+                "}\n"
+                'fn bad_arr() -> Vec<&\'static str> { vec![#[cfg(target_os = "macos")] "Cmd+K", "Finder"] }\n'
+                'fn bad_after() -> &\'static str { "Reveal in Finder" }\n'
+                'fn bad_cmp(a: f64, b: f64) { let _ = a.partial_cmp(&(b + 1.0)).unwrap(); let _ = a.partial_cmp(&b).expect("nan"); }\n'
+                "#[::gpui::test(retries = 2)]\n"
+                "fn flaky_qualified() {}\n",
+                encoding="utf-8",
+            )
+            # 3. Missing [profile.dev.package.*] when crates/app is a member & unregistered workspace crate.
+            (repo / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["crates/app", "crates/unregistered"]\n'
+                "[profile.release]\nopt-level = 3\n",
+                encoding="utf-8",
+            )
+            (repo / "crates/app/Cargo.toml").write_text(
+                '[package]\nname = "gitturtle"\nversion.workspace = true\nedition.workspace = true\n'
+                'rust-version.workspace = true\nlicense.workspace = true\n[lints]\nworkspace = true\n',
+                encoding="utf-8",
+            )
+            # 4. git_command wrong env value / env_remove, renamed builder, and work.rs passive_user_config_command.
+            (repo / "crates/git-core/src/lib.rs").write_text(
+                "#![forbid(unsafe_code)]\n#![cfg_attr(not(test), deny(clippy::unwrap_used))]\n"
+                'fn git_command<P>(_: P) { Command::new("git").env("GIT_NO_LAZY_FETCH", "0").env_remove("GIT_OPTIONAL_LOCKS"); }\n'
+                "fn reported_redacted() {}\n",
+                encoding="utf-8",
+            )
+            (repo / "crates/git-core/src/work.rs").write_text(
+                'pub(crate) fn passive_user_config_command() { Command::new("git"); }\n',
+                encoding="utf-8",
+            )
+            # 5. deny_unknown_fields in sibling prefs store & string-literal immunity in preferences.rs.
+            (repo / "crates/prefs/src").mkdir(parents=True)
+            (repo / "crates/prefs/src/lib.rs").write_text(
+                '#![cfg_attr(not(any(test, feature = "test-support")), forbid(unsafe_code))]\n'
+                "#![cfg_attr(not(test), deny(clippy::unwrap_used))]\n",
+                encoding="utf-8",
+            )
+            (repo / "crates/prefs/src/preferences.rs").write_text(
+                '#[serde(deny_unknown_fields)]\nstruct StoredCustomTheme;\n'
+                'const DOC: &str = "#[serde(deny_unknown_fields)]";\n',
+                encoding="utf-8",
+            )
+            (repo / "crates/prefs/src/profiles.rs").write_text(
+                "#[serde(deny_unknown_fields)]\nstruct StoredProfiles;\n",
+                encoding="utf-8",
+            )
+            # 6. Transitive test submodule under non-mod.rs test file must not false-positive.
+            (repo / "crates/app/src/main.rs").write_text(
+                "#![cfg_attr(not(test), deny(clippy::unwrap_used))]\nmod feat;\n",
+                encoding="utf-8",
+            )
+            (repo / "crates/app/src/feat.rs").write_text("#[cfg(test)]\nmod tests;\n", encoding="utf-8")
+            (repo / "crates/app/src/feat/tests.rs").parent.mkdir(parents=True)
+            (repo / "crates/app/src/feat/tests.rs").write_text("mod helpers;\n", encoding="utf-8")
+            (repo / "crates/app/src/feat/tests/helpers.rs").parent.mkdir(parents=True)
+            (repo / "crates/app/src/feat/tests/helpers.rs").write_text('fn h() { let _ = "Finder"; }\n', encoding="utf-8")
+            # 7. Orphaned generated adapter file when .agents/roles/ is absent.
+            (repo / ".claude/agents").mkdir(parents=True)
+            (repo / ".claude/agents/rogue.md").write_text("stale\n", encoding="utf-8")
+
+            violations = check_invariants.check_repo(repo)
+            rules = [v.rule for v in violations]
+            self.assertEqual(rules.count("preview-purity"), 1, violations)
+            self.assertEqual(rules.count("platform-copy-guard"), 3, violations)
+            self.assertEqual(rules.count("no-partial-cmp-unwrap"), 2, violations)
+            self.assertEqual(rules.count("no-gpui-test-retries"), 1, violations)
+            self.assertEqual(rules.count("cargo-profile-invariants"), 2, violations)
+            self.assertEqual(rules.count("workspace-manifest-inheritance"), 1, violations)
+            self.assertEqual(rules.count("git-passive-command-policy"), 2, violations)
+            self.assertEqual(rules.count("git-diagnostic-redaction"), 1, violations)
+            self.assertEqual(rules.count("prefs-forward-compat"), 1, violations)
+            self.assertEqual(rules.count("adapter-sync"), 1, violations)
+
+    def test_cfg_whitespace_before_paren_still_excludes_test_support_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _make_clean_repo(repo)
+            (repo / "crates/preview/src/spaced_cfg.rs").write_text(
+                '#[cfg (feature = "test-support")]\n'
+                'pub fn fixture() { let _ = std::fs::read("fixture"); }\n'
+                'pub fn prod() { let _ = std::fs::read("prod"); }\n',
+                encoding="utf-8",
+            )
+            violations = check_invariants.check_repo(repo)
+            self.assertEqual([(v.rule, v.line) for v in violations], [("preview-purity", 3)], violations)
+
+    def test_comment_interleaved_cfg_mod_discovery_partial_cmp_and_mixed_case_adapters(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _make_clean_repo(repo)
+            (repo / "crates/preview/src/lib.rs").write_text(
+                "#![cfg_attr(not(test), deny(clippy::unwrap_used))]\n"
+                "/*\n"
+                "#[cfg(test)]\n"
+                "mod evil;\n"
+                "*/\n"
+                "#[cfg(all(\n"
+                "    test,\n"
+                '    target_os = "macos"\n'
+                "))] // macos tests\n"
+                "mod macos_tests;\n"
+                "#[cfg(test)]\n"
+                "/* only for unit tests */\n"
+                "mod unit_tests;\n"
+                "#[cfg /* note */ (\n"
+                "    all(\n"
+                '        /* inside */ feature = "test-support",\n'
+                '        target_os = "macos",\n'
+                "    )\n"
+                ")]\n"
+                'pub fn fixture() { let _ = std::fs::read("fixture"); }\n',
+                encoding="utf-8",
+            )
+            (repo / "crates/preview/src/evil.rs").write_text(
+                'pub fn leak() { let _ = std::fs::read("secret"); }\n',
+                encoding="utf-8",
+            )
+            (repo / "crates/preview/src/macos_tests.rs").write_text(
+                'pub fn helper() { let _ = std::fs::read("ok"); }\n',
+                encoding="utf-8",
+            )
+            (repo / "crates/preview/src/unit_tests.rs").write_text(
+                'pub fn helper() { let _ = std::fs::read("ok"); }\n',
+                encoding="utf-8",
+            )
+            (repo / "crates/app/src/spaced_cmp.rs").write_text(
+                "fn cmp(a: f64, b: f64) {\n"
+                "    let _ = a.partial_cmp(&b)\n"
+                "        . unwrap();\n"
+                '    let _ = a.partial_cmp(&b) . expect("nan");\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            (repo / ".Claude/agents").mkdir(parents=True)
+            (repo / ".Claude/agents/rogue.md").write_text("stale\n", encoding="utf-8")
+
+            violations = check_invariants.check_repo(repo)
+            preview_hits = [(v.path, v.line) for v in violations if v.rule == "preview-purity"]
+            self.assertEqual(preview_hits, [("crates/preview/src/evil.rs", 1)], violations)
+            cmp_hits = [(v.path, v.line) for v in violations if v.rule == "no-partial-cmp-unwrap"]
+            self.assertEqual(
+                cmp_hits,
+                [("crates/app/src/spaced_cmp.rs", 2), ("crates/app/src/spaced_cmp.rs", 4)],
+                violations,
+            )
+            adapter_hits = [v for v in violations if v.rule == "adapter-sync"]
+            self.assertTrue(
+                any(v.path == ".Claude" and "runtime config path must be lowercase: .Claude" in v.message for v in adapter_hits),
+                violations,
+            )
+
+    def test_gpui_test_scale_before_resize_loop_invariant(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _make_clean_repo(repo)
+            target = repo / "crates/ui/src/scale_order_tests.rs"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    fn bad_inline() {\n"
+                "        for scale in [1.0, 1.5] {\n"
+                "            cx.update(|window, _| window.set_scale_factor(scale));\n"
+                "            for width in [480., 220.] {\n"
+                "                if width > 0. {\n"
+                "                    cx.simulate_resize(size(px(width), px(120.)));\n"
+                "                }\n"
+                "            }\n"
+                "        }\n"
+                "    }\n"
+                "    fn bad_block_closure() {\n"
+                "        cx.update(|window, cx| {\n"
+                "            window.set_scale_factor(1.25);\n"
+                "            appearance::apply_text_sizes(18, 12, window, cx);\n"
+                "        });\n"
+                "        for width in [300., 600.] {\n"
+                "            cx.simulate_resize(size(px(width), px(120.)));\n"
+                "        }\n"
+                "    }\n"
+                "    fn bad_direct_and_intervening_let_and_loops() {\n"
+                "        cx.update(|w, _| w.set_scale_factor(1.5));\n"
+                "        cx.simulate_resize(size(px(400.), px(200.)));\n"
+                "        cx.update(|w, _| w.set_scale_factor(1.25));\n"
+                "        let widths = [480., 220.];\n"
+                "        'widths: for width in widths {\n"
+                "            cx.simulate_resize(size(px(width), px(120.)));\n"
+                "        }\n"
+                "        cx.update(|w, _| w.set_scale_factor(1.5));\n"
+                "        let mut width = 300.;\n"
+                "        while width <= 600. {\n"
+                "            cx.simulate_resize(size(px(width), px(120.)));\n"
+                "            width += 50.;\n"
+                "        }\n"
+                "        cx.update(|w, _| w.set_scale_factor(1.5));\n"
+                "        for width in { let a = 320.; [a, 640.] } {\n"
+                "            cx.simulate_resize(size(px(width), px(120.)));\n"
+                "        }\n"
+                "        cx.update(|w, _| w.set_scale_factor(1.5));\n"
+                "        loop {\n"
+                "            cx.simulate_resize(size(px(320.), px(120.)));\n"
+                "            break;\n"
+                "        }\n"
+                "        for width in [400., 800.] {\n"
+                "            cx.update(|w, _| w.set_scale_factor(1.5));\n"
+                "            cx.simulate_resize(size(px(width), px(120.)));\n"
+                "        }\n"
+                "    }\n"
+                "    fn good_block_scoping_and_resets() {\n"
+                "        // Correct loop followed by an unrelated loop must NOT trigger.\n"
+                "        for width in [300., 600.] {\n"
+                "            cx.simulate_resize(size(px(width), px(120.)));\n"
+                "            cx.update(|w, _| w.set_scale_factor(1.5));\n"
+                "        }\n"
+                "        for other in [800., 1000.] {\n"
+                "            cx.simulate_resize(size(px(other), px(200.)));\n"
+                "        }\n"
+                "        // Deferred closures (with or without args) must NOT leak into following loops.\n"
+                "        let apply = |cx: &mut VisualTestContext| {\n"
+                "            cx.simulate_resize(size(px(400.), px(200.)));\n"
+                "            cx.update(|w, _| w.set_scale_factor(1.5));\n"
+                "        };\n"
+                "        let zero_arg = || {\n"
+                "            cx.simulate_resize(size(px(400.), px(200.)));\n"
+                "            cx.update(|w, _| w.set_scale_factor(1.5));\n"
+                "        };\n"
+                "        let cases = [\n"
+                "            Box::new(|cx| cx.update(|w, _| w.set_scale_factor(1.5))),\n"
+                "            Box::new(|cx| cx.simulate_resize(size(px(500.), px(400.)))),\n"
+                "        ];\n"
+                "        if check_one {\n"
+                "            cx.simulate_resize(size(px(300.), px(120.)));\n"
+                "            cx.update(|w, _| w.set_scale_factor(1.5));\n"
+                "        }\n"
+                "        for width in [480., 220.] {\n"
+                "            cx.simulate_resize(size(px(width), px(120.)));\n"
+                "        }\n"
+                "        // Scale consumed by draw/assert before a later default-scale resize.\n"
+                "        cx.update(|w, _| w.set_scale_factor(1.5));\n"
+                "        draw(cx);\n"
+                "        cx.simulate_resize(size(px(1200.), px(800.)));\n"
+                "        // Explicit reset to 2.0 before resize.\n"
+                "        cx.update(|w, _| w.set_scale_factor(2.));\n"
+                "        cx.simulate_resize(size(px(1200.), px(800.)));\n"
+                "    }\n"
+                "    fn good_reapplies_inside_loop() {\n"
+                "        cx.update(|window, _| window.set_scale_factor(1.5));\n"
+                "        for width in [480., 220.] {\n"
+                "            cx.simulate_resize(size(px(width), px(120.)));\n"
+                "            cx.update(|window, _| window.set_scale_factor(1.5));\n"
+                "        }\n"
+                "    }\n"
+                "    fn good_uses_helper_and_comment() {\n"
+                "        // cx.update(|w, _| w.set_scale_factor(1.5));\n"
+                "        for width in [480., 220.] {\n"
+                "            cx.simulate_resize(size(px(width), px(120.)));\n"
+                "        }\n"
+                "        cx.update(|window, _| window.set_scale_factor(1.5));\n"
+                "        for width in [480., 220.] {\n"
+                "            resize_at_scale(cx, size(px(width), px(120.)), 1.5);\n"
+                "        }\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            int_test = repo / "crates/app/tests/scale_integration.rs"
+            int_test.parent.mkdir(parents=True, exist_ok=True)
+            int_test.write_text(
+                "fn t() {\n"
+                "    cx.update(|w, _| w.set_scale_factor(1.5));\n"
+                "    for w in [400., 600.] { cx.simulate_resize(size(px(w), px(200.))); }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            violations = check_invariants.check_repo(repo)
+            scale_hits = [(v.path, v.line) for v in violations if v.rule == "gpui-test-scale-order"]
+            self.assertEqual(
+                scale_hits,
+                [
+                    ("crates/ui/src/scale_order_tests.rs", 5),
+                    ("crates/ui/src/scale_order_tests.rs", 15),
+                    ("crates/ui/src/scale_order_tests.rs", 23),
+                    ("crates/ui/src/scale_order_tests.rs", 25),
+                    ("crates/ui/src/scale_order_tests.rs", 30),
+                    ("crates/ui/src/scale_order_tests.rs", 36),
+                    ("crates/ui/src/scale_order_tests.rs", 40),
+                    ("crates/ui/src/scale_order_tests.rs", 46),
+                    ("crates/app/tests/scale_integration.rs", 2),
+                ],
+                violations,
+            )
 
 
 if __name__ == "__main__":

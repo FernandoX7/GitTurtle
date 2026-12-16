@@ -4100,4 +4100,26 @@ mod tests {
         assert!(cleared.settings.system_accent);
         assert!(cleared.window_geometry.is_some());
     }
+
+    #[test]
+    fn unknown_additive_fields_in_current_version_load_cleanly_for_forward_compat() {
+        let dir = TestDirectory::new();
+        let path = dir.0.join("preferences.json");
+        let future_v6 = r#"{
+  "version": 6,
+  "recent_repositories": [],
+  "settings": { "theme": "nord", "future_additive_flag": true },
+  "commit_drafts": [],
+  "project_names": [],
+  "project_library": [],
+  "custom_themes": [],
+  "future_additive_section": { "enabled": true, "items": ["a", "b"] }
+}"#;
+        fs::write(&path, future_v6).unwrap();
+        let loaded = Preferences::load_from(&path).unwrap();
+        assert_eq!(
+            loaded.settings.theme,
+            ThemeSelection::BuiltIn(ThemeChoice::Nord)
+        );
+    }
 }

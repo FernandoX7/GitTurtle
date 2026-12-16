@@ -12,7 +12,7 @@ The [sanitized numeric record](security-markdown-20260910.json) contains timesta
 - The disposable comparison contains 1,156 bytes of original Markdown and 1,153 bytes of changed Markdown, Mermaid content and a 320 × 160 local image. The JSON records both Markdown content hashes.
 - This evidence covers one Markdown activation in a fresh second baseline process, launched at `03:39:24.881 -05:00`. The sample includes initialization of the SVG font database in that process. OS/filesystem caches were not cleared, and background load was not controlled or quantified.
 
-`vmmap` snapshots, a `heap` inventory and a requested 12-second `sample` recording at 1 ms intervals were collected around that activation. The native trace reports **41.210 ms** for the commit changed-file frame and **1,583.827 ms** for the file-preview frame. These are individual observations without a latency distribution. The [measurement contract](../../.agents/skills/gitturtle-performance/references/measurement.md) defines these as handler-to-frame-callback measurements; they exclude input delivery, OS presentation and completed GPU execution.
+`vmmap` snapshots, a `heap` inventory and a requested 12-second `sample` recording at 1 ms intervals were collected around that activation. The native trace reports **41.210 ms** for the commit changed-file frame and **1,583.827 ms** for the file-preview frame. These are individual observations without a latency distribution. The measurement contract defines these as handler-to-frame-callback measurements; they exclude input delivery, OS presentation and completed GPU execution.
 
 ## Observed memory categories
 

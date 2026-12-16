@@ -105,7 +105,7 @@ main workflow checks explicitly selected the earlier commit.
 | Private historical pairs | Three independently verified real pairs rendered at 544, 12,000 and 12,410 triangles per side. The last uses the authored static pose with animation playback explicitly omitted. Linked pan/orbit/zoom and rapid switching were exercised. All private captures, provenance and screenshots remain outside this checkout. |
 
 Editing a History query to exclude the selected file deliberately clears that
-selection under the existing [filter contract](../../../crates/app/docs/navigation-and-refresh.md#search-and-retained-inspections).
+selection under the existing filter contract.
 Separate History/Working queries and retained navigation were the isolation check.
 Shift-pointer-drag was not separately synthesized by this automation interface;
 keyboard pan was exercised. No claim of exhaustive gestures or all themes is made.

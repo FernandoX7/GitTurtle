@@ -6414,6 +6414,61 @@ mod tests {
         git(dir.path(), &["commit-graph", "write", "--reachable"]);
         assert!(repo.has_commit_graph());
     }
+
+    #[test]
+    fn passive_git_command_enforces_isolation_and_no_lazy_fetch_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let cmd = git_command(GitTarget::unconfined(dir.path()));
+        let args: Vec<&str> = cmd.get_args().filter_map(|a| a.to_str()).collect();
+        assert!(args.contains(&"--no-pager"));
+        assert!(args.contains(&"--no-optional-locks"));
+        assert!(args.contains(&"core.fsmonitor=false"));
+        assert!(args.contains(&"gc.auto=0"));
+        assert!(args.contains(&"maintenance.auto=false"));
+        assert!(args.contains(&"protocol.allow=never"));
+        assert!(args.contains(&"credential.helper="));
+
+        let envs: std::collections::HashMap<&OsStr, Option<&OsStr>> = cmd.get_envs().collect();
+        assert_eq!(
+            envs.get(OsStr::new("GIT_OPTIONAL_LOCKS")),
+            Some(&Some(OsStr::new("0")))
+        );
+        assert_eq!(
+            envs.get(OsStr::new("GIT_NO_LAZY_FETCH")),
+            Some(&Some(OsStr::new("1")))
+        );
+        assert_eq!(
+            envs.get(OsStr::new("GIT_NO_REPLACE_OBJECTS")),
+            Some(&Some(OsStr::new("1")))
+        );
+        assert_eq!(
+            envs.get(OsStr::new("GIT_TERMINAL_PROMPT")),
+            Some(&Some(OsStr::new("0")))
+        );
+        assert_eq!(
+            envs.get(OsStr::new("GIT_CONFIG_NOSYSTEM")),
+            Some(&Some(OsStr::new("1")))
+        );
+        assert_eq!(
+            envs.get(OsStr::new("GIT_CONFIG_GLOBAL")),
+            Some(&Some(null_device()))
+        );
+        for scrubbed in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_COMMON_DIR",
+            "GIT_INDEX_FILE",
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_EXTERNAL_DIFF",
+        ] {
+            assert_eq!(
+                envs.get(OsStr::new(scrubbed)),
+                Some(&None),
+                "passive command must scrub {scrubbed}"
+            );
+        }
+    }
 }
 
 #[cfg(not(unix))]
