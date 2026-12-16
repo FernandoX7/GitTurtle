@@ -177,6 +177,46 @@ class SyncAdaptersTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             sync_adapters.parse_role(unquoted)
 
+    def test_detects_and_prunes_stale_adapters_when_canonical_dirs_absent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / ".agents/agents").mkdir(parents=True)
+            (root / ".agents/agents/rogue.md").write_text("stale\n", encoding="utf-8")
+            (root / ".claude/agents").mkdir(parents=True)
+            (root / ".claude/agents/rogue.md").write_text("stale\n", encoding="utf-8")
+            (root / ".codex/agents").mkdir(parents=True)
+            (root / ".codex/agents/rogue.toml").write_text("stale\n", encoding="utf-8")
+            (root / ".claude/skills/rogue").mkdir(parents=True)
+            issues = sync_adapters.check_sync(root)
+            self.assertEqual(len(issues), 4, issues)
+            self.assertTrue(any(".agents/agents/rogue.md" in item for item in issues))
+            self.assertTrue(any(".claude/agents/rogue.md" in item for item in issues))
+            self.assertTrue(any(".codex/agents/rogue.toml" in item for item in issues))
+            self.assertTrue(any(".claude/skills/rogue" in item for item in issues))
+            self.assertEqual(sync_adapters.main(["--root", str(root), "--write"]), 0)
+            self.assertEqual(sync_adapters.check_sync(root), [])
+            self.assertFalse((root / ".agents/agents").exists())
+            self.assertFalse((root / ".claude/agents").exists())
+            self.assertFalse((root / ".codex/agents").exists())
+            self.assertFalse((root / ".claude/skills").exists())
+
+    def test_rejects_mixed_case_runtime_roots_and_subdirs(self):
+        for rel, expected in (
+            (".Claude/agents/rogue.md", "runtime config path must be lowercase: .Claude"),
+            (".Agents/agents/rogue.md", "runtime config path must be lowercase: .Agents"),
+            (".Codex/agents/rogue.toml", "runtime config path must be lowercase: .Codex"),
+            (".claude/Agents/rogue.md", "runtime config path must be lowercase: .claude/Agents"),
+            (".claude/Skills/rogue/SKILL.md", "runtime config path must be lowercase: .claude/Skills"),
+        ):
+            with self.subTest(rel=rel), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                target = root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("stale\n", encoding="utf-8")
+                self.assertTrue(sync_adapters.has_runtime_dirs(root))
+                issues = sync_adapters.check_sync(root)
+                self.assertTrue(any(expected in item for item in issues), issues)
+
 
 if __name__ == "__main__":
     unittest.main()

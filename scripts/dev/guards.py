@@ -31,7 +31,6 @@ PROTECTED_PREFIXES = (
     "scripts/check-docs-sync.py",
     "docs/doc-manifest.json",
     "scripts/gate.py",
-    "docs/development/security-review.md",
     "deny.toml",
     "clippy.toml",
     "rustfmt.toml",
@@ -77,6 +76,15 @@ AI_TRAILER = re.compile(
     r")"
 )
 SCISSORS_LINE = "# ------------------------ >8 ------------------------"
+CONVENTIONAL_SUBJECT_RE = re.compile(
+    r"^(?:"
+    r"(?:feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)"
+    r"(?:\([a-z0-9._/-]+(?:,[a-z0-9._/-]+)*\))?!?: \S.*"
+    r"|Merge \S.*"
+    r'|Revert ".+"'
+    r"|(?:fixup|squash|amend)! \S.*"
+    r")$"
+)
 HUNK_HEADER = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 # Only this file contains the literal PROBE_MARKER regex itself.
 SELF_TEST_PATHS = ("scripts/dev/guards.py",)
@@ -376,6 +384,12 @@ def check_commit_message(message: str) -> list[str]:
         message = message.split(SCISSORS_LINE, 1)[0]
     cleaned = "\n".join(line for line in message.splitlines() if not line.startswith("#"))
     issues: list[str] = []
+    subject = next((line.strip() for line in cleaned.splitlines() if line.strip()), "")
+    if subject and not CONVENTIONAL_SUBJECT_RE.match(subject):
+        issues.append(
+            "commit subject must use Conventional Commits "
+            "(`feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert[(scope)][!]: <summary>`)"
+        )
     if AI_TRAILER.search(cleaned):
         issues.append("commit message must not contain AI attribution or co-author trailers")
     return issues

@@ -156,6 +156,17 @@ class GuardsTests(unittest.TestCase):
             + "\n+Co-Authored-By: Claude <noreply@anthropic.com>\n"
         )
         self.assertEqual(guards.check_commit_message(verbose), [])
+        self.assertEqual(guards.check_commit_message("Merge branch 'main' into feat\n"), [])
+        self.assertEqual(guards.check_commit_message('Revert "feat: add foo"\n'), [])
+        self.assertEqual(guards.check_commit_message("fix(safety,ci,dev): guard active writes\n"), [])
+        self.assertEqual(guards.check_commit_message("style(ui): align buttons\n"), [])
+        self.assertEqual(guards.check_commit_message("amend! feat: add foo\n"), [])
+        self.assertTrue(
+            any("Conventional Commits" in item for item in guards.check_commit_message("wip stuff\n"))
+        )
+        self.assertTrue(
+            any("Conventional Commits" in item for item in guards.check_commit_message("fix(a,): trailing comma\n"))
+        )
 
     def test_path_protection_handles_subdirectory_cwd_and_symlink_escapes(self):
         with tempfile.TemporaryDirectory() as tmp:
