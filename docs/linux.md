@@ -865,7 +865,7 @@ menu item. Linux keyboard shortcuts use Control instead of Command.
   reaching a limit keeps existing watches and shows a quiet status with
   Refresh and copyable Details. Ignore-rule edits reconsider affected coverage,
   including shared and global excludes. Refresh or returning focus retries
-  degraded coverage. See the [local refresh contract](../crates/app/docs/navigation-and-refresh.md#local-refresh).
+  degraded coverage. See [docs/architecture.md](architecture.md).
 - Dark-desktop launch, accent color, reduced motion, and COSMIC/KDE/non-GNOME
   parity: on startup GitTurtle waits concurrently (bounded 250 ms) for the
   initial XDG portal appearance before opening the main window so dark desktops

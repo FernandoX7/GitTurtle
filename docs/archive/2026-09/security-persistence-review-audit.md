@@ -4,7 +4,7 @@ This bounded audit contributes to the [security and quality milestone](security-
 
 ## Scope and trust model
 
-The inspected paths were application preferences/commit drafts, recovery drafts, named profile storage, repository sessions, activity history, GitHub drafts/attempts, GitHub service and transport, and the native collaboration dispatch boundary. Relevant contracts were [writes and persistence](../../../crates/app/docs/writes-and-persistence.md), [authentication](../../authentication.md), and [GitHub collaboration](../../github-collaboration.md).
+The inspected paths were application preferences/commit drafts, recovery drafts, named profile storage, repository sessions, activity history, GitHub drafts/attempts, GitHub service and transport, and the native collaboration dispatch boundary. Relevant contracts were writes and persistence, [authentication](../../authentication.md), and [GitHub collaboration](../../github-collaboration.md).
 
 Repository-derived identities and provider text enter owned models, native plain-text rendering and bounded JSON stores. UI edits enter the coalescing saver; accepted persistence work runs on the separate serialized preferences executor. The atomic writer creates a private temporary file, syncs it and renames on the same filesystem. Outbound reviews use the operation executor, captured account/repository/head/base identities and an independently persisted pending attempt before the one explicit POST. Credentials travel from the platform secure store through the API subprocess environment, independently of draft JSON.
 

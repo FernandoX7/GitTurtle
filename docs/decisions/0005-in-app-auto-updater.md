@@ -7,7 +7,7 @@
 
 ## Context
 
-GitTurtle's product rule requires explicit user interaction for repository writes and network actions, leaving automatic updating on hold pending a dedicated Phase 5 design review and explicit owner authorization ([security-review.md](../development/security-review.md#auto-update-security-invariants)).
+GitTurtle's product rule requires explicit user interaction for repository writes and network actions, leaving automatic updating on hold pending a dedicated Phase 5 design review and explicit owner authorization (originally recorded in `docs/development/security-review.md#auto-update-security-invariants`, now enforced in `crates/updater/` and [check_invariants.py](../../scripts/dev/check_invariants.py)).
 
 The repository owner directed that:
 - `v0.1.0` must **not** be published publicly until built-in auto-updating is implemented and verified working.
@@ -15,7 +15,7 @@ The repository owner directed that:
 - macOS users should get a native, low-friction update experience after dragging `GitTurtle.app` from the notarized `.dmg` into `/Applications` (matching native macOS peers such as Ghostty, Raycast, and Bartender), with zero tracking or telemetry.
 - Linux users installing via system package managers (AUR/pacman, `.deb`/dpkg, Flatpak) must never have managed binaries self-modified.
 
-All five pre-registered security invariants in [security-review.md](../development/security-review.md#auto-update-security-invariants) apply before any updater code lands.
+All five pre-registered security invariants (originally in `docs/development/security-review.md#auto-update-security-invariants`, enforced in `crates/updater/` and [check_invariants.py](../../scripts/dev/check_invariants.py)) apply before any updater code lands.
 
 ## Decision
 

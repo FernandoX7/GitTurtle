@@ -4,7 +4,7 @@ Thanks for helping make GitTurtle useful. Small bug fixes, clearer docs, reprodu
 
 GitTurtle is a native Rust/GPUI Git client for macOS and Linux. Keep changes focused on local history inspection and everyday Git work, with explicit user actions for writes and network access. The [design](DESIGN.md), [architecture](docs/architecture.md) and [project agreements](AGENTS.md) explain the boundaries. Please follow the [code of conduct](CODE_OF_CONDUCT.md).
 
-Use your preferred editor and AI tools, if any. The same architecture, commit and validation requirements apply to every contribution. See [agent guidance](docs/agent-guidance.md) and the [agent workflow](docs/development/README.md) for the portable `AGENTS.md`, skill, role, and hook tooling for coordinated development.
+Use your preferred editor and development tools. The same architecture, commit and validation requirements apply to every contribution. See [AGENTS.md](AGENTS.md) and [agent guidance](docs/agent-guidance.md) for the minimal constitution and executable invariant checks (`scripts/dev/check_invariants.py`, `scripts/dev/guards.py`, and `.githooks/`).
 
 ## Set up a checkout
 
@@ -34,14 +34,14 @@ Choose a fresh fixture path for later runs. Keep test repositories and generated
 
 | Area | Start here |
 | --- | --- |
-| Workspace crate overview (all 19 crates) | [`crates`](crates/AGENTS.md) |
-| Native UI, focus, state, scheduling and GitHub collaboration | [`crates/app`](crates/app/AGENTS.md) |
-| Versioned JSON preferences, library, profiles and drafts | [`crates/prefs`](crates/prefs/AGENTS.md) |
-| Git reads, typed operations, paths and authentication | [`crates/git-core`](crates/git-core/AGENTS.md) |
-| Bounded decoding of supplied preview bytes | [`crates/preview`](crates/preview/AGENTS.md) |
-| Auto-updater verification, transport and Linux swap | [`crates/updater`](crates/updater/AGENTS.md) |
+| Workspace crate overview (all 19 crates) | [`Cargo.toml`](Cargo.toml) |
+| Native UI, focus, state, scheduling and GitHub collaboration | [`crates/app`](crates/app/src/main.rs) |
+| Versioned JSON preferences, library, profiles and drafts | [`crates/prefs`](crates/prefs/src/lib.rs) |
+| Git reads, typed operations, paths and authentication | [`crates/git-core`](crates/git-core/README.md) |
+| Bounded decoding of supplied preview bytes | [`crates/preview`](crates/preview/src/lib.rs) |
+| Auto-updater verification, transport and Linux swap | [`crates/updater`](crates/updater/src/lib.rs) |
 | Dependency patches | [`vendor`](vendor/AGENTS.md) |
-| Development scripts, hooks, CI and release tooling | [`scripts`](scripts/AGENTS.md) |
+| Development scripts, hooks, CI and release tooling | [`scripts/dev/check_invariants.py`](scripts/dev/check_invariants.py) |
 
 Read the affected area's instructions before editing. Reuse existing workflows and command metadata. Repository reads and decoding belong off the UI thread; passive browsing must not change the repository or fetch objects. Preserve unrelated staged changes, files, drafts and repository context. Dependency or asset changes must retain their licenses and attribution.
 
@@ -68,7 +68,7 @@ For packaging or performance work, also run `cargo build --release --locked -p g
 
 Docs-only changes need link, command and diff checks. Artwork changes need verification of their consumers and derived resources; see [asset conventions](assets/icons/README.md). Neither requires unrelated Rust tests.
 
-Development-tooling changes use `python3 scripts/check-agent-guidance.py`, `python3 scripts/check-docs-sync.py`, `python3 -B -m unittest discover -s scripts/dev -t scripts -p 'test_*.py'`, `python3 -B -m unittest scripts/test_gate.py scripts/test_rm_hook.py`, and `python3 -m unittest discover -s scripts/native_qa -t scripts -p 'test_*.py'`. Follow the [development workflow](docs/development/README.md) for roles, skills, and evidence; product checks apply when those changes also affect the client.
+Development-tooling changes use `python3 scripts/check-agent-guidance.py`, `python3 scripts/check-docs-sync.py`, `python3 scripts/dev/check_invariants.py`, `python3 -B -m unittest discover -s scripts/dev -t scripts -p 'test_*.py'`, `python3 -B -m unittest scripts/test_gate.py scripts/test_rm_hook.py`, and `python3 -m unittest discover -s scripts/native_qa -t scripts -p 'test_*.py'`; product checks apply when those changes also affect the client.
 
 CI changes also use `python3 -m unittest discover -s scripts/ci/tests -p 'test_*.py'`
 and pinned actionlint 1.7.12 across all four workflows (`quality.yml`, `advisories.yml`, `release.yml`, and `website.yml`). The
@@ -85,9 +85,10 @@ Stage explicit intended paths and inspect the staged diff before each commit. Pr
 Describe the problem, resulting behavior and checks you ran. Keep the change reviewable and update the closest documentation when behavior changes. Include any remaining limitations instead of claiming checks you could not run. The PR template is intentionally short; remove sections that do not apply.
 
 Contributions use pull requests with the macOS and Ubuntu Quality checks passing
-and review conversations resolved. Security-sensitive changes also require an
-independent [security review](docs/development/security-review.md) of the exact
-candidate before integration. CodeQL has been retired by the maintainer; see the
+and review conversations resolved. Security-sensitive changes must pass the
+executable invariant suite (`scripts/dev/check_invariants.py`, `cargo deny --locked check`,
+unit/property tests) and an independent security review of the exact candidate
+before integration. CodeQL has been retired by the maintainer; see the
 [retirement record](docs/ci-codeql.md). External-contributor workflow approval,
 secret scanning, push protection and dependency-update review remain in place.
 We squash-merge changes using the PR title
@@ -113,22 +114,11 @@ Sanitize screenshots, logs and fixtures before posting: remove credentials, priv
 
 ### Focused security review
 
-Use the dedicated [security reviewer](.agents/roles/security-reviewer.md) for
-changes to executable code, credentials, repository writes, external commands,
-dependencies, or CI/package/release trust boundaries. The
-[review procedure](docs/development/security-review.md) applies to all interactive
-and delegated reviews. Preserve the session's selected
-model and effort. Reuse an unchanged review only while its candidate, base and
-relevant callers remain unchanged.
-
-Trace the actual input, caller, guard and consequence. Reproduce concrete concerns
-in disposable fixtures. Operator-selected local paths and attacker-controlled
-paths have different trust boundaries; the reviewer must establish which applies.
-Group repeated causes into one candidate-bound report with code references,
-evidence and any unresolved uncertainty. The coordinator resolves findings before
-integration; review agents do not post per-finding PR comments or dismiss alerts.
-A missing or uncertain review is not a pass.
-
-AI review can miss defects. Retain focused regression tests, strict linting,
-platform validation, secret protection and dependency maintenance. For confirmed
-vulnerabilities, follow private reporting instead of publishing exploit details.
+For changes to executable code, credentials, repository writes, external commands,
+dependencies, or CI/package/release trust boundaries, verify all executable guards
+(`scripts/dev/check_invariants.py`, `cargo deny --locked check`, unit/property tests)
+and trace the actual input, caller, guard, and consequence independently. Reproduce
+concrete concerns in disposable fixtures. Operator-selected local paths and
+attacker-controlled paths have different trust boundaries; establish which applies.
+For confirmed vulnerabilities, follow [private security reporting](SECURITY.md)
+instead of publishing exploit details.

@@ -1,9 +1,10 @@
 # CodeQL retirement — September 15, 2026
 
 The maintainer explicitly requested removing CodeQL and incorporating a dedicated
-security reviewer into the development architecture. The
-[security review process](development/security-review.md) is the current
-acceptance procedure. AI review and CodeQL have different coverage; this change
+security review into the development architecture. Trust-boundary invariants are
+now enforced mechanically in [check_invariants.py](../scripts/dev/check_invariants.py)
+alongside PR review (retiring the earlier prose checklist `docs/development/security-review.md`).
+Manual review and CodeQL have different coverage; this change
 does not establish that all earlier alerts were false positives or that AI review
 can replace every kind of security test.
 

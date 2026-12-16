@@ -1,6 +1,6 @@
 # Native-QA tooling
 
-Drives the real GitTurtle window on Linux under XWayland for the [native-QA skill](../../.agents/skills/gitturtle-native-qa/SKILL.md). One entry point, run from the repository root:
+Drives the real GitTurtle window on Linux under XWayland for native validation ([docs/validation.md](../../docs/validation.md#current-validation-guidance)). One entry point, run from the repository root:
 
 ```sh
 python3 scripts/native_qa/qa.py <command> --help

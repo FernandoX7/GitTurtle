@@ -1,6 +1,6 @@
 # Architectural Decision Records (ADRs)
 
-Immutable, dated records capturing *why* settled GitTurtle architectural, UI/UX, and development-workflow decisions were made. Living specs (`DESIGN.md`, `docs/design/*.md`, `AGENTS.md`, `.agents/skills/`) document current rules without historical prose; read an ADR only when you need historical rationale or trade-offs.
+Immutable, dated records capturing *why* settled GitTurtle architectural, UI/UX, and development-workflow decisions were made. Living docs (`DESIGN.md`, `AGENTS.md`, `docs/agent-guidance.md`) and executable invariants (`scripts/dev/check_invariants.py`) capture current rules without historical prose; read an ADR only when you need historical rationale or trade-offs.
 
 | ADR | Date | Decision | Status |
 | --- | --- | --- | --- |

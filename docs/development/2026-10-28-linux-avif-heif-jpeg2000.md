@@ -1,6 +1,6 @@
 # Linux AVIF, HEIF/HEIC and JPEG 2000 (2026-10-28)
 
-Research for the owner decision of 2026-10-28 in [full Omarchy support](omarchy-full-support.md) (item 9: Linux reaches feature parity with macOS where possible), using the [research template](research-template.md). Base revision: `c219a6f`.
+Research for the owner decision of 2026-10-28 in [full Omarchy support](omarchy-full-support.md) (item 9: Linux reaches feature parity with macOS where possible), using the research template. Base revision: `c219a6f`.
 
 ## Decision and scope
 
@@ -79,7 +79,7 @@ Research for the owner decision of 2026-10-28 in [full Omarchy support](omarchy-
 
 ## Enforcement and acceptance
 
-- **Owners:** `crates/preview` (Linux arms of `decode_image`; a target-gated `jpeg2000.rs` reused on Linux and extended to report component count; new `avif` and `jpeg2000` decoder modules returning straight RGBA8 with original dimensions after orientation). Update [`docs/file-previews.md`](../file-previews.md) rows, [`crates/preview/AGENTS.md`](../../crates/preview/AGENTS.md), `THIRD_PARTY_NOTICES.md`, `docs/licenses/dependencies.json`, and the [Linux guide](../linux.md)'s build and runtime package lists, the CI apt and pacman lists and the AUR `depends` (libdav1d). Architecture review for a new system library; [security review](security-review.md) before integration (decoders).
+- **Owners:** `crates/preview` (Linux arms of `decode_image`; a target-gated `jpeg2000.rs` reused on Linux and extended to report component count; new `avif` and `jpeg2000` decoder modules returning straight RGBA8 with original dimensions after orientation). Update [`docs/file-previews.md`](../file-previews.md) rows, `crates/preview/AGENTS.md`, `THIRD_PARTY_NOTICES.md`, `docs/licenses/dependencies.json`, and the [Linux guide](../linux.md)'s build and runtime package lists, the CI apt and pacman lists and the AUR `depends` (libdav1d). Architecture review for a new system library; security review before integration (decoders).
 - **Tests (fixtures with provenance in `crates/preview/tests/fixtures/README.md`):**
   - AVIF: 8-bit and 10-bit, alpha (straight and premultiplied), `irot`/`imir`, a grid (explicit refusal), and a crafted sequence header above `frame_size_limit` (refused before allocation);
   - JPEG 2000: JP2 and raw J2K (the existing `half-red-blue` fixtures), a large lossy JP2 decoded at reduced resolution, a palette JP2 above the budget (refused), the #1549 and #1649 reproductions (explicit errors, no abort or panic escaping);

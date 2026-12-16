@@ -6,7 +6,7 @@ Reviewed product source at `dcf8bd271638a8d834168a96ac20138c9131cb6d` and its ex
 
 The workspace separates Git operations, supplied-byte preview decoding and native presentation. Typed writes, captured targets, bounded workers, explicit unsupported states and disposable Git fixtures already provide useful boundaries. Existing feature state types and scoped contracts should remain the starting points for growth.
 
-Three recurring agent roles remain sufficient for the maintained workflow: implementation, independent verification and documentation reconciliation. Their updated instructions apply the [architecture review](architecture-review.md) to shared state, interfaces, persistence, scheduling, platforms and dependencies. Architecture quality requires implementation and evidence at those boundaries; role configuration alone cannot establish it.
+Three recurring agent roles remain sufficient for the maintained workflow: implementation, independent verification and documentation reconciliation. Their updated instructions apply the architecture review to shared state, interfaces, persistence, scheduling, platforms and dependencies. Architecture quality requires implementation and evidence at those boundaries; role configuration alone cannot establish it.
 
 ## Guidance corrections
 

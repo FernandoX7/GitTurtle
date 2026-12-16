@@ -694,7 +694,7 @@ native resources and applicable GitTurtle smoke interactions, and preserve the
 user's installed app/state. On macOS 14 and later, `syspolicy_check distribution`
 is useful additional preflight; command-line assessment alone does not establish
 the user flow. Follow [Apple DTS's distribution test procedure](https://developer.apple.com/forums/thread/130560)
-and the [GitTurtle macOS package procedure](../.agents/skills/gitturtle-native-qa/references/macos-package.md).
+and [scripts/package-macos.sh](../scripts/package-macos.sh).
 Clean-Mac offline download/launch checks remain a separate owner pass; macOS `v0.1.4` live signed, notarized, SLSA-attested, and quarantined Gatekeeper evidence is recorded in [docs/validation/2026-12.md](validation/2026-12.md).
 
 ### Source validation

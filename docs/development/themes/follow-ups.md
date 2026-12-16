@@ -164,7 +164,7 @@ The "Landed" lines of items 11-18 and 20 cite two native passes on Linux X11 at 
 - the C4 signing and release rehearsal.
 
 Fix this stale text in a separate docs pull request from `main`:
-- [`docs/development/README.md`](../README.md) line 15;
+- `docs/development/README.md` line 15;
 - [`commit-inspector-and-ci.md`](../commit-inspector-and-ci.md) lines 3-7 and its [C2 CodeQL section](../commit-inspector-and-ci.md#c2--hosted-codeql-and-full-merge-time);
 - [`docs/ci.md`](../../ci.md) lines 100-106 and line 246;
 - the `ci-codeql` entry in `tasks.json`, which has no status field, so record its supersession in the README.

@@ -46,7 +46,7 @@ requirements.
   request on September 15, 2026. Default setup is off, the advanced workflow is
   disabled, and the [old ruleset](https://github.com/FernandoX7/GitTurtle/rules/23351839)
   is inactive. Historical results remain available. See the
-  [retirement record](ci-codeql.md) and [security review process](development/security-review.md).
+  [retirement record](ci-codeql.md) and [security invariants](../scripts/dev/check_invariants.py).
 - [x] Schedule weekly [Dependabot Actions updates](../.github/dependabot.yml),
   grouping minor/patch updates and limiting open version-update PRs to two.
   Cargo version upgrades remain reviewed maintenance because the matching GPUI
@@ -77,7 +77,7 @@ offers one-time and monthly contributions; see the
 
 ## Security review and CodeQL retirement
 
-Current contributions follow the [security review process](development/security-review.md).
+Current contributions enforce trust boundaries mechanically in [check_invariants.py](../scripts/dev/check_invariants.py) alongside manual security review.
 The maintainer explicitly replaced CodeQL with an independent development-agent
 review on September 15, 2026. This is a change in coverage, not evidence that AI
 review detects every vulnerability. Quality, dependency review, secret scanning,

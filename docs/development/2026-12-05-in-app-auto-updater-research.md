@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-05
 - **Repository base:** `9077b678` (`main`)
-- **Related records:** [ADR 0005](../decisions/0005-in-app-auto-updater.md), [docs/updater.md](../updater.md), [security-review.md](security-review.md#auto-update-security-invariants)
+- **Related records:** [ADR 0005](../decisions/0005-in-app-auto-updater.md), [docs/updater.md](../updater.md), `security-review.md`
 
 ## Decision and scope
 

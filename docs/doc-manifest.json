@@ -335,7 +335,6 @@
       "code_prefixes": ["crates/theme/", "crates/ui/src/appearance.rs", "crates/ui/src/appearance/", "crates/app/src/appearance.rs", "crates/app/src/appearance_tests/", "crates/settings-ui/src/theme_editor.rs", "crates/settings-ui/src/theme_editor_tests/"],
       "docs": [
         "DESIGN.md",
-        "docs/design/tokens-and-palettes.md",
         "docs/user-guide.md",
         "website/guides/docs/omarchy-and-themes.html"
       ]
@@ -344,8 +343,7 @@
       "code_prefixes": ["crates/ui/", "crates/diff-ui/", "crates/settings-ui/", "crates/projects-ui/", "crates/recovery-ui/", "crates/history-ui/", "crates/app/src/views_tests/", "crates/app/src/motion_tests/", "crates/app/src/theme_editor_tests/", "crates/app/src/repository_tabs_tests/", "crates/app/src/recovery_tests/", "crates/app/src/rewrite_review_tests/"],
       "docs": [
         "docs/architecture.md",
-        "crates/app/AGENTS.md",
-        "crates/app/docs/content-and-layout.md"
+        "DESIGN.md"
       ]
     },
     {
@@ -353,17 +351,13 @@
       "docs": [
         "docs/architecture.md",
         "docs/document-previews.md",
-        "docs/file-previews.md",
-        "crates/preview/AGENTS.md",
-        "crates/app/AGENTS.md"
+        "docs/file-previews.md"
       ]
     },
     {
       "code_prefixes": ["crates/diff-model/", "crates/prefs/", "crates/worker/", "crates/app/src/repository_tabs.rs", "crates/app/src/history_paging.rs", "crates/app/src/worker/"],
       "docs": [
         "docs/architecture.md",
-        "crates/app/AGENTS.md",
-        "crates/prefs/AGENTS.md",
         "docs/user-guide.md"
       ]
     },
@@ -371,8 +365,7 @@
       "code_prefixes": ["crates/github/", "crates/github-ui/", "crates/app/src/github_view.rs", "crates/app/src/github_view/", "crates/app/src/github_view_tests/"],
       "docs": [
         "docs/github-collaboration.md",
-        "docs/architecture.md",
-        "crates/app/AGENTS.md"
+        "docs/architecture.md"
       ]
     },
     {
@@ -380,8 +373,6 @@
       "docs": [
         "README.md",
         "docs/updater.md",
-        "crates/updater/AGENTS.md",
-        "crates/app/AGENTS.md",
         "docs/architecture.md",
         "docs/user-guide.md",
         "docs/command-palette.md",
@@ -402,15 +393,13 @@
       ],
       "docs": [
         "docs/file-previews.md",
-        "crates/preview/AGENTS.md",
-        "docs/design/comparison-and-previews.md",
+        "DESIGN.md",
         "website/guides/docs/previews-and-keyboard.html"
       ]
     },
     {
       "code_prefixes": ["crates/git-core/"],
       "docs": [
-        "crates/git-core/AGENTS.md",
         "crates/git-core/README.md",
         "docs/authentication.md"
       ]
@@ -444,7 +433,6 @@
       ],
       "docs": [
         "docs/agent-guidance.md",
-        "scripts/AGENTS.md",
         "AGENTS.md"
       ]
     },

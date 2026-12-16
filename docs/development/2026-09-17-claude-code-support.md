@@ -129,7 +129,7 @@ The findings behind the original order:
 - Three lenses — native QA, performance and design — need the same executable on the same display. The QA and
   performance launches for `b4dd250` overlapped once and cost a capture launch and a warm-up; the attestation
   summary records the collision. Display ownership and the absolute, per-launch `XDG_CONFIG_HOME` are now
-  maintained in [docs/development/README.md](README.md#native-display-ownership--disk-hygiene) and the canonical role files.
+  maintained in `docs/development/README.md` and the canonical role files.
 - A delegated agent that starts a build, a gate or a capture driver and returns before it finishes reports on
   nothing the coordinator can attest, so waiting on a completion marker in the foreground is part of the
   delegation contract rather than the agent's own housekeeping.
@@ -152,7 +152,7 @@ accepted; misshapen paths are a structural retry). The table below records the p
 
 | Edit | Exact change |
 | --- | --- |
-| `.claude/agents/native-qa.md` and the shared [native-QA skill](../../.agents/skills/gitturtle-native-qa/SKILL.md) | State that `XDG_CONFIG_HOME` must be absolute and seeded before **every** launch, not once per session: the app ignores a relative value and falls back to the operator's real `~/.config/gitturtle`, which is how the 2026-09-18 incident wrote it |
+| `.claude/agents/native-qa.md` and the shared native-QA skill | State that `XDG_CONFIG_HOME` must be absolute and seeded before **every** launch, not once per session: the app ignores a relative value and falls back to the operator's real `~/.config/gitturtle`, which is how the 2026-09-18 incident wrote it |
 | `.claude/agents/native-qa.md` and `.claude/agents/performance-reviewer.md` | State that exactly one agent owns the display at a time, that ownership is handed over in writing, and that the previous owner stops launching first |
 | Harness #23, mirror exclusion, in `scripts/agent_loop/runner.py` | Exclude untracked files under the protected roots (`.codex/`, `.agents/skills/`) from a candidate and record them instead of failing `validate_patch`; nothing a candidate may legitimately add lives there. Retires the janitor above |
 | Harness #24, security coverage paths, in `scripts/agent_loop/security_review.py` | The schema says each changed path appears "each once", but line 144 requires a nonempty `paths` per coverage entry and raises a fatal `LoopError`. Either state `minItems` in the schema the session receives or accept an empty list, and make the mismatch a structural retry rather than fatal |

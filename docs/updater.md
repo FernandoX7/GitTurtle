@@ -2,7 +2,7 @@
 
 - **Status:** Design accepted ([ADR 0005](decisions/0005-in-app-auto-updater.md)); **live in production on both Apple Silicon macOS and Linux (`v0.1.5`, build `6`, `release.yml` `48607241832`)** with signed Sparkle `appcast.xml` + `notes/0.1.5.html` and signed Linux `linux.json` + `linux.json.minisig` served on `https://gitturtle.com/updates/` ([December 2026 log](validation/2026-12.md)).
 - **Primary-source research:** [2026-12-05-in-app-auto-updater-research.md](development/2026-12-05-in-app-auto-updater-research.md)
-- **Security authority:** [security-review.md](development/security-review.md#auto-update-security-invariants)
+- **Security invariants:** [ADR 0005](decisions/0005-in-app-auto-updater.md) and [check_invariants.py](../scripts/dev/check_invariants.py)
 
 ## 1. Scope and Platform Split
 

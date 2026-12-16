@@ -46,7 +46,7 @@ cover current upstream x86-64 Omarchy.
 1. **First launch matches the desktop.** Done on branch `claude/omarchy-defaults`. With
    no preference store, a launch on Omarchy selects the Omarchy theme and the desktop's
    monospace font, and saves made before any store exists keep them
-   ([persistence contract](../../crates/app/docs/writes-and-persistence.md#preferences-and-commit-drafts)).
+   (persistence contract).
    Existing stores keep their theme (owner decision, 2026-10-26).
 2. **Universal clipboard.** Check Super+C/V/X natively in text fields, the commit
    composer, diff and editor selections and the list copy action, and Ctrl+A as 4.5's
@@ -260,7 +260,7 @@ cover current upstream x86-64 Omarchy.
         Owner decision, 2026-10-27 late night: Linux gets a System preview that opens an isolated
         read-only copy of the captured bytes in the desktop's default application (the
         OpenURI portal or `xdg-open`), after an independent security review of the candidate
-        under [security review](security-review.md) and before integration.
+        under security review and before integration.
         Found while implementing the late-night items (open): other lists still lose their ring
         on pointer movement through GPUI's `focus_visible` (rewrite review, discard and removal
         reviews, the GitHub panes, the model view; the focus sweep covers them); disabled

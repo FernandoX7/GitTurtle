@@ -213,10 +213,9 @@ After cleanup, restore the compatibility jobs **before** requiring their names:
    protections and retired CodeQL state; do not replay a stale settings snapshot.
 
 If a settings request has an uncertain result, read back the live state before
-another action. Never remove protection to clear a failed check. The independent
-[security review](development/security-review.md) is a development acceptance
-requirement. It is not an automated GitHub status check, and a successful Quality
-gate alone does not establish that the review happened.
+another action. Never remove protection to clear a failed check. Security review
+and the trust-boundary checks in [check_invariants.py](../scripts/dev/check_invariants.py)
+are development acceptance requirements alongside the Quality gate.
 
 ### Image privacy scan
 
@@ -3193,6 +3192,7 @@ cache writes (`gh cache list --limit 100` unchanged at `6` entries /
 
 CodeQL was retired at the maintainer's request. The [retirement record](ci-codeql.md)
 preserves the distinction between this scope change and measured CI optimization.
-The [security reviewer](development/security-review.md) checks actual trust
-boundaries before development acceptance; it does not publish per-finding PR
-comments. Preserve historical scan measurements as historical observations.
+Security review and [check_invariants.py](../scripts/dev/check_invariants.py)
+check actual trust boundaries before development acceptance; review does not
+publish per-finding PR comments. Preserve historical scan measurements as
+historical observations.

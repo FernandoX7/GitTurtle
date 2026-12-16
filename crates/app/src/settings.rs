@@ -635,8 +635,7 @@ impl GitTurtle {
     /// Have the next frame build the Settings page again. Every site that
     /// alters what the page shows calls this beside its own `cx.notify()`;
     /// the page is a cached view, so a notification of the app alone would
-    /// draw the window with the page replayed from the previous frame. The
-    /// sites are enumerated in `crates/app/docs/content-and-layout.md`.
+    /// draw the window with the page replayed from the previous frame.
     ///
     /// This notifies the page's entity without leasing it, so it is safe from
     /// any app method, including ones the page's own render calls.

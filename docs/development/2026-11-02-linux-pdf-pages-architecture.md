@@ -1,6 +1,6 @@
 # Linux PDF pages: architecture review (2026-11-02)
 
-The [architecture review](architecture-review.md) of the first Linux parity item in [full Omarchy support](omarchy-full-support.md) (item 9): rendering captured PDF pages on Linux with `hayro` in GitTurtle's own helper process, as the [2026-10-28 research note](2026-10-28-linux-pdf-pages.md) recommends and the owner decided on 2026-10-28. Base revision: `11de4b50`. Verdict: **the helper process is accepted**, one helper per request for the first slices. Its confinement is decided by the independent [security review](security-review.md) (section 3 lists the questions).
+The architecture review of the first Linux parity item in [full Omarchy support](omarchy-full-support.md) (item 9): rendering captured PDF pages on Linux with `hayro` in GitTurtle's own helper process, as the [2026-10-28 research note](2026-10-28-linux-pdf-pages.md) recommends and the owner decided on 2026-10-28. Base revision: `11de4b50`. Verdict: **the helper process is accepted**, one helper per request for the first slices. Its confinement is decided by the independent security review (section 3 lists the questions).
 
 ## 1. Dependency refresh (checked 2026-11-02)
 
@@ -73,7 +73,7 @@ The recommendation stands, and the new reports strengthen the case for a separat
 
 ## 6. Security review of the design (2026-11-02)
 
-An independent [security review](security-review.md) of this design at `4f297445`, before any code: **acceptable with the requirements below**, which T2 builds and proves. It is not a certification of the implementation; T2's diff gets its own review.
+An independent security review of this design at `4f297445`, before any code: **acceptable with the requirements below**, which T2 builds and proves. It is not a certification of the implementation; T2's diff gets its own review.
 
 **Corrections to sections 2–5.**
 - C1: once `PR_SET_DUMPABLE 0` is set, `/proc/<pid>/fd` belongs to root and the same user cannot list it (probed on this host); `status` and `limits` stay readable. The descriptor evidence is the EOF probe below, not a listing.
