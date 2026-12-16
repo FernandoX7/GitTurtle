@@ -842,3 +842,148 @@ impl HeaderControl {
         in_frame::probed(button, part)
     }
 }
+
+/// Physical activation keys gated by [`OncePerPressLatch`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActivationKey {
+    Enter,
+    Space,
+}
+
+impl ActivationKey {
+    fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "enter" => Some(Self::Enter),
+            "space" => Some(Self::Space),
+            _ => None,
+        }
+    }
+}
+
+/// Reusable once-per-physical-press latch for Enter/Space button activation.
+///
+/// Suppresses OS-flagged held repeats (`KeyDownEvent::is_held`), unflagged
+/// synthetic repeats without an intervening `KeyUpEvent` (X11), and modified
+/// chords (`Cmd+Enter`, `Ctrl+Space`, etc.). Call [`Self::reset`] on focus-out
+/// or window deactivation so a lost `KeyUpEvent` can never stick the latch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OncePerPressLatch {
+    enter_down: bool,
+    space_down: bool,
+}
+
+impl OncePerPressLatch {
+    /// Records an unmodified physical `Enter` or `Space` press and returns
+    /// `Some(key)` once until the matching [`Self::on_key_up`] or [`Self::reset`].
+    pub fn on_key_down(&mut self, event: &KeyDownEvent) -> Option<ActivationKey> {
+        if event.keystroke.modifiers.modified() {
+            return None;
+        }
+        let key = ActivationKey::from_key(event.keystroke.key.as_str())?;
+        let slot = match key {
+            ActivationKey::Enter => &mut self.enter_down,
+            ActivationKey::Space => &mut self.space_down,
+        };
+        if event.is_held || *slot {
+            return None;
+        }
+        *slot = true;
+        Some(key)
+    }
+
+    /// Releases the latch for `Enter` or `Space` on `KeyUpEvent`, returning
+    /// `true` if that key was latched.
+    pub fn on_key_up(&mut self, event: &KeyUpEvent) -> bool {
+        let Some(key) = ActivationKey::from_key(event.keystroke.key.as_str()) else {
+            return false;
+        };
+        let slot = match key {
+            ActivationKey::Enter => &mut self.enter_down,
+            ActivationKey::Space => &mut self.space_down,
+        };
+        std::mem::replace(slot, false)
+    }
+
+    /// Clears all latched keys (call on `on_focus_out` or window deactivation
+    /// so a press whose key-up lands elsewhere never swallows the next press).
+    pub fn reset(&mut self) {
+        self.enter_down = false;
+        self.space_down = false;
+    }
+
+    /// Whether either `Enter` or `Space` is currently latched.
+    pub fn is_latched(&self) -> bool {
+        self.enter_down || self.space_down
+    }
+}
+
+#[cfg(test)]
+mod once_per_press_tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    fn down(key: &'static str, is_held: bool) -> KeyDownEvent {
+        KeyDownEvent {
+            keystroke: Keystroke::parse(key).expect("static keystroke"),
+            is_held,
+            prefer_character_input: false,
+        }
+    }
+
+    fn up(key: &'static str) -> KeyUpEvent {
+        KeyUpEvent {
+            keystroke: Keystroke::parse(key).expect("static keystroke"),
+        }
+    }
+
+    #[test]
+    fn suppresses_held_and_x11_synthetic_repeats_and_rearms_on_key_up() {
+        let mut latch = OncePerPressLatch::default();
+        assert_eq!(
+            latch.on_key_down(&down("enter", false)),
+            Some(ActivationKey::Enter)
+        );
+        assert!(latch.is_latched());
+        assert_eq!(latch.on_key_down(&down("enter", true)), None);
+        // X11 synthetic repeat delivers is_held: false without an intervening KeyUp.
+        assert_eq!(latch.on_key_down(&down("enter", false)), None);
+        // Space stays independent while Enter is held.
+        assert_eq!(
+            latch.on_key_down(&down("space", false)),
+            Some(ActivationKey::Space)
+        );
+        assert_eq!(latch.on_key_down(&down("space", false)), None);
+
+        assert!(latch.on_key_up(&up("enter")));
+        assert!(!latch.on_key_up(&up("enter")));
+        assert!(latch.is_latched(), "space remains latched");
+        assert_eq!(
+            latch.on_key_down(&down("enter", false)),
+            Some(ActivationKey::Enter)
+        );
+        assert!(latch.on_key_up(&up("enter")));
+        assert!(latch.on_key_up(&up("space")));
+        assert!(!latch.is_latched());
+    }
+
+    #[test]
+    fn rejects_modified_chords_and_clears_on_focus_out_reset() {
+        let mut latch = OncePerPressLatch::default();
+        for chord in ["cmd-enter", "ctrl-enter", "shift-space", "alt-enter"] {
+            assert_eq!(latch.on_key_down(&down(chord, false)), None, "{chord}");
+        }
+        assert!(!latch.is_latched());
+
+        // Focus lost while Enter is down: reset prevents permanently swallowing the next press.
+        assert_eq!(
+            latch.on_key_down(&down("enter", false)),
+            Some(ActivationKey::Enter)
+        );
+        latch.reset();
+        assert!(!latch.is_latched());
+        assert_eq!(
+            latch.on_key_down(&down("enter", false)),
+            Some(ActivationKey::Enter)
+        );
+    }
+}
