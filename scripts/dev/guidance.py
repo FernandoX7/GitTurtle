@@ -39,12 +39,13 @@ class Issue:
 from . import sync_adapters
 
 CONFLICT_MARKER = re.compile(r"^(?:<{7} |\|{7} |>{7} )")
-ROOT_AGENTS_MAX_BYTES = 8192
+ROOT_AGENTS_MAX_BYTES = 2048
 STATE_MAX_LINES = 60
 DESIGN_MAX_BYTES = 25600
 DESIGN_SPEC_MAX_BYTES = 25600
 DESIGN_MAX_LINE_BYTES = 1200
 TEST_REF = re.compile(r"::tests::")
+PENDING_PLACEHOLDER = re.compile(r"\bpending\b", re.IGNORECASE)
 FORBIDDEN_VENDOR_SHIM_NAMES = frozenset({"CLAUDE.md", "GEMINI.md", ".cursorrules", ".windsurfrules", ".clinerules"})
 FORBIDDEN_VENDOR_SHIM_NAMES_LOWER = frozenset(name.lower() for name in FORBIDDEN_VENDOR_SHIM_NAMES)
 FORBIDDEN_VENDOR_SHIM_PATHS = frozenset({
@@ -58,10 +59,15 @@ FORBIDDEN_VENDOR_SHIM_PARENT_NAMES_LOWER = frozenset({".cursor", ".windsurf"})
 RUNTIME_CONFIG_PATHS_LOWER = frozenset({
     ".agents",
     ".agents/agents",
+    ".agents/roles",
+    ".agents/skills",
     ".agents/hooks.json",
     ".claude",
-    ".codex",
+    ".claude/agents",
+    ".claude/skills",
     ".claude/settings.json",
+    ".codex",
+    ".codex/agents",
     ".codex/hooks.json",
 })
 SKILL_NAME_MAX_CHARS = 64
@@ -417,6 +423,10 @@ def _budget_issues(root: Path, path: Path, text: str) -> list[Issue]:
                 issues.append(Issue(path, index, f"design spec line exceeds {DESIGN_MAX_LINE_BYTES} bytes ({line_bytes} bytes)"))
             if TEST_REF.search(line):
                 issues.append(Issue(path, index, "living design spec must not cite ::tests:: function paths"))
+    if rel == "docs/validation.md":
+        for index, line in enumerate(_without_fences(text).splitlines(), start=1):
+            if PENDING_PLACEHOLDER.search(line):
+                issues.append(Issue(path, index, "docs/validation.md must not contain 'pending' placeholders"))
     return issues
 
 
@@ -1160,6 +1170,8 @@ def _forbidden_entry_issue(candidate: Path, rel: str, name_lower: str, rel_lower
             return Issue(candidate, 1, f"runtime config path must not be a symlink: {rel}")
         if name_lower in FORBIDDEN_VENDOR_SHIM_PARENT_NAMES_LOWER or rel_lower == ".github":
             return Issue(candidate, 1, f"vendor shim parent path must not be a symlink: {rel}")
+    elif rel_lower in RUNTIME_CONFIG_PATHS_LOWER and rel != rel_lower:
+        return Issue(candidate, 1, f"runtime config path must be lowercase: {rel}")
     return None
 
 
@@ -1175,9 +1187,14 @@ def _vendor_shim_issues(root: Path) -> list[Issue]:
                 continue
             candidate = dir_path / name
             rel = candidate.relative_to(root).as_posix()
-            issue = _forbidden_entry_issue(candidate, rel, name.lower(), rel.lower())
+            rel_lower = rel.lower()
+            issue = _forbidden_entry_issue(candidate, rel, name.lower(), rel_lower)
             if issue is not None:
                 issues.append(issue)
+                # Still inspect children of a wrong-case non-symlink runtime root
+                # (for example `.Claude/Rules/` or `.Claude/Hooks/`).
+                if not candidate.is_symlink() and rel_lower in RUNTIME_CONFIG_PATHS_LOWER and rel != rel_lower:
+                    next_children.append(name)
                 continue
             if not candidate.is_symlink():
                 next_children.append(name)
@@ -1459,10 +1476,12 @@ def validate(root: Path) -> list[Issue]:
             issues.extend(_conflict_marker_issues(path, text))
             issues.extend(_link_issues(root, path, text, anchors, skip_worktree))
             issues.extend(_cli_command_issues(root, path, text, cli_cache))
-    roles_dir = root / ".agents" / "roles"
-    if roles_dir.exists() or roles_dir.is_symlink():
+    if sync_adapters.has_runtime_dirs(root):
         for problem in sync_adapters.check_sync(root):
-            issues.append(Issue(roles_dir, 1, problem))
+            issue_path = root / sync_adapters.issue_rel_path(root, problem)
+            issue = Issue(issue_path, 1, problem)
+            if issue not in issues:
+                issues.append(issue)
     issues.extend(_adr_index_issues(root))
     issues.extend(home_path_issues(root))
     issues.extend(image_metadata_issues(root))

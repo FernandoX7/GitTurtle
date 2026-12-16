@@ -9,6 +9,7 @@ _SCRIPTS = str(Path(__file__).resolve().parents[1])
 if _SCRIPTS not in sys.path:
     sys.path.insert(0, _SCRIPTS)
 
+from dev import guidance, sync_adapters
 from dev.guidance import validate
 
 
@@ -32,20 +33,16 @@ class AdapterGuidanceTests(unittest.TestCase):
 
     def valid_tree(self):
         self.write("scripts/dev/hooks/stop_gate.py", "import sys\nsys.exit(0)\n")
-        self.write(".claude/agents/verifier.md", """---
-name: verifier
-description: Verify one candidate.
-tools: Read, Grep, Glob, Bash
-disallowedTools:
-  - Edit
-  - Write
-permissionMode: dontAsk
-maxTurns: 120
-memory: project
----
-Read [rules](../../AGENTS.md#project).
-""")
-        self.write(".claude/agents/Explore.md", "---\nname: Explore\ndescription: Cheap search.\nmodel: inherit\nomitClaudeMd: true\n---\nSearch.\n")
+        self.write(
+            ".agents/roles/verifier.md",
+            "---\n"
+            "name: verifier\n"
+            "description: Verify one candidate.\n"
+            "access: read-only\n"
+            "max_turns: 120\n"
+            "---\n"
+            "Read [rules](../../AGENTS.md#project).\n",
+        )
         self.write(
             ".claude/settings.json",
             '{"permissions": {"deny": ["Bash(git push *)"]}, '
@@ -57,23 +54,45 @@ Read [rules](../../AGENTS.md#project).
             '"gitturtle-pre": {"PreToolUse": [{"matcher": "run_command", "hooks": [{"type": "command", "command": "python3 ../scripts/dev/hooks/stop_gate.py", "timeout": 10}]}]}}',
         )
         self.write(
-            ".agents/agents/verifier.md",
-            "---\nname: verifier\ndescription: Verify.\ntools:\n  - read_file\n  - run_command\n  - send_message\nsubagent: true\nmainAgent: true\n---\nRead [rules](../../AGENTS.md#project).\n",
-        )
-        self.write(
             ".codex/hooks.json",
             '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "python3 \\"$(git rev-parse --show-toplevel)/scripts/dev/hooks/stop_gate.py\\""}]}]}}',
         )
         self.write(".agents/skills/research/SKILL.md", "---\nname: research\ndescription: Research.\n---\n[Guide](../../../docs/agent-guidance.md)\n")
-        (self.root / ".claude/skills").mkdir()
-        (self.root / ".claude/skills/research").symlink_to("../../.agents/skills/research")
-        self.write(".claude/skills/gates/SKILL.md", "---\nname: gates\ndescription: Run gates.\n---\n[Missing](absent.md)\n")
+        self.write(".agents/skills/gates/SKILL.md", "---\nname: gates\ndescription: Run gates.\n---\nRead [run](references/run.md).\n")
+        self.write(".agents/skills/gates/references/run.md", "[Missing](absent.md)\n")
+        self.assertEqual(sync_adapters.sync(self.root, write=True), [])
 
     def test_valid_adapter_trees_pass_except_real_broken_links(self):
         self.valid_tree()
         message = self.messages()
-        self.assertIn("gates/SKILL.md:5: missing local link target", message)
+        self.assertIn("gates/references/run.md:1: missing local link target", message)
         self.assertEqual(len(validate(self.root)), 1)
+
+    def test_claude_agent_frontmatter_accepts_list_fields_and_builtin_explore(self):
+        names: dict[str, Path] = {}
+        verifier_issues = guidance._claude_agent_issues(
+            self.root / ".claude/agents/verifier.md",
+            "---\n"
+            "name: verifier\n"
+            "description: Verify one candidate.\n"
+            "tools: Read, Grep, Glob, Bash\n"
+            "disallowedTools:\n"
+            "  - Edit\n"
+            "  - Write\n"
+            "permissionMode: dontAsk\n"
+            "maxTurns: 120\n"
+            "memory: project\n"
+            "---\n"
+            "Read [rules](../../AGENTS.md#project).\n",
+            names,
+        )
+        explore_issues = guidance._claude_agent_issues(
+            self.root / ".claude/agents/Explore.md",
+            "---\nname: Explore\ndescription: Cheap search.\nmodel: inherit\nomitClaudeMd: true\n---\nSearch.\n",
+            names,
+        )
+        self.assertEqual(verifier_issues, [])
+        self.assertEqual(explore_issues, [])
 
     def test_antigravity_claude_and_codex_agent_metadata_problems_are_reported(self):
         self.valid_tree()
