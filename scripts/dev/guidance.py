@@ -41,6 +41,7 @@ from . import sync_adapters
 CONFLICT_MARKER = re.compile(r"^(?:<{7} |\|{7} |>{7} )")
 ROOT_AGENTS_MAX_BYTES = 2048
 STATE_MAX_LINES = 60
+STATE_MAX_BYTES = 2048
 DESIGN_MAX_BYTES = 25600
 DESIGN_SPEC_MAX_BYTES = 25600
 DESIGN_MAX_LINE_BYTES = 1200
@@ -408,6 +409,9 @@ def _budget_issues(root: Path, path: Path, text: str) -> list[Issue]:
         lines = len(text.splitlines())
         if lines > STATE_MAX_LINES:
             issues.append(Issue(path, 1, f"STATE.md exceeds {STATE_MAX_LINES} lines ({lines} lines)"))
+        size = len(text.encode("utf-8"))
+        if size > STATE_MAX_BYTES:
+            issues.append(Issue(path, 1, f"STATE.md exceeds {STATE_MAX_BYTES} bytes ({size} bytes)"))
     if rel == "DESIGN.md":
         size = len(text.encode("utf-8"))
         if size > DESIGN_MAX_BYTES:

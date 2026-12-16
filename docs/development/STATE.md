@@ -1,6 +1,6 @@
 # Active Development State
 
-> `<= 60` lines (`scripts/check-agent-guidance.py`). Overwrite on close; graduate durable rules into code/lints/tests (`scripts/dev/check_invariants.py`) or `docs/decisions/`.
+> `<= 60` lines / `<= 2048` B (`scripts/check-agent-guidance.py`). Overwrite on close; graduate durable rules into code/lints/tests (`scripts/dev/check_invariants.py`) or `docs/decisions/`.
 
 - **Updated:** 2026-12-16
 - **Green `main`:** `09699952` (PR `#294`), `Quality` run [49209310941](https://github.com/FernandoX7/GitTurtle/actions/runs/49209310941) (`12m52s`, `26/26` green, `8/8` cache hits).

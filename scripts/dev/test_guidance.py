@@ -272,6 +272,10 @@ Read [rules](../../absent.md).
         self.write("docs/development/STATE.md", "\n".join(f"line {i}" for i in range(61)) + "\n")
         self.assertIn("STATE.md exceeds 60 lines", self.messages())
 
+        self.write("docs/development/STATE.md", "# State\n" + ("x" * 2048) + "\n")
+        self.assertIn("STATE.md exceeds 2048 bytes", self.messages())
+        self.write("docs/development/STATE.md", "# State\nconcise\n")
+
         self.write("GEMINI.md", "@AGENTS.md\n")
         self.assertIn("vendor instruction shim GEMINI.md is forbidden", self.messages())
         (self.root / "GEMINI.md").unlink()
