@@ -363,6 +363,7 @@
       "docs": [
         "docs/architecture.md",
         "crates/app/AGENTS.md",
+        "crates/prefs/AGENTS.md",
         "docs/user-guide.md"
       ]
     },
@@ -429,6 +430,22 @@
         "docs/releases.md",
         "docs/public-launch.md",
         "CONTRIBUTING.md"
+      ]
+    },
+    {
+      "code_prefixes": [
+        ".agents/",
+        ".claude/",
+        ".codex/",
+        "scripts/dev/hooks/",
+        "scripts/dev/guidance.py",
+        "scripts/dev/sync_adapters.py",
+        "scripts/dev/guards.py"
+      ],
+      "docs": [
+        "docs/agent-guidance.md",
+        "scripts/AGENTS.md",
+        "AGENTS.md"
       ]
     },
     {

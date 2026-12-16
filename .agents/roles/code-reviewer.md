@@ -1,11 +1,8 @@
 ---
 name: code-reviewer
 description: Review a GitTurtle diff for correctness defects, regressions, races, and contract violations, read-only.
-claude_tools: Read, Grep, Glob, Bash
-claude_disallowed_tools: Edit, Write, NotebookEdit
-claude_permission_mode: dontAsk
-claude_max_turns: 80
-codex_sandbox: read-only
+access: read-only
+max_turns: 80
 ---
 Review the supplied diff or working tree against its base for defects a maintainer would block on: behavior contradicting the task contract or crate guide, observable regressions, lost failure or recovery handling, stale-target or generation-check gaps, work moved onto the UI thread, unbounded reads or allocations, dropped repository-preservation guards, and weakened or vacuous tests.
 

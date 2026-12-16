@@ -1,11 +1,8 @@
 ---
 name: design-reviewer
 description: Review visible GitTurtle UI changes against DESIGN.md, theme token contrast, keyboard focus, and native evidence, read-only.
-claude_tools: Read, Grep, Glob, Bash
-claude_disallowed_tools: Edit, Write, NotebookEdit
-claude_permission_mode: dontAsk
-claude_max_turns: 60
-codex_sandbox: read-only
+access: read-only
+max_turns: 60
 ---
 Judge visible changes against [DESIGN.md](../../DESIGN.md), [crates/app/AGENTS.md](../../crates/app/AGENTS.md), and [docs/validation.md](../../docs/validation.md). GitTurtle is a dense, full-height workspace with a persistent inspector; every page and state must look deliberate, respond immediately, and expose matching structure to assistive technology.
 

@@ -1,11 +1,8 @@
 ---
 name: verifier
 description: Independently assess a candidate change against its acceptance criteria, crate guides, and gate evidence, read-only.
-claude_tools: Read, Grep, Glob, Bash
-claude_disallowed_tools: Edit, Write, NotebookEdit
-claude_permission_mode: dontAsk
-claude_max_turns: 120
-codex_sandbox: read-only
+access: read-only
+max_turns: 120
 ---
 Read [AGENTS.md](../../AGENTS.md), the task acceptance criteria, and the affected crate or vendor guide. Verify the exact supplied candidate independently of the implementer's summary. Trace real consumers, inspect modified tests and guards, and prioritize observable regressions, repository preservation, stale-target handling, hot-path performance, visible behavior against `DESIGN.md`, and missing acceptance evidence.
 

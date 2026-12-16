@@ -39,7 +39,7 @@ Keep operation-specific ref, configuration and path guards beside that operation
 
 ## Command policies
 
-- `git_command` and `bounded_output` in `src/lib.rs` isolate passive history/object reads. Plan preparation, status, configuration inspection, and attribution are also passive even when their code lives under `work`.
+- `git_command` and `bounded_output` in `src/lib.rs` isolate passive history/object reads (always pass `--end-of-options` and `--` before paths). Plan preparation, status, configuration inspection, and attribution are also passive even when their code lives under `work`.
 - `profile`, `remotes`, attributes, and management plans may inspect effective normal Git configuration. A shared write-policy command helper does not authorize helper execution, mutation, or network access during a read.
 - `passive_status_command` disables configured clean/process filters as well as optional index refresh: even status can execute filters on dirty stat entries. Do not replace it with the normal write command builder.
 - `normal_command` preserves configured identity, hooks, signing, filters, credentials, and SSH behavior for explicit operations while removing inherited repository/index targeting. Do not reuse the configuration-isolated history command builder for writes or add unsigned/hook-bypassing fallbacks.
@@ -80,6 +80,6 @@ A nonzero exit, cancellation, timeout, output overflow, or lost reply does not p
 
 ## Verification
 
-Use disposable repositories and local bare remotes for mutation checks. For the changed operation, assert resulting HEAD/refs, index, and working bytes as relevant, including the unrelated work that must survive. Exercise relevant refusal or partial-result paths; a successful process exit alone does not establish correct Git semantics.
+Use disposable repositories and local bare remotes for mutation checks. Every test that starts Git must stay independent of the caller's environment: clear inherited variables it relies on (such as `GIT_ASKPASS` / `SSH_ASKPASS`) on the test's `Command` and pass empty system/global config (`GIT_CONFIG_NOSYSTEM=1`, empty `GIT_CONFIG_GLOBAL`), as `src/work/authentication.rs` does. For the changed operation, assert resulting HEAD/refs, index, and working bytes as relevant, including the unrelated work that must survive. Exercise relevant refusal or partial-result paths; a successful process exit alone does not establish correct Git semantics.
 
 Choose the fixture above with `cargo test --locked -p gitturtle-core --test <fixture> [filter]`; use `cargo test --locked -p gitturtle-core --lib [filter]` for module unit tests. Changes to command builders, parsing, process control, or shared write guards can affect multiple operation families, so cover the relevant callers. Apply the root final checks when integrating Rust changes. Use the performance skill for passive-read or scheduling changes and native QA only when app interactions change. Do not require either skill for every core edit.

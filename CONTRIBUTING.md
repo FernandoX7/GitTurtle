@@ -4,7 +4,7 @@ Thanks for helping make GitTurtle useful. Small bug fixes, clearer docs, reprodu
 
 GitTurtle is a native Rust/GPUI Git client for macOS and Linux. Keep changes focused on local history inspection and everyday Git work, with explicit user actions for writes and network access. The [design](DESIGN.md), [architecture](docs/architecture.md) and [project agreements](AGENTS.md) explain the boundaries. Please follow the [code of conduct](CODE_OF_CONDUCT.md).
 
-Use your preferred editor and AI tools, if any. The same architecture, commit and validation requirements apply to every contribution. The [agent workflow](docs/development/README.md) includes optional tooling for coordinated development.
+Use your preferred editor and AI tools, if any. The same architecture, commit and validation requirements apply to every contribution. See [agent guidance](docs/agent-guidance.md) and the [agent workflow](docs/development/README.md) for the portable `AGENTS.md`, skill, role, and hook tooling for coordinated development.
 
 ## Set up a checkout
 
@@ -34,10 +34,14 @@ Choose a fresh fixture path for later runs. Keep test repositories and generated
 
 | Area | Start here |
 | --- | --- |
+| Workspace crate overview (all 19 crates) | [`crates`](crates/AGENTS.md) |
 | Native UI, focus, state, scheduling and GitHub collaboration | [`crates/app`](crates/app/AGENTS.md) |
+| Versioned JSON preferences, library, profiles and drafts | [`crates/prefs`](crates/prefs/AGENTS.md) |
 | Git reads, typed operations, paths and authentication | [`crates/git-core`](crates/git-core/AGENTS.md) |
 | Bounded decoding of supplied preview bytes | [`crates/preview`](crates/preview/AGENTS.md) |
+| Auto-updater verification, transport and Linux swap | [`crates/updater`](crates/updater/AGENTS.md) |
 | Dependency patches | [`vendor`](vendor/AGENTS.md) |
+| Development scripts, hooks, CI and release tooling | [`scripts`](scripts/AGENTS.md) |
 
 Read the affected area's instructions before editing. Reuse existing workflows and command metadata. Repository reads and decoding belong off the UI thread; passive browsing must not change the repository or fetch objects. Preserve unrelated staged changes, files, drafts and repository context. Dependency or asset changes must retain their licenses and attribution.
 
@@ -64,7 +68,7 @@ For packaging or performance work, also run `cargo build --release --locked -p g
 
 Docs-only changes need link, command and diff checks. Artwork changes need verification of their consumers and derived resources; see [asset conventions](assets/icons/README.md). Neither requires unrelated Rust tests.
 
-Development-tooling changes use `python3 scripts/check-agent-guidance.py`, `python3 scripts/check-docs-sync.py`, `python3 -B -m unittest discover -s scripts/dev -t scripts -p 'test_*.py'`, `python3 -B -m unittest scripts/test_gate.py scripts/test_claude_rm_hook.py`, and `python3 -m unittest discover -s scripts/native_qa -t scripts -p 'test_*.py'`. Follow the [development workflow](docs/development/README.md) for roles, skills, and evidence; product checks apply when those changes also affect the client.
+Development-tooling changes use `python3 scripts/check-agent-guidance.py`, `python3 scripts/check-docs-sync.py`, `python3 -B -m unittest discover -s scripts/dev -t scripts -p 'test_*.py'`, `python3 -B -m unittest scripts/test_gate.py scripts/test_rm_hook.py`, and `python3 -m unittest discover -s scripts/native_qa -t scripts -p 'test_*.py'`. Follow the [development workflow](docs/development/README.md) for roles, skills, and evidence; product checks apply when those changes also affect the client.
 
 CI changes also use `python3 -m unittest discover -s scripts/ci/tests -p 'test_*.py'`
 and pinned actionlint 1.7.12 across all four workflows (`quality.yml`, `advisories.yml`, `release.yml`, and `website.yml`). The

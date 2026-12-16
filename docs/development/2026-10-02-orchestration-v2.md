@@ -1,5 +1,7 @@
 # Orchestration v2 (plan of 2026-10-02)
 
+> **Superseded (2026-11-21 & 2026-12-16):** Historical plan only. The standalone unattended controller (`scripts/agent-loop.py`, `scripts/agent_loop/`, `scripts/operator/`) was retired by [ADR 0004](../decisions/0004-platform-agnostic-agent-architecture.md); see [docs/agent-guidance.md](../agent-guidance.md) and [docs/development/README.md](README.md) for the current workflow.
+
 The owner approved every item below on 2026-10-02 and delegated their design and order to the coordinator. This file is the plan and its acceptance; each item lands as its own PR, and the item's PR updates the guides it changes (`docs/development/README.md`, `docs/development/claude-code.md`, the skills and the agents). Mark an item done here, with its PR, when it lands.
 
 ## Why

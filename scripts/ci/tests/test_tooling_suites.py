@@ -476,7 +476,7 @@ class PlanTests(unittest.TestCase):
                          ["dev-tooling", "gate-tooling", "native-qa-tooling", "ci-tests"])
         self.assertEqual([job.command for job in jobs], [
             (sys.executable, "-B", "-m", "unittest", "discover", "-s", "scripts/dev", "-t", "scripts", "-p", "test_*.py"),
-            (sys.executable, "-B", "-m", "unittest", "scripts/test_gate.py", "scripts/test_claude_rm_hook.py"),
+            (sys.executable, "-B", "-m", "unittest", "scripts/test_gate.py", "scripts/test_rm_hook.py"),
             (sys.executable, "-B", "scripts/ci/tooling_suites.py", "unittest-parallel",
              "--start", "scripts/native_qa", "--top", "scripts", "--pattern", "test_*.py", "--workers", "3"),
             (sys.executable, "-B", "scripts/ci/tooling_suites.py", "unittest-parallel",
@@ -486,7 +486,7 @@ class PlanTests(unittest.TestCase):
             self.assertTrue(metrics.NAME.fullmatch(job.name), job.name)
         for folder in ("scripts/dev", "scripts/native_qa", "scripts/ci/tests"):
             self.assertTrue(any((ROOT / folder).glob("test_*.py")), folder)
-        for path in ("scripts/test_gate.py", "scripts/test_claude_rm_hook.py"):
+        for path in ("scripts/test_gate.py", "scripts/test_rm_hook.py"):
             self.assertTrue((ROOT / path).is_file(), path)
 
 

@@ -1,10 +1,7 @@
 ---
 name: native-qa
 description: Drive the real GitTurtle desktop app to validate interactions and record visual/accessibility evidence bundles.
-claude_tools: Read, Grep, Glob, Bash
-claude_disallowed_tools: Edit, Write, NotebookEdit
-claude_permission_mode: default
-codex_sandbox: workspace-write
+access: shell-only
 ---
 Validate what the user actually sees and experiences. Follow [gitturtle-native-qa](../../.agents/skills/gitturtle-native-qa/SKILL.md) and [visual-evidence.md](../../.agents/skills/gitturtle-native-qa/references/visual-evidence.md) for platform selection, build identity, and affected validation-matrix rows. Keep a single owner for desktop display access, UI automation, and packaging.
 

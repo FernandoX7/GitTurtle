@@ -17,10 +17,10 @@ These dependencies are selected by the root [Cargo.toml](../Cargo.toml) `[patch.
 
 ## Patch discipline
 
-- Keep product behavior in `crates/app` or `crates/preview` whenever the upstream API can express it.
+- Keep product behavior in `crates/app` or `crates/preview` whenever the upstream API can express it, and never copy GPL Zed editor code.
 - Record missing upstream behavior, consuming paths, provenance, modified files, and removal conditions in each crate's patch note. Preserve license notices and the matching GPUI Kit dependency set.
 - On an upstream upgrade, audit every local patch against the new release and drop it once consuming regressions confirm upstream covers it. Remove paired `gpui-base`/`gpui-component` patches together.
-- Note that editing pure documentation files under `vendor/` (`AGENTS.md`, `CLAUDE.md`, `GITTURTLE-PATCH.md`, `CHANGELOG.md`) does not bust Rust CI caches.
+- Note that editing pure documentation files under `vendor/` (`AGENTS.md`, `GITTURTLE-PATCH.md`, `CHANGELOG.md`) does not bust Rust CI caches.
 
 ## Testing vendored crates
 

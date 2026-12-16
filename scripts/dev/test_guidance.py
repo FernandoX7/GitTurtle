@@ -215,8 +215,14 @@ Read [rules](../../absent.md).
         self.write("docs/development/STATE.md", "\n".join(f"line {i}" for i in range(61)) + "\n")
         self.assertIn("STATE.md exceeds 60 lines", self.messages())
 
-        self.write("GEMINI.md", "\n".join(f"line {i}" for i in range(11)) + "\n")
-        self.assertIn("GEMINI.md shim exceeds 10 lines", self.messages())
+        self.write("GEMINI.md", "@AGENTS.md\n")
+        self.assertIn("vendor instruction shim GEMINI.md is forbidden", self.messages())
+        (self.root / "GEMINI.md").unlink()
+
+        self.write(".agents/skills/" + ("a" * 65) + "/SKILL.md", "---\nname: " + ("a" * 65) + "\ndescription: " + ("x" * 1025) + "\n---\n")
+        skill_msgs = self.messages()
+        self.assertIn("skill name exceeds 64 characters", skill_msgs)
+        self.assertIn("skill description exceeds 1024 characters", skill_msgs)
 
         self.write("AGENTS.md", "# Project\n" + ("x" * 9000) + "\n")
         self.assertIn("root AGENTS.md exceeds 8192 bytes", self.messages())

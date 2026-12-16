@@ -17,7 +17,7 @@ GitTurtle runs strictly on **$0/month** GitHub public-repo runners: 4 vCPU Linux
 ## Cache & slot discipline
 
 - **10 GB cache cap:** Keep `[profile.dev.package."*"] debug = false` (with `debug = 1` on workspace crates) so two full cache generations fit inside 10 GB without LRU thrashing. Check usage with `gh cache list --limit 100`.
-- **Cache key hygiene:** Pure doc/note edits under `vendor/` (`AGENTS.md`, `CLAUDE.md`, `GITTURTLE-PATCH.md`, `CHANGELOG.md`) and non-workspace manifests under `docs/`/`website/` are excluded from Rust cache hashing in `.github/actions/setup-rust/cache.py`. Batch `.github/actions/setup-rust/` edits into a single PR so caches only go cold once.
+- **Cache key hygiene:** Pure doc/note edits under `vendor/` (`AGENTS.md`, `GITTURTLE-PATCH.md`, `CHANGELOG.md`) and non-workspace manifests under `docs/`/`website/` are excluded from Rust cache hashing in `.github/actions/setup-rust/cache.py`. Batch `.github/actions/setup-rust/` edits into a single PR so caches only go cold once.
 - **5-slot macOS budget:** Pure `crates/`/`vendor/` PRs run `product` only: Wave 1 runs `rust-build-macos` + `rust-clippy · macos-15` + `rust-release · macos-26` (3/5 slots), and Wave 2 runs 4 `macos-15` archived test shards + `rust-release · macos-26` = 5/5 exact fit with zero queueing (without blocking on `agent-tooling · macos-15`).
 - **Smart `push: main` routing:** Pure docs/tooling/website merges skip the product Rust rebuild on `push: main`; a weekly `schedule` trigger refreshes only the 6 cache-owning `rust-build-*` and `rust-release-*` jobs (0 test shards, 0 archive uploads) if `main` has no recent code push.
 - **Note `workflow_dispatch` blind spot:** `Image privacy` has no PR diff on `workflow_dispatch`; PR runs exercise image-diff scanning.

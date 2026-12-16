@@ -1,6 +1,6 @@
 # Review Candidate Workflow (Platform-Agnostic)
 
-Run this two-phase protocol before opening a PR or merging a non-trivial candidate change, using any agent runtime (Claude Code, Codex, Gemini/Antigravity, Cursor, or human-led subagents).
+Run this two-phase protocol before opening a PR or merging a non-trivial candidate change, using any agent runtime or model (Google Antigravity `agy` CLI & App, Claude Code, OpenAI Codex CLI, Cursor, Copilot, OpenCode/Aider/Cline/Roo with Grok or DeepSeek, or human-led subagents).
 
 ## Inputs
 - `base`: base Git ref (default `main`)

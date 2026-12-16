@@ -41,11 +41,11 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Edit|Write|NotebookEdit",
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PROJECT_DIR}/.claude/hooks/protect_paths.py\"",
+            "command": "python3 \"${CLAUDE_PROJECT_DIR}/scripts/dev/hooks/protect_paths.py\"",
             "timeout": 10
           }
         ]
@@ -55,7 +55,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PROJECT_DIR}/.claude/hooks/rm_shapes.py\"",
+            "command": "python3 \"${CLAUDE_PROJECT_DIR}/scripts/dev/hooks/rm_shapes.py\"",
             "timeout": 10
           }
         ]
@@ -66,7 +66,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PROJECT_DIR}/.claude/hooks/stop_gate.py\"",
+            "command": "python3 \"${CLAUDE_PROJECT_DIR}/scripts/dev/hooks/stop_gate.py\"",
             "timeout": 180,
             "statusMessage": "Running the fast gate on changed Rust files"
           }
@@ -79,7 +79,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PROJECT_DIR}/.claude/hooks/stop_gate.py\"",
+            "command": "python3 \"${CLAUDE_PROJECT_DIR}/scripts/dev/hooks/stop_gate.py\"",
             "timeout": 180
           }
         ]
@@ -87,11 +87,11 @@
     ],
     "SessionStart": [
       {
-        "matcher": "compact",
+        "matcher": "startup|resume|clear|compact",
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PROJECT_DIR}/.claude/hooks/reinject_task.py\"",
+            "command": "python3 \"${CLAUDE_PROJECT_DIR}/scripts/dev/hooks/reinject_task.py\"",
             "timeout": 10
           }
         ]

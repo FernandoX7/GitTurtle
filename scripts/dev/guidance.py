@@ -45,11 +45,60 @@ DESIGN_MAX_BYTES = 25600
 DESIGN_SPEC_MAX_BYTES = 25600
 DESIGN_MAX_LINE_BYTES = 1200
 TEST_REF = re.compile(r"::tests::")
-SHIM_MAX_LINES = {
-    "CLAUDE.md": 15,
-    "GEMINI.md": 10,
-    ".github/copilot-instructions.md": 10,
-}
+FORBIDDEN_VENDOR_SHIM_NAMES = frozenset({"CLAUDE.md", "GEMINI.md", ".cursorrules", ".windsurfrules", ".clinerules"})
+FORBIDDEN_VENDOR_SHIM_NAMES_LOWER = frozenset(name.lower() for name in FORBIDDEN_VENDOR_SHIM_NAMES)
+FORBIDDEN_VENDOR_SHIM_PATHS = frozenset({
+    ".github/copilot-instructions.md",
+    ".cursor/rules",
+    ".windsurf/rules",
+})
+FORBIDDEN_VENDOR_SHIM_PATHS_LOWER = frozenset(path.lower() for path in FORBIDDEN_VENDOR_SHIM_PATHS)
+FORBIDDEN_VENDOR_SHIM_SUFFIXES_LOWER = ("/.cursor/rules", "/.windsurf/rules")
+FORBIDDEN_VENDOR_SHIM_PARENT_NAMES_LOWER = frozenset({".cursor", ".windsurf"})
+RUNTIME_CONFIG_PATHS_LOWER = frozenset({
+    ".agents",
+    ".agents/agents",
+    ".agents/hooks.json",
+    ".claude",
+    ".codex",
+    ".claude/settings.json",
+    ".codex/hooks.json",
+})
+SKILL_NAME_MAX_CHARS = 64
+SKILL_DESCRIPTION_MAX_CHARS = 1024
+ANTIGRAVITY_GROUPED_EVENTS = frozenset({"PreToolUse", "PostToolUse"})
+ANTIGRAVITY_FLAT_EVENTS = frozenset({"SessionStart", "PreInvocation", "PostInvocation", "Stop"})
+ANTIGRAVITY_HOOK_EVENTS = ANTIGRAVITY_GROUPED_EVENTS | ANTIGRAVITY_FLAT_EVENTS
+ANTIGRAVITY_VALID_TOOLS = frozenset({
+    "read_file",
+    "write_file",
+    "edit_file",
+    "run_command",
+    "manage_task",
+    "schedule",
+    "search_web",
+    "invoke_subagent",
+    "define_subagent",
+    "send_message",
+    "manage_subagents",
+    "ask_question",
+    "call_mcp_tool",
+    "list_resources",
+    "read_resource",
+    "generate_image",
+    "update_focus",
+    "update_steps",
+})
+DEPRECATED_GEMINI_EVENTS = frozenset({
+    "BeforeTool",
+    "AfterTool",
+    "BeforeAgent",
+    "AfterAgent",
+    "BeforeModel",
+    "AfterModel",
+    "BeforeToolSelection",
+    "PreCompress",
+})
 
 
 class _HtmlLinkExtractor(HTMLParser):
@@ -100,7 +149,6 @@ def guidance_files(root: Path) -> list[Path]:
         "AGENTS.md", "CONTRIBUTING.md", "docs/agent-guidance.md"
     )}
     for optional in (
-        "GEMINI.md", ".github/copilot-instructions.md",
         "README.md", "SUPPORT.md", "SECURITY.md", "THIRD_PARTY_NOTICES.md",
         "DESIGN.md", "CODE_OF_CONDUCT.md",
         "crates/git-core/README.md", "scripts/native_qa/README.md",
@@ -114,11 +162,10 @@ def guidance_files(root: Path) -> list[Path]:
         children[:] = [name for name in children if name not in {
             ".git", ".local", "target", "node_modules", ".agent", "__pycache__"
         } and not (Path(directory) / name).is_symlink()]
-        for name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md"):
-            if name in files:
-                candidate = Path(directory) / name
-                if not candidate.is_symlink():
-                    paths.add(candidate)
+        if "AGENTS.md" in files:
+            candidate = Path(directory) / "AGENTS.md"
+            if not candidate.is_symlink():
+                paths.add(candidate)
     _add_non_symlink_files(paths, (root / "docs").glob("*.md"))
     _add_non_symlink_files(paths, (root / "docs/design").glob("**/*.md"))
     _add_non_symlink_files(paths, (root / "docs/decisions").glob("*.md"))
@@ -130,22 +177,53 @@ def guidance_files(root: Path) -> list[Path]:
     _add_non_symlink_files(paths, (root / ".agents/skills").glob("**/*.md"))
     _add_non_symlink_files(paths, (root / ".agents/roles").glob("*.md"))
     _add_non_symlink_files(paths, (root / ".agents/workflows").glob("*.md"))
-    _add_non_symlink_files(paths, (root / ".codex/agents").glob("*.toml"))
+    _add_non_symlink_files(paths, (root / "scripts/dev/hooks").glob("*.py"))
+    paths.update(antigravity_files(root))
+    paths.update(codex_files(root))
     paths.update(claude_files(root))
     return sorted(paths)
 
 
+def antigravity_files(root: Path) -> set[Path]:
+    """Optional Google Antigravity (`agy` CLI & App) workspace tree: agents and hooks."""
+    paths: set[Path] = set()
+    agents_root = root / ".agents"
+    if not agents_root.is_dir() or agents_root.is_symlink():
+        return paths
+    custom_agents = agents_root / "agents"
+    if custom_agents.is_dir() and not custom_agents.is_symlink():
+        _add_non_symlink_files(paths, custom_agents.glob("*.md"))
+    hooks = agents_root / "hooks.json"
+    if hooks.is_file() and not hooks.is_symlink():
+        paths.add(hooks)
+    return paths
+
+
+def codex_files(root: Path) -> set[Path]:
+    """Optional Codex CLI runtime adapter tree: agents and hooks."""
+    paths: set[Path] = set()
+    codex = root / ".codex"
+    if not codex.is_dir() or codex.is_symlink():
+        return paths
+    agents = codex / "agents"
+    if agents.is_dir() and not agents.is_symlink():
+        _add_non_symlink_files(paths, agents.glob("*.toml"))
+    hooks = codex / "hooks.json"
+    if hooks.is_file() and not hooks.is_symlink():
+        paths.add(hooks)
+    return paths
+
+
 def claude_files(root: Path) -> set[Path]:
-    """Optional Claude Code configuration: agents, rules, skills, hooks and settings."""
+    """Optional Claude Code configuration: agents, skills, and settings."""
     paths: set[Path] = set()
     claude = root / ".claude"
     if not claude.is_dir() or claude.is_symlink():
         return paths
-    paths.update(claude.glob("agents/*.md"))
-    paths.update(claude.glob("rules/*.md"))
-    paths.update(claude.glob("hooks/*.py"))
-    if (claude / "settings.json").is_file():
-        paths.add(claude / "settings.json")
+    _add_non_symlink_files(paths, claude.glob("agents/*.md"))
+    settings = claude / "settings.json"
+    if settings.is_file() and not settings.is_symlink():
+        paths.add(settings)
     for skill in claude.glob("skills/*"):
         if (skill / "SKILL.md").is_file():
             # A symlinked skill is validated through its own discovery directory;
@@ -324,11 +402,6 @@ def _budget_issues(root: Path, path: Path, text: str) -> list[Issue]:
         lines = len(text.splitlines())
         if lines > STATE_MAX_LINES:
             issues.append(Issue(path, 1, f"STATE.md exceeds {STATE_MAX_LINES} lines ({lines} lines)"))
-    elif rel in SHIM_MAX_LINES:
-        limit = SHIM_MAX_LINES[rel]
-        lines = len(text.splitlines())
-        if lines > limit:
-            issues.append(Issue(path, 1, f"{rel} shim exceeds {limit} lines ({lines} lines)"))
     if rel == "DESIGN.md":
         size = len(text.encode("utf-8"))
         if size > DESIGN_MAX_BYTES:
@@ -726,17 +799,23 @@ def _skill_issues(path: Path, text: str) -> list[Issue]:
     for key in ("name", "description"):
         if not fields.get(key, "").strip():
             issues.append(Issue(path, 1, f"skill requires a nonempty {key}"))
-    if fields.get("name") and fields["name"] != path.parent.name:
-        issues.append(Issue(path, 1, "skill name must match its directory"))
-    if fields.get("name") and not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", fields["name"]):
-        issues.append(Issue(path, 1, "skill name must use lowercase letters, digits, and hyphens"))
+    if fields.get("name"):
+        if fields["name"] != path.parent.name:
+            issues.append(Issue(path, 1, "skill name must match its directory"))
+        if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", fields["name"]):
+            issues.append(Issue(path, 1, "skill name must use lowercase letters, digits, and hyphens"))
+        if len(fields["name"]) > SKILL_NAME_MAX_CHARS:
+            issues.append(Issue(path, 1, f"skill name exceeds {SKILL_NAME_MAX_CHARS} characters"))
+    if fields.get("description") and len(fields["description"]) > SKILL_DESCRIPTION_MAX_CHARS:
+        issues.append(Issue(path, 1, f"skill description exceeds {SKILL_DESCRIPTION_MAX_CHARS} characters"))
     return issues
 
 
 AGENT_PERMISSION_MODES = {"default", "acceptEdits", "auto", "dontAsk", "bypassPermissions", "plan", "manual"}
 AGENT_LIST_FIELDS = ("tools", "disallowedTools", "skills")
 BUILTIN_AGENT_NAMES = {"Explore"}  # the documented built-in override keeps its capitalized name
-_PROJECT_DIR = re.compile(r"\$\{CLAUDE_PROJECT_DIR\}/([^\s\"'`]+)")
+_PROJECT_DIR = re.compile(r"(?:\$\{CLAUDE_PROJECT_DIR\}|\$\(git rev-parse --show-toplevel\))/([^\s\"'`]+)")
+_RELATIVE_SCRIPT = re.compile(r"(?:^|\s)[\"']?((?:\.\.?/)+[^\s\"'`]+)[\"']?")
 
 
 def _frontmatter_values(text: str) -> tuple[dict[str, object], list[str]]:
@@ -818,8 +897,9 @@ def _claude_agent_issues(path: Path, text: str, names: dict[str, Path]) -> list[
     model = fields.get("model")
     if model is not None and model != "inherit":
         issues.append(Issue(path, 1, "agent model must be omitted or inherit to inherit session settings"))
-    if fields.get("effort") is not None:
-        issues.append(Issue(path, 1, "agent effort must be omitted to inherit session settings"))
+    for key in ("effort", "temperature"):
+        if fields.get(key) is not None:
+            issues.append(Issue(path, 1, f"agent {key} must be omitted to inherit session settings"))
     for key, allowed in (("permissionMode", AGENT_PERMISSION_MODES),
                          ("memory", {"user", "project", "local"}), ("isolation", {"worktree"})):
         value = fields.get(key)
@@ -845,7 +925,145 @@ def _claude_agent_issues(path: Path, text: str, names: dict[str, Path]) -> list[
     return issues
 
 
+def _antigravity_agent_issues(path: Path, text: str, names: dict[str, Path]) -> list[Issue]:
+    fields, errors = _frontmatter_values(text)
+    issues = [Issue(path, 1, error) for error in errors]
+    name = fields.get("name")
+    if not isinstance(name, str) or not name.strip():
+        issues.append(Issue(path, 1, "agent requires a nonempty name"))
+    else:
+        if name != path.stem:
+            issues.append(Issue(path, 1, "agent name must match its file name"))
+        if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name):
+            issues.append(Issue(path, 1, "agent name must use lowercase letters, digits, and hyphens"))
+        if name in names:
+            issues.append(Issue(path, 1, f"duplicate agent name {name!r}; also in {names[name]}"))
+        names[name] = path
+    description = fields.get("description")
+    if not isinstance(description, str) or not description.strip():
+        issues.append(Issue(path, 1, "agent requires a nonempty description"))
+    for key in ("model", "effort", "temperature"):
+        if fields.get(key) is not None:
+            issues.append(Issue(path, 1, f"agent {key} must be omitted to inherit session settings"))
+    for key in ("subagent", "mainAgent", "excludeDefaultComponents"):
+        value = fields.get(key)
+        if value is not None and value not in {"true", "false"}:
+            issues.append(Issue(path, 1, f"agent {key} must be true or false"))
+    policy = fields.get("commandExecutionPolicy")
+    if policy is not None and policy not in {"off", "auto", "eager", "sandbox"}:
+        issues.append(Issue(path, 1, "agent commandExecutionPolicy must be off, auto, eager, or sandbox"))
+    tools = fields.get("tools")
+    if tools is not None:
+        items = tools if isinstance(tools, list) else [item.strip() for item in str(tools).split(",")]
+        if not items or any(not item for item in items):
+            issues.append(Issue(path, 1, "agent tools must be a nonempty list"))
+        else:
+            for tool in items:
+                if tool not in ANTIGRAVITY_VALID_TOOLS:
+                    issues.append(Issue(path, 1, f"unsupported Antigravity agent tool {tool!r}"))
+    body = text.split("---", 2)[-1] if text.startswith("---") else ""
+    if not body.strip():
+        issues.append(Issue(path, 1, "agent requires instructions after the frontmatter"))
+    return issues
+
+
+def _antigravity_hook_handler_issues(
+    root: Path,
+    path: Path,
+    label: str,
+    entry: object,
+) -> list[Issue]:
+    issues: list[Issue] = []
+    if not isinstance(entry, dict):
+        return [Issue(path, 1, f"{label} handler must be a JSON object")]
+    if "hooks" in entry and "command" not in entry:
+        return [Issue(path, 1, f"{label} uses a flat handler list, not a matcher/hooks group")]
+    hook_type = entry.get("type", "command")
+    if not isinstance(hook_type, str) or hook_type != "command":
+        issues.append(Issue(path, 1, f"{label} hook type must be 'command'"))
+    if "timeout" in entry:
+        timeout = entry["timeout"]
+        if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0:
+            issues.append(Issue(path, 1, f"{label} timeout must be a positive integer"))
+        elif timeout > 3600:
+            issues.append(Issue(path, 1, f"{label} timeout must be in seconds (<= 3600, got {timeout})"))
+    command = entry.get("command")
+    if not isinstance(command, str) or not command.strip():
+        issues.append(Issue(path, 1, f"{label} command hook needs a nonempty command string"))
+        return issues
+    if "${CLAUDE_PROJECT_DIR}" in command or "${GEMINI_PROJECT_DIR}" in command:
+        issues.append(
+            Issue(
+                path,
+                1,
+                f"{label} Antigravity command must not reference ${{CLAUDE_PROJECT_DIR}} or ${{GEMINI_PROJECT_DIR}}",
+            )
+        )
+    for relative in _PROJECT_DIR.findall(command):
+        if not (root / relative).exists():
+            issues.append(Issue(path, 1, f"hook command references a missing file: {relative}"))
+    for relative in _RELATIVE_SCRIPT.findall(command):
+        resolved = (path.parent / relative).resolve()
+        if not resolved.exists():
+            issues.append(Issue(path, 1, f"hook command references a missing file: {relative}"))
+    return issues
+
+
+def _antigravity_hooks_issues(root: Path, path: Path, text: str) -> list[Issue]:
+    try:
+        config = json.loads(text)
+    except ValueError as error:
+        return [Issue(path, 1, f"invalid Antigravity hooks JSON: {error}")]
+    if not isinstance(config, dict):
+        return [Issue(path, 1, "Antigravity hooks.json must be a JSON object keyed by hook name")]
+    issues: list[Issue] = []
+    for hook_name, spec in config.items():
+        if hook_name == "hooks":
+            issues.append(
+                Issue(
+                    path,
+                    1,
+                    "Antigravity .agents/hooks.json uses top-level named hooks, not a top-level 'hooks' wrapper",
+                )
+            )
+            continue
+        if not isinstance(hook_name, str) or not hook_name.strip():
+            issues.append(Issue(path, 1, "Antigravity hook name must be a nonempty string"))
+            continue
+        if not isinstance(spec, dict):
+            issues.append(Issue(path, 1, f"Antigravity hook {hook_name!r} must be a JSON object"))
+            continue
+        for key, value in spec.items():
+            if key == "enabled":
+                if not isinstance(value, bool):
+                    issues.append(Issue(path, 1, f"Antigravity hook {hook_name!r} enabled must be a boolean"))
+                continue
+            if key not in ANTIGRAVITY_HOOK_EVENTS:
+                issues.append(Issue(path, 1, f"unsupported Antigravity hook event {key!r} in {hook_name!r}"))
+                continue
+            if not isinstance(value, list):
+                issues.append(Issue(path, 1, f"Antigravity hook {hook_name!r}.{key} must be a list"))
+                continue
+            if key in ANTIGRAVITY_GROUPED_EVENTS:
+                for group in value:
+                    if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
+                        issues.append(Issue(path, 1, f"Antigravity hook {hook_name!r}.{key} entries need a hooks list"))
+                        continue
+                    matcher = group.get("matcher")
+                    if matcher is not None and not isinstance(matcher, str):
+                        issues.append(Issue(path, 1, f"Antigravity hook {hook_name!r}.{key} matcher must be a string"))
+                    for entry in group["hooks"]:
+                        issues.extend(_antigravity_hook_handler_issues(root, path, f"{hook_name}.{key}", entry))
+            else:
+                for entry in value:
+                    issues.extend(_antigravity_hook_handler_issues(root, path, f"{hook_name}.{key}", entry))
+    return issues
+
+
 def _settings_issues(root: Path, path: Path, text: str) -> list[Issue]:
+    rel = path.relative_to(root).as_posix()
+    if rel == ".agents/hooks.json":
+        return _antigravity_hooks_issues(root, path, text)
     try:
         settings = json.loads(text)
     except ValueError as error:
@@ -865,6 +1083,8 @@ def _settings_issues(root: Path, path: Path, text: str) -> list[Issue]:
     if not isinstance(hooks, dict):
         return issues + [Issue(path, 1, "hooks must be an object keyed by event")]
     for event, groups in hooks.items():
+        if event in DEPRECATED_GEMINI_EVENTS:
+            issues.append(Issue(path, 1, f"hooks.{event} is a deprecated Gemini CLI hook event"))
         if not isinstance(groups, list):
             issues.append(Issue(path, 1, f"hooks.{event} must be a list"))
             continue
@@ -877,13 +1097,98 @@ def _settings_issues(root: Path, path: Path, text: str) -> list[Issue]:
                 if not isinstance(entry, dict) or not isinstance(entry.get("type"), str):
                     issues.append(Issue(path, 1, f"hooks.{event} hook needs a type"))
                     continue
+                if "timeout" in entry:
+                    timeout = entry["timeout"]
+                    if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0:
+                        issues.append(Issue(path, 1, f"hooks.{event} timeout must be a positive integer"))
+                    elif timeout > 3600:
+                        issues.append(
+                            Issue(path, 1, f"hooks.{event} timeout must be in seconds (<= 3600, got {timeout})")
+                        )
                 command = entry.get("command")
                 if entry["type"] == "command" and not isinstance(command, str):
                     issues.append(Issue(path, 1, f"hooks.{event} command hook needs a command string"))
                     continue
-                for relative in _PROJECT_DIR.findall(command or ""):
+                cmd_text = command or ""
+                if "${GEMINI_PROJECT_DIR}" in cmd_text:
+                    issues.append(Issue(path, 1, f"hooks.{event} command must not reference deprecated ${{GEMINI_PROJECT_DIR}}"))
+                elif rel == ".codex/hooks.json" and "${CLAUDE_PROJECT_DIR}" in cmd_text:
+                    issues.append(
+                        Issue(
+                            path,
+                            1,
+                            f"hooks.{event} Codex command must not reference ${{CLAUDE_PROJECT_DIR}}",
+                        )
+                    )
+                for relative in _PROJECT_DIR.findall(cmd_text):
                     if not (root / relative).exists():
                         issues.append(Issue(path, 1, f"hook command references a missing file: {relative}"))
+    return issues
+
+
+def _is_forbidden_vendor_shim(name_lower: str, rel_lower: str) -> bool:
+    return (
+        name_lower in FORBIDDEN_VENDOR_SHIM_NAMES_LOWER
+        or rel_lower in FORBIDDEN_VENDOR_SHIM_PATHS_LOWER
+        or rel_lower.endswith(FORBIDDEN_VENDOR_SHIM_SUFFIXES_LOWER)
+    )
+
+
+def _forbidden_entry_issue(candidate: Path, rel: str, name_lower: str, rel_lower: str) -> Issue | None:
+    if _is_forbidden_vendor_shim(name_lower, rel_lower):
+        return Issue(candidate, 1, f"vendor instruction shim {rel} is forbidden; put instructions in AGENTS.md")
+    if rel_lower == ".gemini" or rel_lower.endswith("/.gemini"):
+        return Issue(
+            candidate,
+            1,
+            "deprecated Gemini CLI .gemini/ directory is forbidden; use .agents/ (Antigravity agy CLI & App) and AGENTS.md",
+        )
+    if rel_lower == ".claude/rules" or rel_lower.endswith("/.claude/rules"):
+        return Issue(
+            candidate,
+            1,
+            "Claude-only .claude/rules/ directory is forbidden; put rules in root or subdirectory AGENTS.md",
+        )
+    if rel_lower == ".claude/hooks" or rel_lower.endswith("/.claude/hooks"):
+        return Issue(
+            candidate,
+            1,
+            "Claude-only .claude/hooks/ directory is forbidden; put shared hooks in scripts/dev/hooks/",
+        )
+    if candidate.is_symlink():
+        if rel_lower in RUNTIME_CONFIG_PATHS_LOWER:
+            return Issue(candidate, 1, f"runtime config path must not be a symlink: {rel}")
+        if name_lower in FORBIDDEN_VENDOR_SHIM_PARENT_NAMES_LOWER or rel_lower == ".github":
+            return Issue(candidate, 1, f"vendor shim parent path must not be a symlink: {rel}")
+    return None
+
+
+def _vendor_shim_issues(root: Path) -> list[Issue]:
+    """Reject vendor-specific instruction shims, retired Claude-only dirs, and symlinked runtime configs."""
+    issues: list[Issue] = []
+    skipped_dirs = {".git", ".local", "target", "node_modules", ".agent", "__pycache__"}
+    for directory, children, files in os.walk(root, followlinks=False):
+        dir_path = Path(directory)
+        next_children: list[str] = []
+        for name in sorted(children):
+            if name in skipped_dirs:
+                continue
+            candidate = dir_path / name
+            rel = candidate.relative_to(root).as_posix()
+            issue = _forbidden_entry_issue(candidate, rel, name.lower(), rel.lower())
+            if issue is not None:
+                issues.append(issue)
+                continue
+            if not candidate.is_symlink():
+                next_children.append(name)
+        children[:] = next_children
+
+        for name in sorted(files):
+            candidate = dir_path / name
+            rel = candidate.relative_to(root).as_posix()
+            issue = _forbidden_entry_issue(candidate, rel, name.lower(), rel.lower())
+            if issue is not None:
+                issues.append(issue)
     return issues
 
 
@@ -905,7 +1210,7 @@ def _agent_issues(path: Path, text: str, names: dict[str, Path]
     for key in ("name", "description", "developer_instructions"):
         if not isinstance(fields.get(key), str) or not fields[key].strip():
             issues.append(Issue(path, 1, f"agent requires a nonempty string {key}"))
-    for key in ("model", "model_reasoning_effort", "reasoning_effort"):
+    for key in ("model", "effort", "model_reasoning_effort", "reasoning_effort", "temperature"):
         if key in fields:
             issues.append(Issue(path, 1, f"agent {key} must be omitted to inherit session settings"))
     name = fields.get("name")
@@ -1111,9 +1416,12 @@ def validate(root: Path) -> list[Issue]:
     anchors: dict[Path, set[str]] = {}
     names: dict[str, Path] = {}
     claude_names: dict[str, Path] = {}
+    antigravity_names: dict[str, Path] = {}
     cli_cache: dict[Path, tuple[set[str], set[str], bool]] = {}
     skip_worktree = _skip_worktree_paths(root)
+    agents_dir = root / ".agents"
     claude = root / ".claude"
+    issues.extend(_vendor_shim_issues(root))
     for path in guidance_files(root):
         try:
             text = path.read_text(encoding="utf-8")
@@ -1126,6 +1434,10 @@ def validate(root: Path) -> list[Issue]:
             issues.extend(_hook_issues(path, text))
         elif path.parent == claude / "agents":
             issues.extend(_claude_agent_issues(path, text, claude_names))
+            issues.extend(_conflict_marker_issues(path, text))
+            issues.extend(_link_issues(root, path, text, anchors, skip_worktree))
+        elif path.parent == agents_dir / "agents":
+            issues.extend(_antigravity_agent_issues(path, text, antigravity_names))
             issues.extend(_conflict_marker_issues(path, text))
             issues.extend(_link_issues(root, path, text, anchors, skip_worktree))
         elif path.suffix == ".toml":
@@ -1147,9 +1459,10 @@ def validate(root: Path) -> list[Issue]:
             issues.extend(_conflict_marker_issues(path, text))
             issues.extend(_link_issues(root, path, text, anchors, skip_worktree))
             issues.extend(_cli_command_issues(root, path, text, cli_cache))
-    if (root / ".agents" / "roles").is_dir():
+    roles_dir = root / ".agents" / "roles"
+    if roles_dir.exists() or roles_dir.is_symlink():
         for problem in sync_adapters.check_sync(root):
-            issues.append(Issue(root / ".agents" / "roles", 1, problem))
+            issues.append(Issue(roles_dir, 1, problem))
     issues.extend(_adr_index_issues(root))
     issues.extend(home_path_issues(root))
     issues.extend(image_metadata_issues(root))
@@ -1168,6 +1481,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Guidance validation failed: {len(issues)} issue(s).", file=sys.stderr)
         return 1
     print(f"Guidance validation passed: {len(guidance_files(args.root.resolve()))} files; "
-          "local links, Markdown anchors, skill metadata, agent TOML, Claude Code configuration, "
-          "home paths under docs/ and personal data in tracked image metadata.")
+          "AGENTS.md hierarchy (zero vendor shims), local links, Markdown anchors, skill metadata, "
+          "Antigravity/Claude/Codex runtime adapters & shared hooks, home paths under docs/, and personal data in tracked image metadata.")
     return 0

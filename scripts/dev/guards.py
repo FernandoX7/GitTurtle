@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import posixpath
 import re
 import shlex
 import subprocess
@@ -17,10 +18,14 @@ import sys
 PROTECTED_PREFIXES = (
     ".claude/",
     ".codex/",
+    ".gemini/",
     ".agents/",
     ".githooks/",
     ".config/nextest.toml",
     ".github/copilot-instructions.md",
+    ".cursor/rules/",
+    ".windsurf/rules/",
+    ".clinerules/",
     "scripts/dev/",
     "scripts/check-agent-guidance.py",
     "scripts/check-docs-sync.py",
@@ -31,7 +36,23 @@ PROTECTED_PREFIXES = (
     "clippy.toml",
     "rustfmt.toml",
 )
-PROTECTED_NAMES = ("AGENTS.md", "CLAUDE.md", "GEMINI.md")
+PROTECTED_NAMES = (
+    "AGENTS.md",
+    "CLAUDE.md",
+    "GEMINI.md",
+    ".cursorrules",
+    ".windsurfrules",
+    ".clinerules",
+)
+_PROTECTED_PREFIXES_LOWER = tuple(prefix.lower() for prefix in PROTECTED_PREFIXES)
+_PROTECTED_NAMES_LOWER = frozenset(name.lower() for name in PROTECTED_NAMES)
+_PROTECTED_DIR_SEGMENTS = frozenset({".clinerules"})
+_PROTECTED_DIR_PAIRS = frozenset({
+    (".cursor", "rules"),
+    (".windsurf", "rules"),
+    (".claude", "rules"),
+    (".claude", "hooks"),
+})
 
 SEPARATORS = {";", "&", "&&", "|", "||", "(", ")", "\n", "{", "}"}
 PREFIXES = {"do", "then", "else", "elif", "if", "while", "until", "time", "!", "sudo", "command", "exec"}
@@ -49,8 +70,10 @@ AI_TRAILER = re.compile(
     r"(?im)^(?:"
     r"\s*(?:co-authored-by|signed-off-by|generated-by|assisted-by)\s*:.*"
     r"(?:noreply@anthropic\.com|anthropic|claude(?:[-_ ]?(?:code|opus|sonnet|haiku|bot|ai))?\b"
-    r"|gemini|openai|chatgpt|copilot|codex|cursor[-_ ]?agent|grok)"
-    r"|\s*generated\s+with\s+\[?.*(?:claude|gemini|openai|chatgpt|copilot|codex|cursor|grok)"
+    r"|gemini|antigravity|\bagy\b|openai|chatgpt|copilot|codex|cursor[-_ ]?agent|\bgrok\b|\bx\.?ai\b|deepseek"
+    r"|opencode|windsurf|aider|\bcline\b|roo[-_ ]?code)"
+    r"|\s*generated\s+with\s+\[?.*(?:claude|gemini|antigravity|\bagy\b|openai|chatgpt|copilot|codex|cursor"
+    r"|\bgrok\b|\bx\.?ai\b|deepseek|opencode|windsurf|aider|\bcline\b|roo[-_ ]?code)"
     r")"
 )
 SCISSORS_LINE = "# ------------------------ >8 ------------------------"
@@ -75,23 +98,64 @@ def repo_root(cwd: Path) -> Path:
     return resolved
 
 
-def candidate_relative_paths(raw: str, cwd: Path) -> tuple[list[str], bool]:
+def _lexical_roots(cwd: Path, root: Path | None, resolved_root: Path) -> tuple[Path, ...]:
+    """Return `resolved_root` plus any verified lexical alias (e.g. `/tmp/...` -> `/private/tmp/...`)."""
+    roots: list[Path] = [resolved_root]
+    for base in (cwd, root):
+        if base is None:
+            continue
+        try:
+            resolved_base = base.resolve()
+            rel_from_root = resolved_base.relative_to(resolved_root)
+        except (OSError, ValueError):
+            continue
+        depth = len(rel_from_root.parts)
+        lexical_base = Path(os.path.normpath(os.path.abspath(str(base))))
+        if depth == 0:
+            candidate = lexical_base
+        elif depth <= len(lexical_base.parents):
+            candidate = lexical_base.parents[depth - 1]
+        else:
+            continue
+        if candidate not in roots:
+            try:
+                if candidate.resolve() == resolved_root:
+                    roots.append(candidate)
+            except OSError:
+                continue
+    return tuple(roots)
+
+
+def candidate_relative_paths(raw: str, cwd: Path, *, root: Path | None = None) -> tuple[list[str], bool]:
     """Return candidate repo-relative paths (lexical + resolved) and whether the target escapes the repo."""
-    root = repo_root(cwd)
+    resolved_root = repo_root(cwd) if root is None else repo_root(root)
+    lexical_roots = _lexical_roots(cwd, root, resolved_root)
     raw_path = Path(raw)
     joined = raw_path if raw_path.is_absolute() else (cwd / raw_path)
-    lexical = Path(os.path.normpath(str(joined)))
+    lexical = Path(os.path.normpath(os.path.abspath(str(joined))))
     resolved = joined.resolve()
 
     candidates: list[str] = []
     escaped = False
-    for path in (lexical, resolved):
+
+    lexical_rel: str | None = None
+    for base_root in lexical_roots:
         try:
-            rel = path.relative_to(root).as_posix()
-            if rel not in candidates:
-                candidates.append(rel)
+            lexical_rel = lexical.relative_to(base_root).as_posix()
+            break
         except ValueError:
-            escaped = True
+            continue
+    if lexical_rel is not None:
+        candidates.append(lexical_rel)
+    else:
+        escaped = True
+
+    try:
+        resolved_rel = resolved.relative_to(resolved_root).as_posix()
+        if resolved_rel not in candidates:
+            candidates.append(resolved_rel)
+    except ValueError:
+        escaped = True
     return candidates, escaped
 
 
@@ -110,20 +174,42 @@ def active_queue() -> str:
     return (os.environ.get("GITTURTLE_TASKS_PATH") or "").strip()
 
 
+def _normalize_relative(relative: str) -> str:
+    normalized = posixpath.normpath(relative.replace("\\", "/")).lstrip("/")
+    return normalized or "."
+
+
 def is_protected(relative: str) -> bool:
-    if Path(relative).name in PROTECTED_NAMES:
+    normalized = _normalize_relative(relative)
+    lower = normalized.lower()
+    parts = Path(lower).parts
+    if Path(lower).name in _PROTECTED_NAMES_LOWER:
         return True
-    if any(relative == p.rstrip("/") or relative.startswith(p) for p in PROTECTED_PREFIXES):
+    if any(part in _PROTECTED_DIR_SEGMENTS for part in parts):
         return True
-    parts = Path(relative).parts
-    return "snapshots" in parts and relative.endswith((".snap", ".snap.new"))
+    if any((parts[index], parts[index + 1]) in _PROTECTED_DIR_PAIRS for index in range(len(parts) - 1)):
+        return True
+    if any(
+        lower == prefix.rstrip("/") or lower.startswith(prefix if prefix.endswith("/") else prefix + "/")
+        for prefix in _PROTECTED_PREFIXES_LOWER
+    ):
+        return True
+    return "snapshots" in parts and lower.endswith((".snap", ".snap.new"))
 
 
-def path_protection_reason(raw: str, cwd: Path, queue: str = "") -> str | None:
+def path_protection_reason(
+    raw: str,
+    cwd: Path,
+    queue: str = "",
+    *,
+    root: Path | None = None,
+) -> str | None:
     """Return a refusal reason if `raw` targets a protected path, active queue, or escapes repo root."""
-    candidates, escaped = candidate_relative_paths(raw, cwd)
+    candidates, escaped = candidate_relative_paths(raw, cwd, root=root)
+    queue_clean = queue.strip()
+    queue_lower = _normalize_relative(queue_clean).lower() if queue_clean else ""
     for rel in candidates:
-        if queue and rel == queue:
+        if queue_lower and _normalize_relative(rel).lower() == queue_lower:
             return f"{rel} is this run's active task queue"
         if is_protected(rel):
             return f"{rel} is a protected policy path"
@@ -205,12 +291,14 @@ def check_staged_paths(
 ) -> list[str]:
     issues: list[str] = []
     for path in added_or_modified:
-        if path.endswith(".snap.new"):
+        if path.lower().endswith(".snap.new"):
             issues.append(f"staged insta preview snapshot must not be committed: {path}")
     if loop_mode:
         checked = added_or_modified if all_touched is None else all_touched
+        queue_clean = queue.strip()
+        queue_lower = _normalize_relative(queue_clean).lower() if queue_clean else ""
         for path in checked:
-            if queue and path == queue:
+            if queue_lower and _normalize_relative(path).lower() == queue_lower:
                 issues.append(f"protected active task queue in loop mode: {path}")
             elif is_protected(path):
                 issues.append(f"protected policy path in loop mode: {path}")

@@ -201,7 +201,7 @@ def classify_paths(paths: list[bytes], *, has_images: bool | None = None,
                 or path in ("scripts/check-agent-guidance.py", "scripts/check-docs-sync.py",
                             "docs/doc-manifest.json",
                             "scripts/gate.py", "scripts/test_gate.py",
-                            "scripts/test_claude_rm_hook.py",
+                            "scripts/test_rm_hook.py", "scripts/test_claude_rm_hook.py",
                             "packaging/homebrew/gitturtle.rb",
                             "packaging/aur/gitturtle-bin/PKGBUILD",
                             "packaging/aur/gitturtle-bin/.SRCINFO")

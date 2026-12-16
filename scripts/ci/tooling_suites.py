@@ -42,7 +42,7 @@ METRICS = ROOT / "scripts/ci/metrics.py"
 # Tooling suites: the measurement's name and the interpreter arguments.
 SUITES = (
     ("dev-tooling", ("-B", "-m", "unittest", "discover", "-s", "scripts/dev", "-t", "scripts", "-p", "test_*.py")),
-    ("gate-tooling", ("-B", "-m", "unittest", "scripts/test_gate.py", "scripts/test_claude_rm_hook.py")),
+    ("gate-tooling", ("-B", "-m", "unittest", "scripts/test_gate.py", "scripts/test_rm_hook.py")),
     ("native-qa-tooling", ("-B", "scripts/ci/tooling_suites.py", "unittest-parallel",
                            "--start", "scripts/native_qa", "--top", "scripts", "--pattern", "test_*.py", "--workers", "3")),
     ("ci-tests", ("-B", "scripts/ci/tooling_suites.py", "unittest-parallel",
